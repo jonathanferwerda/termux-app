@@ -1,3 +1,11 @@
+## The MMS addresses are a list, not characters (build 1379, 2026-12-02)
+
+- **The bridge passes `String[]`.** `JawnSms.mms` built `new Message(text,
+  digits)`, and the library's single-string constructor split the address
+  string into characters, so a self-send landed in a new system thread and a
+  group could never be more than one. Split the house's space-separated list
+  and pass the array: one number is one recipient, two are one group MMS.
+
 ## The inbound MMS receivers are in the app package (build 1378, 2026-12-02)
 
 - **A WAP push no longer crashes the app.** `JawnMmsPush` and `JawnMmsReceiver`

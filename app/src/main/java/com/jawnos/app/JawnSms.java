@@ -145,7 +145,14 @@ public class JawnSms {
             // the words are the message's text part, not its subject: an mms
             // with a subject and a separate sms for the same words put two
             // bubbles in the system thread for one thing the person sent
-            Message message = new Message(text == null ? "" : text, digits == null ? "" : digits.trim());
+            // The house sends a group as one space-separated list. The library's
+            // single-string constructor is not that list: it split the string
+            // into characters, so a single number became its own digits and a
+            // group could never be more than one. Build the address array here.
+            String[] addresses = (digits == null || digits.trim().isEmpty())
+                    ? new String[0]
+                    : digits.trim().split("\\s+");
+            Message message = new Message(text == null ? "" : text, addresses);
             Settings settings = new Settings();
             settings.setUseSystemSending(true);
             // Several addresses on one thread is a group MMS. Left to itself
