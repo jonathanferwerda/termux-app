@@ -1,3 +1,12 @@
+## A delivered message asks the house immediately (build 1380, 2026-12-02)
+
+- **No more waiting for the timer.** The SMS_DELIVER receiver and both MMS
+  download receivers call `JawnPhoneBridge.notifyHouse`, which asks the
+  manager's `/manager/configure/sms_list_check` or `mms_list_check` route as
+  soon as the message is in the store. The house files the row and pushes it
+  to Chat; the utility job is only the fallback when the house cannot be
+  reached.
+
 ## The MMS addresses are a list, not characters (build 1379, 2026-12-02)
 
 - **The bridge passes `String[]`.** `JawnSms.mms` built `new Message(text,

@@ -27,6 +27,7 @@ public class JawnMmsReceiver extends MmsReceivedReceiver {
     @Override
     public void onMessageReceived(Context context, Uri messageUri) {
         Log.i(TAG, "inbound mms downloaded: " + messageUri);
+        JawnPhoneBridge.notifyHouse(context, "mms");
     }
 
     @Override

@@ -348,6 +348,11 @@
                 <action android:name="com.klinker.android.messaging.MMS_RECEIVED" />
             </intent-filter>
         </receiver>
+        <receiver android:name=".app.JawnMmsDownloadedReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="com.jawnos.mms.DOWNLOADED" />
+            </intent-filter>
+        </receiver>
         <receiver android:name="com.klinker.android.send_message.MmsSentReceiver" android:exported="false" />
         <receiver android:name="com.klinker.android.send_message.SentReceiver" android:exported="false" />
         <receiver android:name="com.klinker.android.send_message.DeliveredReceiver" android:exported="false" />

@@ -687,6 +687,41 @@ public class JawnPhoneBridge {
     }
 
     /**
+     * A delivered text or picture is in the store: ask the house to file it
+     * now. The manager's check route reads the store and pushes the row to
+     * Chat; the utility timer stays only as the fallback when this request
+     * cannot land.
+     */
+    public static void notifyHouse(Context context, String kind) {
+        final Context app = context.getApplicationContext();
+        final String which = "mms".equals(kind) ? "mms" : "sms";
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                int port = JawnLauncher.getJawnPort(app);
+                String origin = "https://" + JawnLauncher.managerHost(app) + ":" + port;
+                conn = (HttpURLConnection) new URL(origin + "/manager/configure/" + which + "_list_check").openConnection();
+                trustHouse(conn);
+                conn.setConnectTimeout(2000);
+                conn.setReadTimeout(8000);
+                conn.setRequestMethod("GET");
+                String cookie = presidentCookie(app, origin, port);
+                if (cookie != null && !cookie.isEmpty()) {
+                    conn.setRequestProperty("Cookie", cookie);
+                }
+                int code = conn.getResponseCode();
+                if (code != 200) {
+                    JawnLog.append("message check (" + which + ") answered " + code);
+                }
+            } catch (Throwable t) {
+                JawnLog.append("message check (" + which + ") failed: " + t);
+            } finally {
+                if (conn != null) { try { conn.disconnect(); } catch (Throwable ignored) { } }
+            }
+        }, "jawn-message-check").start();
+    }
+
+    /**
      * POST /manager/sco/voicemail: the house's voicemail, now - the flow's
      * greeting (or words the person typed) plays and the message is recorded,
      * instead of after the rest of the flow.

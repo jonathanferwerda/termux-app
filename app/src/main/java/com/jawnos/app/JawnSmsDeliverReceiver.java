@@ -57,6 +57,7 @@ public class JawnSmsDeliverReceiver extends BroadcastReceiver {
                 JawnLog.append("sms in " + sender + ": " + text);
                 Log.i("JawnSmsDeliverReceiver", sender + ": " + text);
             }
+            JawnPhoneBridge.notifyHouse(context, "sms");
         } catch (Throwable t) {
             Log.e("JawnSmsDeliverReceiver", String.valueOf(t));
         }
