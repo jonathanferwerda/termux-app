@@ -1,3 +1,11 @@
+## The inbound MMS receivers are in the app package (build 1378, 2026-12-02)
+
+- **A WAP push no longer crashes the app.** `JawnMmsPush` and `JawnMmsReceiver`
+  live in `com.jawnos.app`, but the manifest named `.JawnMmsPush` and
+  `.JawnMmsReceiver`, which resolve to `com.jawnos.JawnMmsPush`; every inbound
+  picture message threw `ClassNotFoundException` and killed the process. The
+  manifest now names `.app.JawnMmsPush` and `.app.JawnMmsReceiver`.
+
   `reject` and manual-decline paths never post. Build 1301.
 
 ## Deltas round X+2 (who carries the call, and the screen at the ear)
