@@ -714,3 +714,20 @@
   waiting, so `silenceNow()` cannot block behind a synthesis - and
   `speech()` now takes the same lock around its mutations and `speak`, so
   speak and synth cannot race. Build 1375.
+
+## Deltas round X+29 (an answered alarm never starts)
+
+- **Dismiss cancels a start that is still waiting for the moment.** The exact
+  wake runs five seconds early, so `JawnClockReceiver` used to post a delayed
+  `JawnClockSound.play` it could not take back: a Dismiss in that window stopped
+  nothing, then the queued start rang for the five-minute guard (the house had
+  already skipped the fire, so `clock_rings.json` never named it). The wait now
+  lives in `JawnClockSound.playAt`, and `stop()` removes it. `dismiss(uuid)`
+  also remembers the answer for 15 seconds, so a late `JAWN_CLOCK_RING` cannot
+  start the same ring, and every Dismiss/Snooze/Skip path - the face, the
+  notification, the Clock app's route and the relayed broadcast - calls it.
+- **The ring-record watch ticks every second.** `WATCH_MS` is 1000 ms, so a
+  missed dismiss broadcast is noticed within a tick rather than two.
+- **0% is a mute, not one notch.** `setAlarmVolume` no longer rounds a zero up
+  to the first alarm step, and the player's fallback gain may be zero. Build
+  1381.

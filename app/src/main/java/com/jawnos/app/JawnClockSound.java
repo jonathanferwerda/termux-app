@@ -38,11 +38,14 @@ import java.nio.charset.StandardCharsets;
  * the person left it instead of being forced to maximum.
  *
  * An alarm's chime or long recording loops until Dismiss or Snooze, or its
- * five-minute guard; a timer's chime plays once. The watcher below also stops
- * an alarm when the house's own ring record says it is over, so a missed
- * dismiss broadcast cannot leave the phone ringing. An alarm also buzzes on
- * the alarm stream's usage, because a silent ringer and a routed-away audio
- * stream can each hide the sound.
+ * five-minute guard; a timer's chime plays once. The watcher below checks the
+ * house's own ring record every second, and a Dismiss also cancels a start
+ * still waiting for the alarm's moment, so neither a missed dismiss broadcast
+ * nor a dismissal during the exact wake's five-second lead can leave the phone
+ * ringing. A Volume of 0% is a mute, set on the alarm stream's zero step rather
+ * than forced up to one notch. An alarm also buzzes on the alarm stream's
+ * usage, because a silent ringer and a routed-away audio stream can each hide
+ * the sound.
  */
 public final class JawnClockSound {
     private static final String LOG_TAG = "JawnClockSound";
@@ -63,7 +66,15 @@ public final class JawnClockSound {
     private static Runnable watch;
     /** The buzzer, while an alarm rings. */
     private static Vibrator vibrator;
-    private static final long WATCH_MS = 2000L;
+    private static final long WATCH_MS = 1000L;
+    /** The start that waits for the alarm's own moment, so Dismiss can cancel it. */
+    private static Handler scheduler;
+    private static Runnable pendingStart;
+    /** Bumped on every stop; a queued start from before it must not sound. */
+    private static long startToken;
+    /** Alarms answered just now, so a late or queued start cannot bring one back. */
+    private static final java.util.Map<String, Long> answered = new java.util.HashMap<>();
+    private static final long ANSWER_MS = 15_000L;
 
     private JawnClockSound() {}
 
@@ -88,6 +99,10 @@ public final class JawnClockSound {
             // Silence is king: an alarm or timer may still draw its card, but
             // it must not play, and any ring already in flight is stopped.
             stop();
+            return;
+        }
+        if (wasAnswered(uuid)) {
+            Log.i(LOG_TAG, "alarm " + uuid + " was answered; not starting");
             return;
         }
         // The exact wake and jawn's ring broadcast arrive within a second of each
@@ -120,7 +135,7 @@ public final class JawnClockSound {
             // The stream carries the chosen level when it moved; the player
             // gain is then full, and the ramp fades into it. If the stream
             // could not move, the gain carries the percentage instead.
-            float target = streamSet ? 1f : Math.max(0.02f, Math.min(1f, volumePercent / 100f));
+            float target = streamSet ? 1f : Math.max(0f, Math.min(1f, volumePercent / 100f));
             final float start = rampSeconds > 0 ? target * 0.15f : target;
             mp.setVolume(start, start);
             mp.prepare();
@@ -188,7 +203,65 @@ public final class JawnClockSound {
         }
     }
 
+    /**
+     * Start the alarm's sound at its own moment rather than at the five-second
+     * lead the exact wake gives. The wait lives beside the player, so Dismiss,
+     * Snooze or a change of schedule cancels it instead of letting a queued
+     * start sound after the alarm was answered.
+     */
+    public static synchronized void playAt(Context context, String relativePath, int volumePercent,
+                                           int rampSeconds, boolean loop, int guardMs, String uuid,
+                                           long atMs) {
+        long delay = atMs - System.currentTimeMillis();
+        if (delay <= 100L) {
+            play(context, relativePath, volumePercent, rampSeconds, loop, guardMs, uuid);
+            return;
+        }
+        cancelStart();
+        if (scheduler == null) scheduler = new Handler(Looper.getMainLooper());
+        final Context app = context.getApplicationContext();
+        final long token = startToken;
+        pendingStart = new Runnable() {
+            @Override public void run() {
+                synchronized (JawnClockSound.class) {
+                    if (token != startToken) return;
+                    pendingStart = null;
+                    play(app, relativePath, volumePercent, rampSeconds, loop, guardMs, uuid);
+                }
+            }
+        };
+        scheduler.postDelayed(pendingStart, delay);
+        Log.i(LOG_TAG, "alarm sound waits " + delay + "ms for " + uuid);
+    }
+
+    /**
+     * End the ring because it was answered. A start still waiting for the
+     * alarm's moment is cancelled, and a late one is refused for a moment.
+     */
+    public static synchronized void dismiss(String uuid) {
+        if (uuid != null && !uuid.isEmpty()) answered.put(uuid, System.currentTimeMillis());
+        stop();
+    }
+
+    private static void cancelStart() {
+        startToken++;
+        if (pendingStart != null && scheduler != null) scheduler.removeCallbacks(pendingStart);
+        pendingStart = null;
+    }
+
+    private static boolean wasAnswered(String uuid) {
+        if (uuid == null || uuid.isEmpty()) return false;
+        Long when = answered.get(uuid);
+        if (when == null) return false;
+        if (System.currentTimeMillis() - when > ANSWER_MS) {
+            answered.remove(uuid);
+            return false;
+        }
+        return true;
+    }
+
     public static synchronized void stop() {
+        cancelStart();
         if (handler != null) {
             if (ramp != null) handler.removeCallbacks(ramp);
             if (guard != null) handler.removeCallbacks(guard);
@@ -324,7 +397,8 @@ public final class JawnClockSound {
             int max = am.getStreamMaxVolume(AudioManager.STREAM_ALARM);
             if (max <= 0) return false;
             int wanted = Math.round(max * Math.max(0, Math.min(100, volumePercent)) / 100f);
-            if (wanted < 1) wanted = 1;
+            // 0 is a real step - the alarm's mute - not a value to round up.
+            if (wanted < 0) wanted = 0;
             if (wanted > max) wanted = max;
             int current = am.getStreamVolume(AudioManager.STREAM_ALARM);
             if (current == wanted) return true;

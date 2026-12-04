@@ -3,8 +3,6 @@ package com.jawnos.app;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.Log;
 
 import com.jawnos.shared.jawnos.JawnConstants;
@@ -60,7 +58,7 @@ public class JawnClockReceiver extends BroadcastReceiver {
         }
 
         if (ACTION_DISMISSED.equals(action)) {
-            JawnClockSound.stop();
+            JawnClockSound.dismiss(intent.getStringExtra("uuid"));
             JawnClockNotifier.cancel(context);
             JawnClockNotifier.cancelUpcoming(context);
             JawnClockNotifier.releaseWakeLock();
@@ -89,7 +87,7 @@ public class JawnClockReceiver extends BroadcastReceiver {
             boolean snooze = ACTION_SNOOZE.equals(action);
             int minutes = intent.getIntExtra("snooze", 5);
             if (minutes <= 0) minutes = 5;
-            JawnClockSound.stop();
+            JawnClockSound.dismiss(intent.getStringExtra("uuid"));
             JawnClockNotifier.cancel(context);
             JawnClockNotifier.releaseWakeLock();
             writeControl(context, intent.getStringExtra("uuid"),
@@ -226,13 +224,9 @@ public class JawnClockReceiver extends BroadcastReceiver {
         final int v = volume, r = ramp, g = guard;
         final boolean l = loop;
         final String watch = (alarmRing && uuid != null && !uuid.isEmpty()) ? uuid : null;
-        long wait = (delayToAt && at > System.currentTimeMillis()) ? at - System.currentTimeMillis() : 0L;
-        if (wait > 100L) {
-            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                @Override public void run() {
-                    JawnClockSound.play(app, path, v, r, l, g, watch);
-                }
-            }, wait);
+        if (delayToAt && at > 0L) {
+            // The wait belongs to the player, so Dismiss can cancel it.
+            JawnClockSound.playAt(app, path, v, r, l, g, watch, at);
         }
         else {
             JawnClockSound.play(app, path, v, r, l, g, watch);
@@ -302,7 +296,7 @@ public class JawnClockReceiver extends BroadcastReceiver {
     private void skipToday(Context context, Intent intent) {
         String uuid = intent.getStringExtra("uuid");
         long at = intent.getLongExtra("at", 0L);
-        JawnClockSound.stop();
+        JawnClockSound.dismiss(uuid);
         JawnClockNotifier.cancel(context);
         JawnClockNotifier.cancelUpcoming(context);
         JawnClockNotifier.releaseWakeLock();

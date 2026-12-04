@@ -170,7 +170,7 @@ public class JawnClockAlarmActivity extends Activity implements NfcAdapter.Reade
         if (closing) return;
         closing = true;
         disableNfcReader();
-        JawnClockSound.stop();
+        JawnClockSound.dismiss(uuid);
         JawnClockNotifier.cancel(this);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         root.animate().alpha(0f).setDuration(FADE_MS).withEndAction(() -> {
@@ -452,7 +452,7 @@ public class JawnClockAlarmActivity extends Activity implements NfcAdapter.Reade
     private void complete(boolean dismissed) {
         Log.i(LOG_TAG, (dismissed ? "dismiss" : "snooze")
                 + " gesture for " + uuid + " (" + snoozeMinutes + " min)");
-        JawnClockSound.stop();
+        JawnClockSound.dismiss(uuid);
         JawnClockNotifier.cancel(this);
         JawnClockNotifier.releaseWakeLock();
         if (!uuid.isEmpty()) {
