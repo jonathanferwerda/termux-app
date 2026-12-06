@@ -1,5 +1,6 @@
 bin/[	link	bin/coreutils
 bin/animate	link	bin/magick
+bin/argon2	file	bin_argon2
 bin/awk	link	bin/gawk
 bin/base64	link	bin/coreutils
 bin/basename	link	bin/coreutils
@@ -269,6 +270,7 @@ libexec/git-core/git-whatchanged	link	bin/git
 libexec/git-core/git-worktree	link	bin/git
 libexec/git-core/git-write-tree	link	bin/git
 libexec/git-core/scalar	link	bin/scalar
+libexec/sftp-server	file	libexec_sftp_server
 libexec/ssh-keysign	file	libexec_ssh_keysign
 libexec/ssh-pkcs11-helper	file	libexec_ssh_pkcs11_helper
 libexec/ssh-sk-helper	file	libexec_ssh_sk_helper

@@ -1,4 +1,5 @@
 core	bin/[	link
+core	bin/argon2	file
 core	bin/awk	link
 core	bin/base64	link
 core	bin/basename	link
@@ -254,6 +255,7 @@ core	libexec/git-core/git-whatchanged	link
 core	libexec/git-core/git-worktree	link
 core	libexec/git-core/git-write-tree	link
 core	libexec/git-core/scalar	link
+core	libexec/sftp-server	file
 core	libexec/ssh-keysign	file
 core	libexec/ssh-pkcs11-helper	file
 core	libexec/ssh-sk-helper	file

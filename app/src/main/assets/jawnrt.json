@@ -7,10 +7,10 @@
    "version": "0.1.4600"
   },
   "x86_64": {
-   "file": "jawnrt-x86_64-0.1.1751.zip",
-   "sha256": "cde9a57cb5d3fbcd60cd64f9b821d766c1fc3f9d3b7584273113d619cc589b53",
-   "size": 87798483,
-   "version": "0.1.1751"
+   "file": "jawnrt-x86_64-0.1.4600.zip",
+   "sha256": "c4a15cfd48c2f16f4ac8e132349b39f9b79cdd23754ef7a47f804de31007559d",
+   "size": 91886000,
+   "version": "0.1.4600"
   }
  },
  "parts": {
