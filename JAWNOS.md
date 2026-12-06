@@ -1,4 +1,4 @@
-## The runtime pin check and the installer cannot swap at once (build 1385, 2026-12-06)
+## The runtime pin check and the installer cannot swap at once (builds 1385-1386, 2026-12-06)
 
 - **The installer waits for the start-time pin check.** `JawnInstaller` decided
   "the prefix is missing" from a window in which `JawnRuntime.sync` had renamed
@@ -13,6 +13,7 @@
   during `reset --hard` can leave `perl/` and `lib/` deleted while the tree
   still has its objects. `JawnFirstRun` now runs `git checkout -f HEAD -- .`
   before asking the network, so the next launch restores the tree offline.
+  Build 1386.
 
 ## The embedded tailnet rides Tailscale 1.106.4 (build 1383, 2026-12-06)
 
