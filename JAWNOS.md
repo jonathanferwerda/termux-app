@@ -9,6 +9,10 @@
   downloads and checks the archive first, unpacks into the staging prefix and
   swaps under the same update lock as `sync`. A failed download no longer
   removes the runtime.
+- **An interrupted tree reset is repaired from the local `.git`.** A kill
+  during `reset --hard` can leave `perl/` and `lib/` deleted while the tree
+  still has its objects. `JawnFirstRun` now runs `git checkout -f HEAD -- .`
+  before asking the network, so the next launch restores the tree offline.
 
 ## The embedded tailnet rides Tailscale 1.106.4 (build 1383, 2026-12-06)
 

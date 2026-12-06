@@ -98,10 +98,18 @@ final class JawnFirstRun {
             }
 
             if (resume) {
-                report.progress("Resuming the JawnOS download...");
-                r = run(context, "export GIT_TERMINAL_PROMPT=0; git -C " + quote(dir.getAbsolutePath())
-                        + " fetch --depth 1 origin " + BRANCH + " && git -C " + quote(dir.getAbsolutePath())
-                        + " reset --hard FETCH_HEAD", home, CLONE_TIMEOUT_MS);
+                report.progress("Repairing the JawnOS tree...");
+                // A kill during the last reset leaves tracked files deleted
+                // (the tablet lost perl/ and lib/ this way). Restore them from
+                // the objects already in .git before reaching for the network.
+                r = run(context, "git -C " + quote(dir.getAbsolutePath())
+                        + " checkout -f HEAD -- .", home, GIT_TIMEOUT_MS);
+                if (r.exitCode != 0 || !JawnLauncher.treeIsComplete(dir)) {
+                    report.progress("Resuming the JawnOS download...");
+                    r = run(context, "export GIT_TERMINAL_PROMPT=0; git -C " + quote(dir.getAbsolutePath())
+                            + " fetch --depth 1 origin " + BRANCH + " && git -C " + quote(dir.getAbsolutePath())
+                            + " reset --hard FETCH_HEAD", home, CLONE_TIMEOUT_MS);
+                }
             } else {
                 report.progress("Downloading JawnOS...");
                 r = run(context, "export GIT_TERMINAL_PROMPT=0; git clone --depth 1 --branch " + BRANCH
