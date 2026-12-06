@@ -3,9 +3,7 @@ package com.jawnos.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
-import android.net.LinkProperties;
 import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.util.Log;
 
@@ -127,47 +125,6 @@ public class JawnTailnetAppContext implements libtailscale.AppContext {
         } catch (Exception ignored) {
         }
         return out.toString();
-    }
-
-    @Override
-    public String getPlatformDNSConfig() {
-        try {
-            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm == null) return "";
-            // While the tunnel is up it is the default network, and its own DNS
-            // is MagicDNS. The base config this feeds back to the tailnet client
-            // must be the physical network's resolver underneath it, or the
-            // client would offer MagicDNS as its own upstream.
-            LinkProperties lp = underlyingLinkProperties(cm);
-            if (lp == null) return "";
-            StringBuilder servers = new StringBuilder();
-            for (InetAddress address : lp.getDnsServers()) {
-                if (address == null) continue;
-                if (servers.length() > 0) servers.append(' ');
-                servers.append(address.getHostAddress());
-            }
-            String domains = lp.getDomains() == null ? "" : lp.getDomains();
-            return servers.toString() + "\n" + domains;
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
-    /** The non-VPN network that carries the tunnel, with its real resolver. */
-    private static LinkProperties underlyingLinkProperties(ConnectivityManager cm) {
-        Network[] networks = cm.getAllNetworks();
-        if (networks != null) {
-            for (Network network : networks) {
-                NetworkCapabilities caps = cm.getNetworkCapabilities(network);
-                if (caps == null) continue;
-                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue;
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
-                LinkProperties lp = cm.getLinkProperties(network);
-                if (lp != null && !lp.getDnsServers().isEmpty()) return lp;
-            }
-        }
-        Network active = cm.getActiveNetwork();
-        return active == null ? null : cm.getLinkProperties(active);
     }
 
     // There is no MDM on a house device, so no policy value is configured.

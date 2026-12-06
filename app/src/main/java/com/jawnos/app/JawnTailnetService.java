@@ -645,18 +645,17 @@ public class JawnTailnetService extends VpnService implements IPNService {
         }
         // The Go client asks netmon for the default interface when it starts,
         // and at that moment the tunnel is not up yet: "Rebind; defIf=\"\"".
-        // A network event with the physical interface named gets it rebinding
-        // its sockets over the right network.
+        // libtailscale 1.106 takes one Android network event (interface,
+        // handle, gateway and base DNS) instead of separate DNS/gateway
+        // pokes; sending it even with an empty interface clears stale routing
+        // when the physical network goes away.
         try {
-            Libtailscale.onDNSConfigChanged(JawnTailnetNetwork.getInterfaceName());
+            Libtailscale.onAndroidNetworkChanged(
+                    JawnTailnetNetwork.getInterfaceName(),
+                    underlying == null ? 0L : underlying.getNetworkHandle(),
+                    JawnTailnetNetwork.gateway(connectivityManager, underlying),
+                    JawnTailnetNetwork.dnsConfig(connectivityManager, underlying));
         } catch (Throwable ignored) {
-        }
-        String gateway = JawnTailnetNetwork.gateway(connectivityManager, underlying);
-        if (!gateway.isEmpty()) {
-            try {
-                Libtailscale.onGatewayChanged(gateway);
-            } catch (Throwable ignored) {
-            }
         }
     }
 

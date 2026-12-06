@@ -91,4 +91,21 @@ final class JawnTailnetNetwork {
         }
         return "";
     }
+
+    /** The resolver snapshot the Go client's netmon expects: space-separated
+     *  DNS servers, a newline, then the search domains from the network that
+     *  actually carries the tunnel. */
+    static String dnsConfig(ConnectivityManager cm, Network network) {
+        if (cm == null || network == null) return "";
+        LinkProperties lp = cm.getLinkProperties(network);
+        if (lp == null) return "";
+        StringBuilder servers = new StringBuilder();
+        for (InetAddress address : lp.getDnsServers()) {
+            if (address == null) continue;
+            if (servers.length() > 0) servers.append(' ');
+            servers.append(address.getHostAddress());
+        }
+        String domains = lp.getDomains() == null ? "" : lp.getDomains();
+        return servers.toString() + "\n" + domains;
+    }
 }

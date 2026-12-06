@@ -1,3 +1,14 @@
+## The embedded tailnet rides Tailscale 1.106.4 (build 1383, 2026-12-06)
+
+- **One network event replaces the DNS/gateway pokes.** libtailscale 1.106.4
+  removed `Libtailscale.onDNSConfigChanged` and `onGatewayChanged`, and the
+  `AppContext.getPlatformDNSConfig` method they fed. `JawnTailnetService` now
+  sends `Libtailscale.onAndroidNetworkChanged(interface, handle, gateway,
+  dnsConfig)` from `applyUnderlying`, and `JawnTailnetNetwork.dnsConfig` builds
+  the base resolver string from the physical link. Sending the event with an
+  empty interface is also how the Go netmon clears stale routing when the
+  physical network goes away. Build 1383.
+
 ## A delivered message asks the house immediately (build 1380, 2026-12-02)
 
 - **No more waiting for the timer.** The SMS_DELIVER receiver and both MMS
