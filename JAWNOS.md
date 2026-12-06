@@ -7,7 +7,9 @@
   dnsConfig)` from `applyUnderlying`, and `JawnTailnetNetwork.dnsConfig` builds
   the base resolver string from the physical link. Sending the event with an
   empty interface is also how the Go netmon clears stale routing when the
-  physical network goes away. Build 1383.
+  physical network goes away. `tools/build_tailscale_aar.sh` clones the
+  1.106.4 tag (and checks the built `shortStamp`), so a rebuild reproduces this
+  AAR. Build 1383.
 
 ## A delivered message asks the house immediately (build 1380, 2026-12-02)
 
