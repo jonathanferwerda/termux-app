@@ -1,3 +1,15 @@
+## The runtime pin check and the installer cannot swap at once (build 1385, 2026-12-06)
+
+- **The installer waits for the start-time pin check.** `JawnInstaller` decided
+  "the prefix is missing" from a window in which `JawnRuntime.sync` had renamed
+  `files/usr` aside during a swap; it could then delete and reinstall the prefix
+  under the running sync and leave no marker. It now awaits
+  `JawnRuntime.awaitForStart` before the check.
+- **A first-run install is verified before the live prefix moves.** `install`
+  downloads and checks the archive first, unpacks into the staging prefix and
+  swaps under the same update lock as `sync`. A failed download no longer
+  removes the runtime.
+
 ## The embedded tailnet rides Tailscale 1.106.4 (build 1383, 2026-12-06)
 
 - **One network event replaces the DNS/gateway pokes.** libtailscale 1.106.4

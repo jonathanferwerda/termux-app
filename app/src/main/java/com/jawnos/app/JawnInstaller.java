@@ -63,6 +63,17 @@ final class JawnInstaller {
 
     /** Performs bootstrap setup if necessary. */
     static void setupBootstrapIfNeeded(final Activity activity, final Runnable whenDone) {
+        // The app start already began the runtime pin check, and it may be
+        // swapping files/usr right now. Wait for it to settle: an empty window
+        // during the swap looks like a missing prefix, and this installer would
+        // then delete the runtime the sync just moved in.
+        new Thread(() -> {
+            JawnRuntime.awaitForStart(activity);
+            activity.runOnUiThread(() -> setupBootstrapIfNeededNow(activity, whenDone));
+        }, "jawnrt-bootstrap-wait").start();
+    }
+
+    private static void setupBootstrapIfNeededNow(final Activity activity, final Runnable whenDone) {
         String bootstrapErrorMessage;
         Error filesDirectoryAccessibleError;
 
@@ -117,21 +128,10 @@ final class JawnInstaller {
 
                     Error error;
 
-                    // Delete prefix staging directory or any file at its destination
-                    error = FileUtils.deleteFile("termux prefix staging directory", TERMUX_STAGING_PREFIX_DIR_PATH, true);
-                    if (error != null) {
-                        showBootstrapErrorDialog(activity, whenDone, Error.getErrorMarkdownString(error));
-                        return;
-                    }
-
-                    // Delete prefix directory or any file at its destination
-                    error = FileUtils.deleteFile("termux prefix directory", TERMUX_PREFIX_DIR_PATH, true);
-                    if (error != null) {
-                        showBootstrapErrorDialog(activity, whenDone, Error.getErrorMarkdownString(error));
-                        return;
-                    }
-
-                    // Create prefix staging directory if it does not already exist and set required permissions
+                    // JawnRuntime.install unpacks into the staging prefix, checks
+                    // it, and swaps it in; it never deletes the live prefix before
+                    // the download is verified. Just make sure the two directories
+                    // exist and have the app's permissions.
                     error = JawnFileUtils.isTermuxPrefixStagingDirectoryAccessible(true, true);
                     if (error != null) {
                         showBootstrapErrorDialog(activity, whenDone, Error.getErrorMarkdownString(error));
@@ -195,7 +195,6 @@ final class JawnInstaller {
                     })
                     .setPositiveButton(R.string.bootstrap_error_try_again, (dialog, which) -> {
                         dialog.dismiss();
-                        FileUtils.deleteFile("termux prefix directory", TERMUX_PREFIX_DIR_PATH, true);
                         JawnInstaller.setupBootstrapIfNeeded(activity, whenDone);
                     }).show();
             } catch (WindowManager.BadTokenException e1) {

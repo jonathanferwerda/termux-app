@@ -122,22 +122,53 @@ public final class JawnRuntime {
         JSONObject pinned = entry(context);
         if (pinned == null) throw new RuntimeException("no runtime for this device's ABI (" + abiName() + ")");
 
-        String want = pinned.getString("sha256");
+        final String version = pinned.optString("version", "");
+        final String want = pinned.getString("sha256");
+        // Download and verify before the prefix is touched: a failed first-run
+        // download must not leave a device with no runtime.
         File archive = verifiedArchive(context, pinned, want, progress);
 
-        step(progress, "Unpacking the runtime");
-        File prefix = new File(JawnConstants.TERMUX_PREFIX_DIR_PATH);
-        if (prefix.exists() && !delete(prefix)) {
-            throw new RuntimeException("could not clear the existing prefix at " + prefix);
+        final File prefix = new File(JawnConstants.TERMUX_PREFIX_DIR_PATH);
+        final File files = new File(JawnConstants.TERMUX_FILES_DIR_PATH);
+        final File previous = new File(files, PREVIOUS_PREFIX);
+        // The same lock sync() takes: a start-time pin check and a first-run
+        // install can otherwise swap the same prefix at the same time.
+        try (RandomAccessFile lockFile = new RandomAccessFile(new File(files, UPDATE_LOCK), "rw");
+             FileChannel channel = lockFile.getChannel();
+             FileLock lock = channel.lock()) {
+            recoverInterruptedSwap(prefix, previous);
+            // Another path may have installed the pin while this waited.
+            if (installedMatches(prefix, version, want)) return;
+
+            step(progress, "Unpacking the runtime");
+            File staging = new File(JawnConstants.TERMUX_STAGING_PREFIX_DIR_PATH);
+            if (staging.exists() && !delete(staging)) {
+                throw new RuntimeException("could not clear the staging prefix at " + staging);
+            }
+            if (!staging.mkdirs() && !staging.isDirectory()) {
+                throw new RuntimeException("could not create the staging prefix at " + staging);
+            }
+            unpack(archive, staging);
+            if (!hasRuntime(staging)) {
+                delete(staging);
+                throw new RuntimeException("the unpacked runtime is incomplete");
+            }
+            writeRuntimeInfo(staging, version, want);
+            // A first run is also an install: record the pin so the next app
+            // start does not re-download a runtime it already has.
+            writeMarker(staging, version, want);
+
+            step(progress, "Switching the runtime in");
+            swap(prefix, staging, previous);
+            JawnRuntimeBins.ensure(context);
+            JawnLog.append("runtime: installed " + version + " ("
+                + want.substring(0, Math.min(12, want.length())) + "...)");
+            Thread cleanup = new Thread(new Runnable() {
+                public void run() { delete(previous); }
+            }, "jawnrt-cleanup");
+            cleanup.setDaemon(true);
+            cleanup.start();
         }
-        if (!prefix.mkdirs() && !prefix.isDirectory()) {
-            throw new RuntimeException("could not create the prefix at " + prefix);
-        }
-        unpack(archive, prefix);
-        writeRuntimeInfo(prefix, pinned.optString("version", ""), want);
-        // A first run is also an install: record the pin so the next app start
-        // does not re-download a runtime it already has.
-        writeMarker(prefix, pinned.optString("version", ""), want);
         // Optional parts are separate downloads; start them once the core is
         // in place and let the tree come up without waiting for them.
         syncPartsInBackground(context);
