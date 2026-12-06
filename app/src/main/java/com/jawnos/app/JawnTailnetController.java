@@ -320,7 +320,7 @@ public class JawnTailnetController {
     public static boolean setControlUrl(Context context, String value) {
         String normalized = normalizeControlUrl(value);
         if (normalized.isEmpty()) return false;
-        prefs(context).edit().putString(K_CONTROL_URL, normalized).apply();
+        prefs(context).edit().putString(K_CONTROL_URL, normalized).commit();
         return true;
     }
 
@@ -579,7 +579,7 @@ public class JawnTailnetController {
      *  this pref: not the status file, not a log. */
     public static void setKey(Context context, String key) {
         String value = key == null ? "" : key.trim();
-        prefs(context).edit().putString(K_AUTH_KEY, value).apply();
+        prefs(context).edit().putString(K_AUTH_KEY, value).commit();
         if (!value.isEmpty() && NEEDS_KEY.equals(getStatus(context))) {
             // A key just arrived, so the next attempt is worth making now; the
             // status stays needs_key until that attempt reports otherwise.

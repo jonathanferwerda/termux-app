@@ -1,3 +1,11 @@
+## The tailnet key and server are committed before the start (build 1388, 2026-12-06)
+
+- **A fresh join cannot race the service start.** `JawnWakeReceiver` (the adb
+  broadcast), the Dashboard Join dialog, and
+  `JawnTailnetController.setKey`/`setControlUrl` wrote the preference with
+  `apply()` and started the service immediately; they now `commit()` first, so
+  the Go backend reads the key and server from a completed write. Build 1388.
+
 ## The runtime pin check and the installer cannot swap at once (builds 1385-1386, 2026-12-06)
 
 - **The installer waits for the start-time pin check.** `JawnInstaller` decided

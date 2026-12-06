@@ -59,7 +59,7 @@ public class JawnWakeReceiver extends BroadcastReceiver {
                 .getSharedPreferences(JawnTailnetController.PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean("enabled", true);
             if (key != null) e.putString("auth_key", key.trim());
-            e.apply();
+            e.commit();
             JawnLog.append("tailnet: starting (key " + (key != null && !key.trim().isEmpty() ? "given" : "none") + ")");
             JawnTailnetController.startService(context);
             return;

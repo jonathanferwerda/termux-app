@@ -268,7 +268,7 @@ public class JawnDashboardActivity extends Activity {
             .setView(input)
             .setPositiveButton("Connect", (d, w) -> {
                 p.edit().putString("auth_key", input.getText().toString().trim())
-                 .putBoolean("enabled", true).apply();
+                 .putBoolean("enabled", true).commit();
                 prepareTailnet();
             })
             .setNegativeButton("Cancel", null)
