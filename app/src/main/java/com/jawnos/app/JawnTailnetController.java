@@ -357,17 +357,31 @@ public class JawnTailnetController {
         }
     }
 
+    /** True only for the Go BackendState that means the tunnel is up. */
+    private static boolean backendRunning(String backend) {
+        String s = backend == null ? "" : backend.trim();
+        return "Running".equalsIgnoreCase(s) || "5".equals(s);
+    }
+
     /** The health object, small on purpose: the Perl manager reads it to see
      *  why the tunnel is down. It never carries the auth key or a login URL. */
     private static String buildStatusJson(Context context) {
         SharedPreferences p = prefs(context);
         String state = p.getString(K_STATUS, OFF);
         if (!isStatus(state)) state = ERROR;
+        boolean key = hasKey(context);
+        // "connected" is only honest while the Go backend says Running. A
+        // backend that answers null (or never answers) with a key in hand is
+        // still starting; without a key it needs one. Reporting the stored
+        // status alone made a keyless node look healthy and hid the re-join.
+        if (CONNECTED.equals(state) && !backendRunning(lastBackend)) {
+            state = key ? STARTING : NEEDS_KEY;
+        }
         try {
             JSONObject o = new JSONObject();
             o.put("state", state);
             o.put("online", CONNECTED.equals(state));
-            o.put("has_key", hasKey(context));
+            o.put("has_key", key);
             o.put("attempts", p.getInt(K_ATTEMPTS, 0));
             o.put("at", System.currentTimeMillis());
             o.put("backend", lastBackend);
@@ -375,7 +389,7 @@ public class JawnTailnetController {
             return o.toString();
         } catch (Exception e) {
             return "{\"state\":\"" + state + "\",\"online\":" + CONNECTED.equals(state)
-                    + ",\"has_key\":" + hasKey(context)
+                    + ",\"has_key\":" + key
                     + ",\"attempts\":" + p.getInt(K_ATTEMPTS, 0)
                     + ",\"at\":" + System.currentTimeMillis()
                     + ",\"backend\":\"" + lastBackend + "\",\"next_retry_at\":"
