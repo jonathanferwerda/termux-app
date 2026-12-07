@@ -129,6 +129,11 @@ public class JawnTailnetService extends VpnService implements IPNService {
         connectivityManager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
         underlying = JawnTailnetNetwork.pick(connectivityManager);
         JawnTailnetNetwork.set(connectivityManager, underlying);
+        // Hand the physical network (interface, handle, gateway, base DNS) to
+        // the Go engine before the start. The engine's reconfig only re-applies
+        // the VPN after a successful DNS Set; with no base DNS it skips, the
+        // router config never reaches the builder, and no TUN is created.
+        applyUnderlying();
         watchNetwork();
         Log.i(TAG, "onCreate network=" + (underlying == null ? "none" : underlying.toString()));
     }
