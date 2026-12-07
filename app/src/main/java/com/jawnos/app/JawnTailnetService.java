@@ -130,6 +130,7 @@ public class JawnTailnetService extends VpnService implements IPNService {
         underlying = JawnTailnetNetwork.pick(connectivityManager);
         JawnTailnetNetwork.set(connectivityManager, underlying);
         watchNetwork();
+        Log.i(TAG, "onCreate network=" + (underlying == null ? "none" : underlying.toString()));
     }
 
 
@@ -302,11 +303,13 @@ public class JawnTailnetService extends VpnService implements IPNService {
             // would report on the wrong attempt
             handler.removeCallbacks(verify);
             Network network = JawnTailnetNetwork.pick(connectivityManager);
+            Intent prepare = VpnService.prepare(this);
+            Log.i(TAG, "attempt: fresh=" + fresh + " network=" + (network == null ? "none" : network.toString()) + " prepare=" + (prepare == null ? "approved" : "needs-approval"));
             if (network == null) {
                 standDown(JawnTailnetController.NO_NETWORK, NO_NETWORK_RETRY_MS);
                 return;
             }
-            if (VpnService.prepare(this) != null) {
+            if (prepare != null) {
                 // declaring the VPN is a person's tap in an Activity; a service
                 // cannot post it, and without it the TUN cannot exist at all
                 standDown(JawnTailnetController.ERROR, SLOW_RETRY_MS);
@@ -496,6 +499,7 @@ public class JawnTailnetService extends VpnService implements IPNService {
 
     @Override
     public VPNServiceBuilder newBuilder() {
+        Log.i(TAG, "newBuilder");
         Builder builder = new Builder()
                 .setSession("JawnOS Tailnet")
                 .allowFamily(OsConstants.AF_INET)
@@ -521,6 +525,7 @@ public class JawnTailnetService extends VpnService implements IPNService {
 
     @Override
     public void updateVpnStatus(boolean status) {
+        Log.i(TAG, "updateVpnStatus " + status);
         if (status) {
             JawnTailnetController.setStatus(this, JawnTailnetController.CONNECTED);
             updateNotification(label(JawnTailnetController.CONNECTED));
@@ -637,6 +642,7 @@ public class JawnTailnetService extends VpnService implements IPNService {
      *  leaving it null leaves the tunnel with no physical network to lean on
      *  after a switch. */
     private void applyUnderlying() {
+        Log.i(TAG, "applyUnderlying " + (underlying == null ? "none" : underlying.toString()) + " if=" + JawnTailnetNetwork.getInterfaceName());
         try {
             setUnderlyingNetworks(underlying == null ? new Network[0] : new Network[]{underlying});
         } catch (Exception ignored) {
