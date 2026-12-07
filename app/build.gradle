@@ -75,8 +75,8 @@ android {
         applicationId "com.jawnos"
         minSdk project.properties.minSdkVersion.toInteger()
         targetSdk project.properties.targetSdkVersion.toInteger()
-        versionCode 1388
-        versionName "0.118.390"
+        versionCode 1389
+        versionName "0.118.391"
 
         if (appVersionName) versionName = appVersionName
         validateVersionName(versionName)
