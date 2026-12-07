@@ -135,7 +135,6 @@ public class JawnTailnetService extends VpnService implements IPNService {
         // router config never reaches the builder, and no TUN is created.
         applyUnderlying();
         watchNetwork();
-        Log.i(TAG, "onCreate network=" + (underlying == null ? "none" : underlying.toString()));
     }
 
 
@@ -309,7 +308,6 @@ public class JawnTailnetService extends VpnService implements IPNService {
             handler.removeCallbacks(verify);
             Network network = JawnTailnetNetwork.pick(connectivityManager);
             Intent prepare = VpnService.prepare(this);
-            Log.i(TAG, "attempt: fresh=" + fresh + " network=" + (network == null ? "none" : network.toString()) + " prepare=" + (prepare == null ? "approved" : "needs-approval"));
             if (network == null) {
                 standDown(JawnTailnetController.NO_NETWORK, NO_NETWORK_RETRY_MS);
                 return;
@@ -387,7 +385,6 @@ public class JawnTailnetService extends VpnService implements IPNService {
             onConnected();
             return;
         }
-        Log.i(TAG, "tailnet start did not reach Running; reporting " + mapped);
         standDown(mapped, delayFor(mapped));
     }
 
@@ -504,7 +501,6 @@ public class JawnTailnetService extends VpnService implements IPNService {
 
     @Override
     public VPNServiceBuilder newBuilder() {
-        Log.i(TAG, "newBuilder");
         Builder builder = new Builder()
                 .setSession("JawnOS Tailnet")
                 .allowFamily(OsConstants.AF_INET)
@@ -530,7 +526,6 @@ public class JawnTailnetService extends VpnService implements IPNService {
 
     @Override
     public void updateVpnStatus(boolean status) {
-        Log.i(TAG, "updateVpnStatus " + status);
         if (status) {
             JawnTailnetController.setStatus(this, JawnTailnetController.CONNECTED);
             updateNotification(label(JawnTailnetController.CONNECTED));
@@ -647,7 +642,6 @@ public class JawnTailnetService extends VpnService implements IPNService {
      *  leaving it null leaves the tunnel with no physical network to lean on
      *  after a switch. */
     private void applyUnderlying() {
-        Log.i(TAG, "applyUnderlying " + (underlying == null ? "none" : underlying.toString()) + " if=" + JawnTailnetNetwork.getInterfaceName());
         try {
             setUnderlyingNetworks(underlying == null ? new Network[0] : new Network[]{underlying});
         } catch (Exception ignored) {
