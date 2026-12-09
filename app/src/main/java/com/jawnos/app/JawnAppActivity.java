@@ -138,6 +138,7 @@ public class JawnAppActivity extends Activity {
     private JawnCamera camera;
     private JawnContactsBridge contacts;
     private JawnSpeech speech;
+    private JawnRecorder recorder;
     private boolean pendingLocationStart;
     private volatile boolean mediaPlaying;
     /** True between onResume() and onPause(); JawnMedia uses it to decide
@@ -276,6 +277,8 @@ public class JawnAppActivity extends Activity {
         web.addJavascriptInterface(new JawnBiometricKey(this, this::runJs), "JawnBiometricKey");
         speech = new JawnSpeech(this, this::runJs);
         web.addJavascriptInterface(speech, "JawnSpeech");
+        recorder = new JawnRecorder(this, this::runJs);
+        web.addJavascriptInterface(recorder, "JawnRecorder");
         web.addJavascriptInterface(new JawnAppStorage(this), "JawnAppStorage");
         web.addJavascriptInterface(new JawnLocationBridge(this, this::ensureLocationPermission), "JawnLocation");
         web.addJavascriptInterface(new JawnBrowseBridge(this), "JawnBrowse");

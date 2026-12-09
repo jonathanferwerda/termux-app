@@ -57,6 +57,7 @@ public class JawnImeService extends InputMethodService {
     private WebView web;
     private FrameLayout frame;
     private JawnSpeech speech;
+    private JawnRecorder recorder;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean numeric;
     private String context = "";
@@ -135,6 +136,8 @@ public class JawnImeService extends InputMethodService {
         // created on the main thread, and runJs stays the one JS path.
         if (speech == null) { speech = new JawnSpeech(this, this::runJs); }
         view.addJavascriptInterface(speech, "JawnSpeech");
+        if (recorder == null) { recorder = new JawnRecorder(this, this::runJs); }
+        view.addJavascriptInterface(recorder, "JawnRecorder");
         // The page is the manager's own, so its microphone asks for the same
         // capture the dock uses. Only the manager's own origin may have it.
         view.setWebChromeClient(new android.webkit.WebChromeClient() {

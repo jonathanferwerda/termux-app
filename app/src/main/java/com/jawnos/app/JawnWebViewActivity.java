@@ -54,6 +54,7 @@ public class JawnWebViewActivity extends Activity {
     private JawnCamera camera;
     private JawnContactsBridge contacts;
     private JawnSpeech speech;
+    private JawnRecorder recorder;
     private JawnAudioOboe audio;
     public static final String EXTRA_URL = "com.jawnos.app.EXTRA_URL";
     public static final String EXTRA_SHOW_WHEN_LOCKED = "com.jawnos.app.EXTRA_SHOW_WHEN_LOCKED";
@@ -141,6 +142,8 @@ public class JawnWebViewActivity extends Activity {
         // so dictation runs on the phone's own recognizer
         speech = new JawnSpeech(this, this::runJs);
         web.addJavascriptInterface(speech, "JawnSpeech");
+        recorder = new JawnRecorder(this, this::runJs);
+        web.addJavascriptInterface(recorder, "JawnRecorder");
         // the paired-device id survives an origin change (the view moving to
         // 127.0.0.1) because universal.js mirrors it here
         web.addJavascriptInterface(new JawnAppStorage(this), "JawnAppStorage");
