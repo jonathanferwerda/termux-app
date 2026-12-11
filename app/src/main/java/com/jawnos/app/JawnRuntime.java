@@ -271,6 +271,11 @@ public final class JawnRuntime {
             if (!prefix.isDirectory() || !hasRuntime(prefix)) return false;
 
             final boolean restart = JawnLauncher.shouldKeepRunning(context);
+            // A code sync is `git fetch` then `git reset --hard`. Killing it
+            // part-way leaves a checkout with the entrypoint intact but modules
+            // missing, and the next start cannot run the tree's own repair. Let
+            // a git under the tree finish before stopping the tree.
+            waitForCodeSync(context);
             step(progress, "Stopping the house to update its runtime");
             stopTree(context);
 
@@ -744,6 +749,62 @@ public final class JawnRuntime {
             return null;
         } finally {
             if (in != null) try { in.close(); } catch (Throwable ignored) { }
+        }
+    }
+
+    /** Wait for a code sync's git process to leave the repo, so the stop that
+     *  follows cannot cut a `git reset --hard` in half. The sync's own timeout
+     *  is 30s; 45s is the backstop, after which the swap goes on rather than
+     *  leave the house stopped forever. */
+    private static void waitForCodeSync(Context context) {
+        final String repo = new File(JawnLauncher.getJawnDirPath(context)).getAbsolutePath();
+        long deadline = System.currentTimeMillis() + 45000L;
+        boolean said = false;
+        while (true) {
+            List<Integer> pids = gitPids(repo);
+            if (pids.isEmpty()) return;
+            if (!said) {
+                JawnLog.append("runtime: waiting for the code sync (pid " + pids.get(0)
+                    + ") before swapping the prefix");
+                said = true;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                JawnLog.append("runtime: the code sync outlasted 45s; swapping anyway");
+                return;
+            }
+            sleep(500);
+        }
+    }
+
+    /** pids of `git` processes whose cwd is the jawn checkout. */
+    private static List<Integer> gitPids(String repo) {
+        List<Integer> pids = new ArrayList<>();
+        File[] all = new File("/proc").listFiles();
+        if (all == null) return pids;
+        for (File dir : all) {
+            String name = dir.getName();
+            if (name.isEmpty() || !Character.isDigit(name.charAt(0))) continue;
+            int pid;
+            try { pid = Integer.parseInt(name); } catch (Throwable t) { continue; }
+            if (pid <= 1) continue;
+            String cmd = procCmdline(pid);
+            if (cmd == null) continue;
+            int end = cmd.indexOf('\0');
+            String argv0 = end >= 0 ? cmd.substring(0, end) : cmd;
+            if (!argv0.equals("git") && !argv0.endsWith("/git")) continue;
+            String cwd = procCwd(pid);
+            if (cwd != null && (cwd.equals(repo) || cwd.startsWith(repo + File.separator))) {
+                pids.add(pid);
+            }
+        }
+        return pids;
+    }
+
+    private static String procCwd(int pid) {
+        try {
+            return new File("/proc/" + pid + "/cwd").getCanonicalPath();
+        } catch (Throwable t) {
+            return null;
         }
     }
 
