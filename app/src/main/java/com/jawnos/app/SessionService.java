@@ -58,6 +58,9 @@ public final class SessionService extends Service {
     private volatile boolean restarting;
     private volatile long spawnedAt;
     private volatile boolean tornDown;
+    /** Retires a supervisor thread even when a later start sets wantRunning
+     *  back on before the old thread has left its loop. */
+    private volatile int generation;
 
     // ---------------------------------------------------------------- static API
 
@@ -127,6 +130,7 @@ public final class SessionService extends Service {
             stopSupervisorAndSelf();
             return START_NOT_STICKY;
         }
+        tornDown = false;
         if (ACTION_RESTART.equals(action)) {
             restarting = true;
             wantRunning = true;
@@ -159,18 +163,21 @@ public final class SessionService extends Service {
         if (JawnLauncher.isBleWithJawn(this)) JawnLauncher.startBle(this);
         synchronized (lock) {
             if (supervisor != null && supervisor.isAlive()) return;
-            supervisor = new Supervisor();
+            generation++;
+            supervisor = new Supervisor(generation);
             supervisor.start();
         }
     }
 
     private final class Supervisor extends Thread {
-        Supervisor() { super("jawn-session"); }
+        private final int gen;
+
+        Supervisor(int gen) { super("jawn-session"); this.gen = gen; }
 
         @Override
         public void run() {
             int failures = 0;
-            while (wantRunning) {
+            while (wantRunning && gen == generation) {
                 if (JawnLauncher.jawnMasterAlive(SessionService.this)) {
                     // Another master is up (a tree started outside the app, or a
                     // restart the previous run left behind). Never run a second.
@@ -196,13 +203,13 @@ public final class SessionService extends Service {
                 notifyNotice(statusText());
                 JawnLog.append("supervisor: jawn started (pid " + sMasterPid + ")");
 
-                int rc = waitFor(p);
+                int rc = waitFor(p, gen);
                 process = null;
                 sRunning = false;
                 sMasterPid = 0;
                 JawnDot.hide(SessionService.this);
 
-                if (!wantRunning) break;
+                if (!wantRunning || gen != generation) break;
                 long alive = System.currentTimeMillis() - spawnedAt;
                 if (alive >= STABLE_MS) failures = 0;
                 failures++;
@@ -212,6 +219,7 @@ public final class SessionService extends Service {
                 JawnLog.append("supervisor: jawn exited (status " + rc + " after "
                     + (alive / 1000) + "s); restarting in " + (delay / 1000) + "s");
                 sleepQuietly(delay);
+                if (gen != generation) break;
                 restarting = false;
             }
             sRunning = false;
@@ -323,12 +331,12 @@ public final class SessionService extends Service {
         }
     }
 
-    private int waitFor(Process p) {
+    private int waitFor(Process p, int gen) {
         while (true) {
             try {
                 return p.waitFor();
             } catch (InterruptedException e) {
-                if (!wantRunning && !restarting) {
+                if (gen != generation || (!wantRunning && !restarting)) {
                     p.destroy();
                 }
                 // a spurious interrupt (a restart) keeps watching the process
@@ -360,6 +368,7 @@ public final class SessionService extends Service {
     private void stopSupervisorAndSelf() {
         if (tornDown) return;
         tornDown = true;
+        generation++;
         wantRunning = false;
         signalMaster();
         process = null;
