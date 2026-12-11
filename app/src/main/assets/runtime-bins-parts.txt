@@ -41,6 +41,7 @@ media	bin/import	link
 core	bin/ip	file
 core	bin/kill	link
 core	bin/killall	file
+core	bin/llama-server	file
 core	bin/ln	link
 core	bin/ls	link
 media	bin/magick	file

@@ -474,6 +474,11 @@
   Gradle's default `jniLibs` source set packages it beside `libjawnaudio.so`.
   `app/build.gradle` keeps `useLegacyPackaging true` and gains only a comment:
   no cargo task, no linked dependency on the Rust library. Build 1353.
+- **The local embedding server is staged the same way.**
+  `~/jawnos/releases/native-bins/arm64-v8a/libbin_llama.so` (a static
+  llama.cpp `llama-server`) is packed with the other runtime bins, and
+  `runtime-bins.txt` links `bin/llama-server` to it. No Gradle task builds it;
+  `scripts/app_build.pl` copies the manifest. Build 1405.
 
 ## Deltas round X+15 (the native take's page bridge)
 

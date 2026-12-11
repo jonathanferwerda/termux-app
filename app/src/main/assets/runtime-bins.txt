@@ -41,6 +41,7 @@ bin/import	link	bin/magick
 bin/ip	file	bin_ip
 bin/kill	link	bin/coreutils
 bin/killall	file	bin_killall
+bin/llama-server	file	bin_llama
 bin/ln	link	bin/coreutils
 bin/ls	link	bin/coreutils
 bin/magick	file	bin_magick
