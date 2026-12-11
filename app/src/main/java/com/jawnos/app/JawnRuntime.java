@@ -299,6 +299,12 @@ public final class JawnRuntime {
             // prefix has none yet, so re-point them before the tree starts.
             JawnRuntimeBins.ensure(context);
 
+            // sshd is a setsid child: stopping the tree leaves the old daemon
+            // alive, and the restarted watcher would see it as healthy and keep
+            // serving the prefix just replaced. Stop it so the watcher starts
+            // one from the new runtime.
+            stopOldSshd(prefix, previous);
+
             JawnLog.append("runtime: installed " + version + " ("
                 + want.substring(0, Math.min(12, want.length())) + "...)");
             // 100+ MB of old prefix is no longer needed, and deleting it must
@@ -664,6 +670,80 @@ public final class JawnRuntime {
     private static void killTreeProcesses() {
         for (int pid : treePids()) {
             try { Os.kill(pid, OsConstants.SIGKILL); } catch (Throwable ignored) { }
+        }
+    }
+
+    /**
+     * Stop the daemon the old prefix was running before the tree starts again.
+     * sshd is a setsid child, so stopping the tree leaves it alive; the new
+     * tree's watcher then sees a running daemon and keeps it, even though its
+     * binary and session helpers belong to the prefix just replaced. A live
+     * sshd keeps the argv[0] it was exec'd with, which still names this prefix,
+     * so it is found without trusting a pid file the swap may have moved.
+     */
+    private static void stopOldSshd(File prefix, File previous) {
+        String daemon = new File(prefix, "bin/sshd").getAbsolutePath();
+        List<Integer> pids = new ArrayList<>();
+        int fromPid = pidFrom(new File(prefix, "tmp/sshd.pid"));
+        if (fromPid <= 1) fromPid = pidFrom(new File(previous, "tmp/sshd.pid"));
+        if (fromPid > 1 && isOurSshd(fromPid, daemon)) pids.add(fromPid);
+        File[] all = new File("/proc").listFiles();
+        if (all != null) {
+            for (File dir : all) {
+                String name = dir.getName();
+                if (name.isEmpty() || !Character.isDigit(name.charAt(0))) continue;
+                int pid;
+                try { pid = Integer.parseInt(name); } catch (Throwable t) { continue; }
+                if (pid <= 1 || pids.contains(pid)) continue;
+                if (isOurSshd(pid, daemon)) pids.add(pid);
+            }
+        }
+        if (pids.isEmpty()) return;
+        for (int pid : pids) {
+            try { Os.kill(pid, OsConstants.SIGTERM); } catch (Throwable ignored) { }
+        }
+        long deadline = System.currentTimeMillis() + 5000L;
+        while (System.currentTimeMillis() < deadline && anyAlive(pids)) sleep(100);
+        for (int pid : pids) {
+            if (!isOurSshd(pid, daemon)) continue;
+            try { Os.kill(pid, OsConstants.SIGKILL); } catch (Throwable ignored) { }
+        }
+        JawnLog.append("runtime: stopped the previous sshd before starting the new runtime");
+    }
+
+    private static int pidFrom(File file) {
+        String text = read(file);
+        if (text == null) return 0;
+        String[] words = text.trim().split("\\s+");
+        try { return words.length > 0 ? Integer.parseInt(words[0]) : 0; }
+        catch (NumberFormatException e) { return 0; }
+    }
+
+    /** True when pid's argv[0] is this prefix's daemon. */
+    private static boolean isOurSshd(int pid, String daemon) {
+        String cmd = procCmdline(pid);
+        if (cmd == null) return false;
+        int end = cmd.indexOf('\0');
+        String argv0 = end >= 0 ? cmd.substring(0, end) : cmd;
+        return argv0.equals(daemon);
+    }
+
+    private static boolean anyAlive(List<Integer> pids) {
+        for (int pid : pids) if (new File("/proc/" + pid).exists()) return true;
+        return false;
+    }
+
+    private static String procCmdline(int pid) {
+        FileInputStream in = null;
+        try {
+            byte[] buf = new byte[4096];
+            in = new FileInputStream(new File("/proc/" + pid, "cmdline"));
+            int n = in.read(buf);
+            return n > 0 ? new String(buf, 0, n, "UTF-8") : null;
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (in != null) try { in.close(); } catch (Throwable ignored) { }
         }
     }
 
