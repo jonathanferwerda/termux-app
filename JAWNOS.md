@@ -1,3 +1,11 @@
+## The launcher mark is the cleaned flat J (build 1397, 2026-12-11)
+
+- **Every density's glyph is regenerated from the house's cleaned desktop
+  mark** (`jawnos/scripts/clean_splash_logo.py --android-icons`), into the
+  exact bounding boxes the scanned icons used, so placement does not move:
+  adaptive foregrounds, legacy black squares and their round masks all wear
+  the same flat yellow J with no scan flecks or fringe. Build 1397.
+
 ## The tailnet key and server are committed before the start (build 1388, 2026-12-06)
 
 - **A fresh join cannot race the service start.** `JawnWakeReceiver` (the adb
