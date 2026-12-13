@@ -1314,8 +1314,24 @@ public class JawnWebViewActivity extends Activity {
         // The page's own keyboard is up: Back hides it, the way it does on a
         // phone, instead of walking the WebView's history out of the screen.
         JawnSoftKeyboard.hideIfOpen(page, () -> {
-            if (page.canGoBack()) page.goBack();
-            else backOut();
+            // A window given the whole glass leaves it on Back before history
+            // walks anywhere (the page's windowFullViewportBack, the same hook
+            // the single-app activity reaches through jawnosAppBack). Asking
+            // the page first keeps that true even where the entry the page
+            // pushed is not the one history would pop.
+            try {
+                page.evaluateJavascript(
+                    "(function(){try{return typeof windowFullViewportBack==='function'"
+                        + "&&windowFullViewportBack();}catch(e){return false;}})()",
+                    value -> {
+                        if ("true".equals(value)) return;
+                        if (page.canGoBack()) page.goBack();
+                        else backOut();
+                    });
+            } catch (Throwable t) {
+                if (page.canGoBack()) page.goBack();
+                else backOut();
+            }
         });
     }
 

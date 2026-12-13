@@ -782,3 +782,22 @@
 - **0% is a mute, not one notch.** `setAlarmVolume` no longer rounds a zero up
   to the first alarm step, and the player's fallback gain may be zero. Build
   1381.
+
+## Deltas round X+30 (Back reaches the page again)
+
+- **Predictive back had silently taken Back from every custom handler.**
+  At targetSdk 36 the predictive-back dispatcher is on by default, so the
+  system finishes the activity itself and `onBackPressed()` is never called:
+  Back in the JawnOS view left the app (or landed on the admin panel)
+  instead of leaving a whole-glass window, and the same applied to
+  `JawnAppActivity`, `JawnBrowserActivity`, `JawnHomeActivity`'s swallowed
+  Back, screening, the ringing alarm and the lock face. Those seven
+  activities now declare `android:enableOnBackInvokedCallback="false"`, so
+  their existing handlers run again; the predictive animation is the only
+  casualty, and these faces never had a use for it.
+- **The desk view asks the page before walking history.**
+  `JawnWebViewActivity.onBackPressed` now evaluates the page's
+  `windowFullViewportBack()` (after the soft-keyboard check, as
+  `JawnAppActivity` already did through `jawnosAppBack`): a window given the
+  whole glass leaves it on that press, and only an unspent press walks the
+  WebView history or finishes. Build 1407.

@@ -395,6 +395,7 @@
         <activity
             android:name=".app.JawnScreeningActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|uiMode|keyboard|keyboardHidden|navigation"
+            android:enableOnBackInvokedCallback="false"
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTask"
@@ -434,9 +435,17 @@
                  drops the view. It stays launchable from inside the app. -->
         </activity>
 
+        <!-- The activities below with a custom onBackPressed opt out of the
+             predictive-back dispatcher (the default at targetSdk 35+): with it
+             on, the system finishes the activity itself and onBackPressed is
+             never called, which silently broke Back in the JawnOS view (it
+             left the app instead of leaving a whole-glass window), the
+             single-app view, the browser, the home face, screening, the
+             ringing alarm and the lock face. -->
         <activity
             android:name=".app.JawnWebViewActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation"
+            android:enableOnBackInvokedCallback="false"
             android:exported="false"
             android:label="@string/jawn_ui_label"
             android:launchMode="singleTask"
@@ -461,6 +470,7 @@
         <activity
             android:name=".app.JawnBrowserActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation"
+            android:enableOnBackInvokedCallback="false"
             android:exported="false"
             android:label="@string/application_name"
             android:process=":browser"
@@ -469,6 +479,7 @@
         <activity
             android:name=".app.JawnHomeActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation"
+            android:enableOnBackInvokedCallback="false"
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/application_name"
@@ -486,6 +497,7 @@
         <activity
             android:name=".app.JawnAppActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation"
+            android:enableOnBackInvokedCallback="false"
             android:exported="false"
             android:label="@string/application_name"
             android:theme="@style/Theme.Termux.JawnDashboard" />
@@ -629,6 +641,7 @@
         <activity
             android:name=".app.JawnClockAlarmActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|uiMode|keyboard|keyboardHidden|navigation"
+            android:enableOnBackInvokedCallback="false"
             android:excludeFromRecents="true"
             android:exported="false"
             android:label="@string/clock_alarm_default_label"
@@ -646,6 +659,7 @@
         <activity
             android:name=".app.JawnLockActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|uiMode|keyboard|keyboardHidden|navigation"
+            android:enableOnBackInvokedCallback="false"
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTask"
