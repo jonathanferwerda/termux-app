@@ -991,7 +991,7 @@ public class JawnPhoneBridge {
      * The ticket page sets the cookie on its response before its own redirect,
      * so a plain request is enough (the same way JawnAutofillService does it).
      */
-    private static String presidentCookie(Context app, String origin, int port) {
+    static String presidentCookie(Context app, String origin, int port) {
         try {
             String cookie = CookieManager.getInstance().getCookie(origin + "/");
             if (cookie != null && cookie.contains("president=")) return cookie;
@@ -1023,7 +1023,7 @@ public class JawnPhoneBridge {
     }
 
     /** The house serves its own certificate; trust it for this loopback call. */
-    private static void trustHouse(HttpURLConnection conn) {
+    static void trustHouse(HttpURLConnection conn) {
         if (!(conn instanceof HttpsURLConnection)) return;
         try {
             SSLContext sc = SSLContext.getInstance("TLS");

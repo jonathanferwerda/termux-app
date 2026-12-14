@@ -225,6 +225,7 @@ public final class SessionService extends Service {
             sRunning = false;
             sMasterPid = 0;
             JawnDot.hide(SessionService.this);
+            JawnCompanionOverlay.hide(SessionService.this);
             if (!wantRunning) {
                 notifyNotice("stopped");
                 // Leave foreground mode so the service can be collected.
@@ -392,6 +393,7 @@ public final class SessionService extends Service {
         sRunning = false;
         sMasterPid = 0;
         JawnDot.hide(this);
+        JawnCompanionOverlay.hide(this);
         JawnLockScreen.release();
         stopForeground(true);
         stopSelf();

@@ -1,0 +1,982 @@
+package com.jawnos.app;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import androidx.core.content.ContextCompat;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The floating Jawn: the phone's companion in a real Android overlay window.
+ *
+ * The manager page draws the same face inside its own WebView, and a face that
+ * blinks 20 times a second invalidates the whole page renderer. This window is
+ * the small transparent surface instead: the same persona/overlay page, the
+ * same rig and wardrobe, with the manager page's companion stopped while it is
+ * up. It is draggable, it remembers where it was left, and it steps off an
+ * in-app window using the layout the hidden page companion reports (the same
+ * rules the desktop widget uses).
+ *
+ * The window is TYPE_APPLICATION_OVERLAY and NOT_FOCUSABLE, so it takes a touch
+ * only on the face and never steals the keyboard or Back. The app's foreground
+ * session service (and the invisible status dot) keep the process alive; this
+ * class only owns the view. {@link #show(Context)} is safe to call again.
+ */
+public final class JawnCompanionOverlay {
+
+    private static final String TAG = "JawnCompanionOverlay";
+    private static final String PREFS = "jawn_companion_overlay";
+
+    private static final Handler ui = new Handler(Looper.getMainLooper());
+
+    private static Context app;
+    private static WindowManager window;
+    private static WebView web;
+    private static WindowManager.LayoutParams params;
+    private static ScreenReceiver screenReceiver;
+    private static WebView managerPage;
+    private static int managerOriginX;
+    private static int managerOriginY;
+    private static long manualUntil;
+
+    // The speech bubble is its own focusable overlay window: the face stays
+    // NOT_FOCUSABLE so it never steals the keyboard, and only the bubble asks
+    // for the caret. It sits at the top of the glass, clear of the IME.
+    private static View bubble;
+    private static LinearLayout bubbleRoot;
+    private static ScrollView bubbleScroll;
+    private static TextView bubbleReply;
+    private static EditText bubbleInput;
+    private static Button bubbleSend;
+    private static Button bubbleMic;
+    private static WindowManager.LayoutParams bubbleParams;
+    private static final StringBuilder bubbleTranscript = new StringBuilder();
+    private static String bubblePending = "";
+    private static boolean bubbleBusy;
+    private static boolean bubbleListening;
+    private static String bubbleLastHeard = "";
+    private static String bubbleLastReply = "";
+    private static Runnable bubbleVoicePoll;
+    private static final int BUBBLE_POLL_MS = 2000;
+    private static long lastTapAt;
+    private static Runnable tapPending;
+    private static volatile boolean pendingConverse;
+
+    private JawnCompanionOverlay() {}
+
+    /** The manager page whose windows the overlay steps around. */
+    public static void attachManager(WebView page) {
+        managerPage = page;
+        noteManagerGeometry();
+    }
+
+    /** Refresh the page's screen origin after a resize or a bar change. */
+    public static void noteManagerGeometry() {
+        WebView page = managerPage;
+        if (page == null || !page.isAttachedToWindow()) { return; }
+        try {
+            int[] at = new int[2];
+            page.getLocationOnScreen(at);
+            managerOriginX = at[0];
+            managerOriginY = at[1];
+        } catch (Throwable ignored) {
+            managerOriginX = 0;
+            managerOriginY = 0;
+        }
+    }
+
+    /** Create the floating face. The page decides whether the companion is on;
+     *  with it off, this is a small blank WebView that polls the setting. */
+    public static void show(final Context context) {
+        final Context application = context.getApplicationContext();
+        ui.post(new Runnable() {
+            @Override public void run() {
+                if (web != null) {
+                    // A window created before the manager had its session can
+                    // be sitting on the Gate; the later page load asks again.
+                    String current = null;
+                    try { current = web.getUrl(); } catch (Throwable ignored) { }
+                    if (current == null || current.indexOf("/sound/wake/companion") < 0) {
+                        try { web.loadUrl(overlayUrl(application)); } catch (Throwable ignored) { }
+                    }
+                    return;
+                }
+                try {
+                    if (!Settings.canDrawOverlays(application)) {
+                        JawnLog.append("companion overlay: overlay permission is not granted");
+                        return;
+                    }
+                    app = application;
+                    window = (WindowManager) application.getSystemService(Context.WINDOW_SERVICE);
+                    if (window == null) { return; }
+
+                    WebView view = new WebView(application);
+                    view.setBackgroundColor(Color.TRANSPARENT);
+                    // Invisible, not gone: the page has to keep its slow
+                    // reading alive so a Health toggle can bring him back
+                    // without an app restart.
+                    view.setVisibility(View.VISIBLE);
+                    view.setAlpha(0f);
+                    view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                    WebSettings settings = view.getSettings();
+                    settings.setJavaScriptEnabled(true);
+                    settings.setDomStorageEnabled(true);
+                    settings.setAllowFileAccess(false);
+                    settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+                    settings.setMediaPlaybackRequiresUserGesture(true);
+                    view.addJavascriptInterface(new Bridge(), "JawnCompanion");
+                    view.setWebViewClient(new WebViewClient() {
+                        @Override public void onPageFinished(WebView page, String url) {
+                            if (url == null || url.indexOf("/sound/wake/companion") < 0) { return; }
+                            page.evaluateJavascript(
+                                "(document.title||'').trim().toLowerCase()==='gate'?'gate':'ok'",
+                                value -> {
+                                    if (value != null && value.contains("gate")) {
+                                        page.setAlpha(0f);
+                                    }
+                                });
+                        }
+                    });
+                    view.setOnTouchListener(new Drag());
+
+                    int density = Math.max(1, (int) application.getResources().getDisplayMetrics().density);
+                    int width = dp(application, 56);
+                    int height = dp(application, 67);
+                    WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        width, height,
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT);
+                    lp.gravity = Gravity.TOP | Gravity.START;
+                    SharedPreferences prefs = prefs(application);
+                    int[] screen = screen(application);
+                    int savedX = prefs.getInt("x", Integer.MIN_VALUE);
+                    int savedY = prefs.getInt("y", Integer.MIN_VALUE);
+                    lp.x = savedX == Integer.MIN_VALUE
+                        ? Math.max(0, screen[0] - width - dp(application, 16)) : savedX;
+                    lp.y = savedY == Integer.MIN_VALUE
+                        ? Math.max(0, screen[1] - height - dp(application, 80)) : savedY;
+                    manualUntil = prefs.getLong("manual_until", 0L);
+                    clamp(lp, application);
+                    params = lp;
+
+                    window.addView(view, lp);
+                    web = view;
+                    startScreenReceiver(application);
+                    view.loadUrl(overlayUrl(application));
+                    JawnLog.append("companion overlay: shown");
+                } catch (Throwable t) {
+                    JawnLog.append("companion overlay: could not show: " + t);
+                    hide(application);
+                }
+            }
+        });
+    }
+
+    /** Remove the window; the session ended or the person stopped Jawn. */
+    public static void hide(final Context context) {
+        final Context application = context == null ? app : context.getApplicationContext();
+        ui.post(new Runnable() {
+            @Override public void run() {
+                stopScreenReceiver();
+                if (web != null && window != null) {
+                    try { window.removeView(web); } catch (Throwable ignored) { }
+                }
+                if (web != null) {
+                    try { web.destroy(); } catch (Throwable ignored) { }
+                }
+                web = null;
+                window = null;
+                params = null;
+                if (application != null) { app = application; }
+            }
+        });
+    }
+
+    /** Stop drawing the page's own companion: the overlay is the one Jawn. */
+    public static void adopt(final WebView page) {
+        if (page == null) { return; }
+        page.post(new Runnable() {
+            @Override public void run() {
+                page.evaluateJavascript(
+                    "window.jawnosCompanionOverlay && window.jawnosCompanionOverlay(true);", null);
+            }
+        });
+    }
+
+    private static String overlayUrl(Context context) {
+        int port = JawnLauncher.getJawnPort(context);
+        return JawnLauncher.getManagerUrl(context, port) + "/sound/wake/companion";
+    }
+
+    private static SharedPreferences prefs(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private static int dp(Context context, float value) {
+        return Math.round(value * context.getResources().getDisplayMetrics().density);
+    }
+
+    /** The usable screen in pixels: window bounds less the system bars. */
+    private static int[] screen(Context context) {
+        int w = context.getResources().getDisplayMetrics().widthPixels;
+        int h = context.getResources().getDisplayMetrics().heightPixels;
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+                android.graphics.Rect bounds = wm.getCurrentWindowMetrics().getBounds();
+                android.graphics.Insets bars = wm.getCurrentWindowMetrics().getWindowInsets()
+                    .getInsetsIgnoringVisibility(
+                        android.view.WindowInsets.Type.systemBars()
+                            | android.view.WindowInsets.Type.displayCutout());
+                w = Math.max(1, bounds.width() - bars.left - bars.right);
+                h = Math.max(1, bounds.height() - bars.top - bars.bottom);
+            } catch (Throwable ignored) { }
+        }
+        return new int[] { w, h };
+    }
+
+    private static void clamp(WindowManager.LayoutParams lp, Context context) {
+        int[] screen = screen(context);
+        lp.x = Math.max(0, Math.min(lp.x, screen[0] - lp.width));
+        lp.y = Math.max(0, Math.min(lp.y, screen[1] - lp.height));
+    }
+
+    private static void update() {
+        if (web == null || window == null || params == null) { return; }
+        try { window.updateViewLayout(web, params); } catch (Throwable ignored) { }
+    }
+
+    private static void remember(Context context, WindowManager.LayoutParams lp, long manual) {
+        manualUntil = manual;
+        prefs(context).edit()
+            .putInt("x", lp.x)
+            .putInt("y", lp.y)
+            .putLong("manual_until", manualUntil)
+            .apply();
+    }
+
+    // ---- the page's side ----
+
+    /** window.JawnCompanion: geometry and commands from the overlay page. */
+    private static final class Bridge {
+
+        @JavascriptInterface
+        public void ready(final int width, final int height) {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (web == null || params == null || app == null) { return; }
+                    params.width = Math.max(1, dp(app, width));
+                    params.height = Math.max(1, dp(app, height));
+                    clamp(params, app);
+                    update();
+                    web.setVisibility(View.VISIBLE);
+                    web.setAlpha(1f);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void moveTo(final float x, final float y) {
+            final int px = app == null ? 0 : dp(app, x);
+            final int py = app == null ? 0 : dp(app, y);
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (web == null || params == null || app == null) { return; }
+                    params.x = px;
+                    params.y = py;
+                    clamp(params, app);
+                    update();
+                    web.setVisibility(View.VISIBLE);
+                    web.setAlpha(1f);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String metrics() {
+            try {
+                JSONObject out = new JSONObject();
+                if (params == null || app == null) { return out.toString(); }
+                float density = Math.max(1f, app.getResources().getDisplayMetrics().density);
+                int[] screen = screen(app);
+                out.put("x", params.x / density);
+                out.put("y", params.y / density);
+                out.put("width", params.width / density);
+                out.put("height", params.height / density);
+                out.put("screenWidth", screen[0] / density);
+                out.put("screenHeight", screen[1] / density);
+                out.put("originX", managerOriginX / density);
+                out.put("originY", managerOriginY / density);
+                out.put("manual", System.currentTimeMillis() < manualUntil);
+                return out.toString();
+            } catch (Throwable t) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public void hide() {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (web != null) { web.setAlpha(0f); }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void open() {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (app == null) { return; }
+                    try {
+                        Intent open = new Intent(app, JawnWebViewActivity.class);
+                        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        app.startActivity(open);
+                    } catch (Throwable t) {
+                        JawnLog.append("companion overlay: could not open the manager: " + t);
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void log(String message) {
+            JawnLog.append("companion overlay: " + (message == null ? "" : message));
+        }
+    }
+
+    // ---- drag ----
+
+    private static final class Drag implements View.OnTouchListener {
+        private float downRawX;
+        private float downRawY;
+        private int downX;
+        private int downY;
+        private boolean dragging;
+
+        @Override public boolean onTouch(View view, MotionEvent event) {
+            if (params == null || app == null) { return false; }
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downRawX = event.getRawX();
+                    downRawY = event.getRawY();
+                    downX = params.x;
+                    downY = params.y;
+                    dragging = false;
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    float dx = event.getRawX() - downRawX;
+                    float dy = event.getRawY() - downRawY;
+                    if (!dragging && Math.hypot(dx, dy) < dp(app, 8)) { return false; }
+                    dragging = true;
+                    params.x = Math.round(downX + dx);
+                    params.y = Math.round(downY + dy);
+                    clamp(params, app);
+                    update();
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    if (dragging) {
+                        remember(app, params, System.currentTimeMillis() + 30000L);
+                    }
+                    else if (event.getEventTime() - event.getDownTime() < 240) {
+                        tapFace();
+                    }
+                    dragging = false;
+                    return false;
+                case MotionEvent.ACTION_CANCEL:
+                    if (dragging) {
+                        remember(app, params, System.currentTimeMillis() + 30000L);
+                    }
+                    dragging = false;
+                    return false;
+                default:
+                    return false;
+            }
+        }
+    }
+
+
+    // ---- the speech bubble -------------------------------------------------
+
+    /** One tap: the face's own bubble, with the Guide's brain behind it. */
+    private static void showBubble() {
+        if (app == null || window == null) { return; }
+        if (bubble != null) {
+            if (bubbleInput != null) {
+                bubbleInput.requestFocus();
+                showKeyboard(bubbleInput);
+            }
+            return;
+        }
+        bubbleTranscript.setLength(0);
+        bubbleTranscript.append("Hi - what's on your mind?");
+        bubblePending = "";
+        bubbleBusy = false;
+        bubbleLastHeard = "";
+        bubbleLastReply = "";
+
+        LinearLayout root = new LinearLayout(app);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(app, 14), dp(app, 10), dp(app, 14), dp(app, 12));
+        root.setBackground(panelBackground());
+        root.setElevation(dp(app, 10));
+
+        LinearLayout head = new LinearLayout(app);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView name = new TextView(app);
+        name.setText("Jawn");
+        name.setTextColor(0xFFFFFFFF);
+        name.setTextSize(15);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        head.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button close = new Button(app);
+        close.setText("x");
+        close.setTextSize(16);
+        close.setTextColor(0xFFB8C0CC);
+        close.setBackgroundColor(Color.TRANSPARENT);
+        close.setMinWidth(0);
+        close.setMinimumWidth(0);
+        close.setPadding(dp(app, 8), 0, dp(app, 8), 0);
+        close.setOnClickListener(v -> hideBubble());
+        head.addView(close);
+        root.addView(head);
+
+        bubbleScroll = new ScrollView(app);
+        bubbleReply = new TextView(app);
+        bubbleReply.setTextColor(0xFFEDEDED);
+        bubbleReply.setTextSize(13);
+        bubbleReply.setLineSpacing(dp(app, 2), 1f);
+        bubbleReply.setPadding(0, dp(app, 4), 0, dp(app, 6));
+        bubbleScroll.addView(bubbleReply);
+        bubbleScroll.setLayoutParams(new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(app, 128)));
+        root.addView(bubbleScroll);
+
+        LinearLayout row = new LinearLayout(app);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        bubbleInput = new EditText(app);
+        bubbleInput.setHint("Ask Jawn...");
+        bubbleInput.setHintTextColor(0xFF8A94A6);
+        bubbleInput.setTextColor(0xFFEDEDED);
+        bubbleInput.setTextSize(13);
+        bubbleInput.setSingleLine(true);
+        bubbleInput.setInputType(InputType.TYPE_CLASS_TEXT
+            | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        bubbleInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        bubbleInput.setBackground(inputBackground());
+        bubbleInput.setPadding(dp(app, 8), dp(app, 6), dp(app, 8), dp(app, 6));
+        bubbleInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEND
+                    || actionId == EditorInfo.IME_ACTION_DONE
+                    || actionId == EditorInfo.IME_NULL) {
+                sendBubble();
+                return true;
+            }
+            return false;
+        });
+        row.addView(bubbleInput, new LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        bubbleSend = new Button(app);
+        bubbleSend.setText("Send");
+        bubbleSend.setTextSize(12);
+        bubbleSend.setAllCaps(false);
+        bubbleSend.setTextColor(0xFFFFFFFF);
+        bubbleSend.setBackground(buttonBackground(0xFF2A7FA0));
+        bubbleSend.setOnClickListener(v -> sendBubble());
+        row.addView(bubbleSend, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        bubbleMic = new Button(app);
+        bubbleMic.setText("Mic");
+        bubbleMic.setTextSize(12);
+        bubbleMic.setAllCaps(false);
+        bubbleMic.setTextColor(0xFFFFFFFF);
+        bubbleMic.setBackground(buttonBackground(0xFF3B4452));
+        bubbleMic.setOnClickListener(v -> toggleListening());
+        row.addView(bubbleMic, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        root.addView(row);
+
+        int screenW = screen(app)[0];
+        int width = Math.min(dp(app, 300), screenW - dp(app, 24));
+        bubbleParams = new WindowManager.LayoutParams(
+            width, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT);
+        bubbleParams.gravity = Gravity.TOP | Gravity.START;
+        bubbleParams.x = Math.max(dp(app, 12), (screenW - width) / 2);
+        bubbleParams.y = topInset(app) + dp(app, 12);
+        bubbleParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+            | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE;
+        try {
+            window.addView(root, bubbleParams);
+            bubble = root;
+            bubbleRoot = root;
+            paintBubble();
+            root.post(() -> {
+                if (bubbleInput != null) {
+                    bubbleInput.requestFocus();
+                    showKeyboard(bubbleInput);
+                }
+            });
+            startVoicePoll();
+        } catch (Throwable t) {
+            JawnLog.append("companion overlay: no bubble: " + t);
+            bubble = null;
+            bubbleRoot = null;
+        }
+    }
+
+    private static void hideBubble() {
+        stopVoicePoll();
+        if (bubble != null) {
+            hideKeyboard(bubble);
+            if (window != null) {
+                try { window.removeView(bubble); } catch (Throwable ignored) { }
+            }
+        }
+        bubble = null;
+        bubbleRoot = null;
+        bubbleScroll = null;
+        bubbleReply = null;
+        bubbleInput = null;
+        bubbleSend = null;
+        bubbleMic = null;
+        bubbleParams = null;
+        bubbleBusy = false;
+        bubblePending = "";
+    }
+
+    private static void paintBubble() {
+        if (bubbleReply == null) { return; }
+        StringBuilder text = new StringBuilder(bubbleTranscript);
+        if (bubblePending.length() > 0) {
+            text.append("\n\nYou: ").append(bubblePending);
+            if (bubbleBusy) { text.append("\nJawn: ..."); }
+        }
+        bubbleReply.setText(text.toString());
+        if (bubbleScroll != null) {
+            bubbleScroll.post(() -> bubbleScroll.fullScroll(View.FOCUS_DOWN));
+        }
+    }
+
+    private static void sendBubble() {
+        if (bubbleInput == null || bubbleBusy) { return; }
+        String said = bubbleInput.getText().toString().trim();
+        if (said.isEmpty()) { return; }
+        bubbleInput.setText("");
+        bubblePending = said;
+        bubbleBusy = true;
+        if (bubbleSend != null) { bubbleSend.setEnabled(false); }
+        paintBubble();
+        final Context context = app;
+        new Thread(() -> {
+            String thread = "";
+            try {
+                JSONArray messages = new JSONArray();
+                JSONObject line = new JSONObject();
+                line.put("role", "user");
+                line.put("content", said);
+                messages.put(line);
+                thread = messages.toString();
+            } catch (Throwable ignored) { }
+            String model = managerGuideModel(context);
+            String body = "transcript=" + urlEncode(thread)
+                + "&context=" + urlEncode("{}")
+                + "&topic=&conversation=thejawn_bubble&model=" + urlEncode(model)
+                + "&unlock=";
+            String raw = model.isEmpty() ? null : managerPost(context, "/manager/help/act", body);
+            String answer = "";
+            String error = "";
+            try {
+                JSONObject json = new JSONObject(raw == null ? "{}" : raw);
+                error = json.optString("error", "");
+                JSONObject action = json.optJSONObject("action");
+                if (action != null) {
+                    answer = action.optString("text", "");
+                    if (answer.isEmpty()) {
+                        String verb = action.optString("action", "");
+                        if (!verb.isEmpty() && !"say".equals(verb)
+                                && !"ask".equals(verb) && !"done".equals(verb)) {
+                            answer = "I can do that in the Guide.";
+                        }
+                    }
+                }
+                if (answer.isEmpty() && json.optBoolean("thinking", false)) {
+                    answer = "The Guide is thinking. Double-tap to open the conversation.";
+                }
+            } catch (Throwable ignored) { }
+            if (answer.isEmpty()) {
+                if (!error.isEmpty()) { answer = error; }
+                else if (model.isEmpty()) { answer = "No model is selected for the Guide. Double-tap to open it and choose one."; }
+                else { answer = "The Guide did not answer. Double-tap to open the conversation."; }
+            }
+            final String reply = answer;
+            ui.post(() -> {
+                if (bubble == null) { return; }
+                bubbleTranscript.append("\n\nYou: ").append(said)
+                    .append("\nJawn: ").append(reply);
+                bubblePending = "";
+                bubbleBusy = false;
+                if (bubbleSend != null) { bubbleSend.setEnabled(true); }
+                paintBubble();
+                if (bubbleInput != null) {
+                    bubbleInput.requestFocus();
+                }
+            });
+        }, "jawn-companion-ask").start();
+    }
+
+    private static void toggleListening() {
+        if (bubbleMic == null) { return; }
+        final boolean start = !bubbleListening;
+        bubbleMic.setEnabled(false);
+        final Context context = app;
+        new Thread(() -> {
+            managerPost(context, "/manager/sound/wake", start ? "action=enable" : "action=disable");
+            ui.post(() -> {
+                if (bubble == null || bubbleMic == null) { return; }
+                bubbleListening = start;
+                bubbleMic.setEnabled(true);
+                bubbleMic.setText(start ? "Stop" : "Mic");
+                bubbleTranscript.append(start
+                    ? "\n\nListening... say \"Hey Jawn\"."
+                    : "\n\nStopped listening.");
+                paintBubble();
+            });
+        }, "jawn-companion-voice").start();
+    }
+
+    private static void startVoicePoll() {
+        stopVoicePoll();
+        bubbleVoicePoll = new Runnable() {
+            @Override public void run() {
+                if (bubble == null || app == null) { bubbleVoicePoll = null; return; }
+                final Context context = app;
+                new Thread(() -> {
+                    String raw = managerGet(context, "/manager/sound/wake");
+                    ui.post(() -> applyVoiceReading(raw));
+                }, "jawn-companion-voice-poll").start();
+                ui.postDelayed(this, BUBBLE_POLL_MS);
+            }
+        };
+        ui.postDelayed(bubbleVoicePoll, 900);
+    }
+
+    private static void stopVoicePoll() {
+        if (bubbleVoicePoll != null) {
+            ui.removeCallbacks(bubbleVoicePoll);
+            bubbleVoicePoll = null;
+        }
+    }
+
+    private static void applyVoiceReading(String raw) {
+        if (bubble == null || raw == null) { return; }
+        try {
+            JSONObject json = new JSONObject(raw);
+            boolean listening = json.optBoolean("listening", false);
+            bubbleListening = listening;
+            if (bubbleMic != null) {
+                bubbleMic.setText(listening ? "Stop" : "Mic");
+                bubbleMic.setEnabled(true);
+            }
+            String heard = json.optString("last_heard", "");
+            String reply = json.optString("last_reply", "");
+            boolean changed = false;
+            if (!heard.isEmpty() && !heard.equals(bubbleLastHeard)) {
+                bubbleLastHeard = heard;
+                bubbleTranscript.append("\n\nYou (voice): ").append(heard);
+                changed = true;
+            }
+            if (!reply.isEmpty() && !reply.equals(bubbleLastReply)) {
+                bubbleLastReply = reply;
+                bubbleTranscript.append("\nJawn: ").append(reply);
+                changed = true;
+            }
+            if (changed) { paintBubble(); }
+        } catch (Throwable ignored) { }
+    }
+
+    private static void showKeyboard(View view) {
+        if (view == null) { return; }
+        try {
+            InputMethodManager imm = (InputMethodManager)
+                app.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) { imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT); }
+        } catch (Throwable ignored) { }
+    }
+
+    private static void hideKeyboard(View view) {
+        if (view == null || app == null) { return; }
+        try {
+            InputMethodManager imm = (InputMethodManager)
+                app.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) { imm.hideSoftInputFromWindow(view.getWindowToken(), 0); }
+        } catch (Throwable ignored) { }
+    }
+
+    private static GradientDrawable panelBackground() {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(0xF21B1D21);
+        d.setCornerRadius(dp(app, 14));
+        d.setStroke(Math.max(1, dp(app, 1)), 0xFF3A3F47);
+        return d;
+    }
+
+    private static GradientDrawable inputBackground() {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(0xFF272A30);
+        d.setCornerRadius(dp(app, 8));
+        d.setStroke(Math.max(1, dp(app, 1)), 0xFF4A5260);
+        return d;
+    }
+
+    private static GradientDrawable buttonBackground(int color) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(app, 8));
+        return d;
+    }
+
+    private static int topInset(Context context) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+                return wm.getCurrentWindowMetrics().getWindowInsets()
+                    .getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars()
+                        | android.view.WindowInsets.Type.displayCutout()).top;
+            } catch (Throwable ignored) { }
+        }
+        return dp(context, 24);
+    }
+
+    // ---- the Guide conversation (a double tap) -----------------------------
+
+    private static void tapFace() {
+        long now = System.currentTimeMillis();
+        if (now - lastTapAt < 320) {
+            lastTapAt = 0;
+            if (tapPending != null) {
+                ui.removeCallbacks(tapPending);
+                tapPending = null;
+            }
+            hideBubble();
+            openConversation();
+            return;
+        }
+        lastTapAt = now;
+        if (tapPending != null) { ui.removeCallbacks(tapPending); }
+        tapPending = () -> {
+            tapPending = null;
+            if (bubble == null) { showBubble(); }
+            else { hideBubble(); }
+        };
+        ui.postDelayed(tapPending, 320);
+    }
+
+    private static void openConversation() {
+        ui.post(() -> {
+            Context context = app;
+            if (context == null) { return; }
+            pendingConverse = true;
+            WebView page = managerPage;
+            String current = null;
+            try { current = page == null ? null : page.getUrl(); } catch (Throwable ignored) { }
+            try {
+                Intent open = new Intent(context, JawnWebViewActivity.class);
+                open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                if (page == null || current == null || current.indexOf("/manager") < 0) {
+                    open.putExtra(JawnWebViewActivity.EXTRA_URL,
+                        JawnLauncher.getManagerUrl(context, JawnLauncher.getJawnPort(context)));
+                }
+                context.startActivity(open);
+            } catch (Throwable t) {
+                JawnLog.append("companion overlay: could not open the manager: " + t);
+            }
+            if (page != null) {
+                page.postDelayed(() -> {
+                    injectConversation(page);
+                    pendingConverse = false;
+                }, 500);
+            }
+        });
+    }
+
+    /** The manager loaded after a conversation was asked for from cold. */
+    public static void converseIfPending(WebView page) {
+        if (!pendingConverse || page == null) { return; }
+        pendingConverse = false;
+        page.postDelayed(() -> injectConversation(page), 700);
+    }
+
+    private static void injectConversation(WebView page) {
+        if (page == null) { return; }
+        String js = "(function(){try{"
+            + "if(typeof assistantOpen==='function'){var p=assistantOpen();"
+            + "if(p&&p.length&&typeof assistantConversationOn==='function'){"
+            + "assistantConversationOn(p);"
+            + "if(typeof assistantConversationListen==='function'){assistantConversationListen(p);}"
+            + "}return 'ok';}"
+            + "if(typeof appWindowOpener==='function'){appWindowOpener('help',Date.now(),{visible:'yes'});return 'open';}"
+            + "return 'none';}catch(e){return 'error';}})()";
+        page.evaluateJavascript(js, null);
+        // The Help app may still be loading when the page first answers. A
+        // second beat finds assistantOpen and turns the panel into the live
+        // conversation, the same path the page's own double-click takes.
+        page.postDelayed(() -> page.evaluateJavascript(js, null), 2200);
+    }
+
+    // ---- the house's own endpoints -----------------------------------------
+
+    private static String managerGuideModel(Context context) {
+        String html = managerGet(context, "/manager/help");
+        if (html == null) { return ""; }
+        Matcher select = Pattern.compile("id=\"help_model\"[^>]*value=\"([^\"]*)\"").matcher(html);
+        if (select.find()) { return select.group(1); }
+        Matcher option = Pattern.compile("<option value=\"([^\"]*)\" selected").matcher(html);
+        if (option.find()) { return option.group(1); }
+        return "";
+    }
+
+    private static String managerGet(Context context, String path) {
+        return managerRequest(context, path, null);
+    }
+
+    private static String managerPost(Context context, String path, String body) {
+        return managerRequest(context, path, body);
+    }
+
+    private static String managerRequest(Context context, String path, String body) {
+        if (context == null) { return null; }
+        HttpURLConnection conn = null;
+        try {
+            int port = JawnLauncher.getJawnPort(context);
+            String origin = "https://" + JawnLauncher.managerHost(context) + ":" + port;
+            conn = (HttpURLConnection) new URL(origin + path).openConnection();
+            JawnPhoneBridge.trustHouse(conn);
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("Accept", "application/json");
+            String cookie = JawnPhoneBridge.presidentCookie(context, origin, port);
+            if (cookie != null && !cookie.isEmpty()) {
+                conn.setRequestProperty("Cookie", cookie);
+            }
+            if (body != null) {
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type",
+                    "application/x-www-form-urlencoded; charset=UTF-8");
+                OutputStream out = conn.getOutputStream();
+                out.write(body.getBytes("UTF-8"));
+                out.close();
+            }
+            int code = conn.getResponseCode();
+            InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            return readText(in);
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (conn != null) { try { conn.disconnect(); } catch (Throwable ignored) { } }
+        }
+    }
+
+    private static String readText(InputStream in) {
+        if (in == null) { return null; }
+        try {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] bytes = new byte[4096];
+            int n;
+            while ((n = in.read(bytes)) > 0) { buffer.write(bytes, 0, n); }
+            return buffer.toString("UTF-8");
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            try { in.close(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static String urlEncode(String value) {
+        try { return URLEncoder.encode(value == null ? "" : value, "UTF-8"); }
+        catch (Throwable t) { return ""; }
+    }
+
+    // ---- screen on/off ----
+
+    private static void startScreenReceiver(Context context) {
+        if (screenReceiver != null) { return; }
+        ScreenReceiver receiver = new ScreenReceiver();
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+        try {
+            ContextCompat.registerReceiver(context, receiver, filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED);
+            screenReceiver = receiver;
+        } catch (Throwable t) {
+            JawnLog.append("companion overlay: no screen receiver: " + t);
+        }
+    }
+
+    private static void stopScreenReceiver() {
+        if (screenReceiver == null || app == null) { screenReceiver = null; return; }
+        try { app.unregisterReceiver(screenReceiver); } catch (Throwable ignored) { }
+        screenReceiver = null;
+    }
+
+    private static final class ScreenReceiver extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (web == null) { return; }
+            String action = intent == null ? "" : intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(action)) { web.onPause(); }
+            else if (Intent.ACTION_SCREEN_ON.equals(action)
+                    || Intent.ACTION_USER_PRESENT.equals(action)) { web.onResume(); }
+        }
+    }
+}

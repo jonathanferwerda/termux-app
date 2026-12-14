@@ -1,3 +1,18 @@
+## The phone companion is a real overlay (build 1415, 2026-12-14)
+
+- **Jawn floats in his own Android window.** `JawnCompanionOverlay` puts a
+  small transparent `TYPE_APPLICATION_OVERLAY` WebView on the glass and loads
+  the manager's `/manager/sound/wake/companion` page: the same rig, wardrobe,
+  mood, character and active/calm/idle life as the page companion. The manager
+  page stops drawing its own face while the window is up (`jawnosCompanionOverlay`),
+  but keeps reporting its in-app windows and usual spots, so the overlay steps
+  off a window with the desktop widget's own placement rules. It is draggable,
+  remembers where it was left, and takes a touch only on the face. One tap
+  opens a focusable speech bubble with the Guide's brain and the voice
+  listener; a double tap opens the Guide conversation with the mic live. A
+  screen off pauses the WebView; a Health change reaches it on a slow reading
+  without a reload. Build 1410.
+
 ## The launcher mark is the cleaned flat J (build 1397, 2026-12-11)
 
 - **Every density's glyph is regenerated from the house's cleaned desktop

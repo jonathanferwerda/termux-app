@@ -1210,6 +1210,7 @@ public class JawnWebViewActivity extends Activity {
             // lost the open windows and flashed the splash on every wake.
             web.resumeTimers();
             web.onResume();
+            JawnCompanionOverlay.attachManager(web);
         }
     }
 
@@ -1545,6 +1546,13 @@ public class JawnWebViewActivity extends Activity {
                     // woken WebView sends), with Try again as the only way out.
                     gateFallback = false;
                     injectStudioAudioPanel(view);
+                    // The manager answered: the phone's companion is the
+                    // overlay's, not the page's. Stop the page face and put
+                    // the small floating window on the glass.
+                    JawnCompanionOverlay.attachManager(view);
+                    JawnCompanionOverlay.adopt(view);
+                    JawnCompanionOverlay.converseIfPending(view);
+                    JawnCompanionOverlay.show(JawnWebViewActivity.this);
                     return;
                 }
                 if (!gateFallback) {
