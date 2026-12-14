@@ -88,8 +88,11 @@ public final class JawnCompanionOverlay {
     // overlay is created from a Service, so it cannot raise the system
     // microphone dialog; a missing grant is reported in the bubble instead.
     private static JawnSpeech speech;
+    private static JawnRecorder recorder;
     private static boolean voiceRequested;
     private static boolean voiceListening;
+    private static boolean voiceFallback;
+    private static Runnable voiceFallbackTimeout;
     // A person's own stop must not be reported as "I did not catch that": the
     // recogniser often answers stopListening() with a no-speech error.
     private static boolean voiceStopping;
@@ -211,6 +214,7 @@ public final class JawnCompanionOverlay {
                     window = (WindowManager) application.getSystemService(Context.WINDOW_SERVICE);
                     if (window == null) { return; }
                     ensureSpeech();
+                    ensureRecorder();
 
                     WebView view = new WebView(application);
                     view.setBackgroundColor(Color.TRANSPARENT);
@@ -227,6 +231,10 @@ public final class JawnCompanionOverlay {
                     settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
                     settings.setMediaPlaybackRequiresUserGesture(true);
                     view.addJavascriptInterface(new Bridge(), "JawnCompanion");
+                    // The whisper.cpp fallback records the clip here and the
+                    // page posts it to /manager/dictate, exactly as the
+                    // keyboard's own recorder does.
+                    if (recorder != null) { view.addJavascriptInterface(recorder, "JawnRecorder"); }
                     view.setWebViewClient(new WebViewClient() {
                         @Override public void onPageFinished(WebView page, String url) {
                             if (url == null || url.indexOf("/sound/wake/companion") < 0) { return; }
@@ -291,8 +299,14 @@ public final class JawnCompanionOverlay {
                     try { speech.destroy(); } catch (Throwable ignored) { }
                     speech = null;
                 }
+                if (recorder != null) {
+                    try { recorder.cancel(); } catch (Throwable ignored) { }
+                    recorder = null;
+                }
+                cancelVoiceFallbackTimeout();
                 voiceRequested = false;
                 voiceListening = false;
+                voiceFallback = false;
                 hideListeningRing();
                 hideBubble();
                 if (web != null && window != null) {
@@ -460,6 +474,51 @@ public final class JawnCompanionOverlay {
         @JavascriptInterface
         public void listening(final boolean on) {
             ui.post(() -> showListeningRing(on));
+        }
+
+        /** The page's recorder owns the microphone while the phone's own
+         *  recogniser is unavailable; this keeps the ring and the Stop label
+         *  truthful and lets the second double tap stop the clip. */
+        @JavascriptInterface
+        public void fallback(final boolean on) {
+            ui.post(() -> {
+                if (on) {
+                    cancelVoiceFallbackTimeout();
+                    voiceFallback = true;
+                    voiceRequested = true;
+                    voiceListening = true;
+                    showListeningRing(true);
+                }
+                else {
+                    voiceFallback = false;
+                    voiceRequested = false;
+                    voiceListening = false;
+                    hideListeningRing();
+                }
+                updateMicLabel();
+            });
+        }
+
+        /** The local recorder's transcript, sent through the same Guide turn
+         *  the recogniser's final phrase uses. */
+        @JavascriptInterface
+        public void heard(final String text) {
+            ui.post(() -> onSpeechResult(text));
+        }
+
+        /** The local recorder could not start or the clip was unreadable. */
+        @JavascriptInterface
+        public void notice(final String message) {
+            ui.post(() -> {
+                cancelVoiceFallbackTimeout();
+                voiceFallback = false;
+                voiceRequested = false;
+                voiceListening = false;
+                hideListeningRing();
+                updateMicLabel();
+                voiceNotice((message == null || message.isEmpty())
+                    ? "The local whisper engine could not transcribe that." : message);
+            });
         }
 
         @JavascriptInterface
@@ -998,6 +1057,27 @@ public final class JawnCompanionOverlay {
         speech = bridge;
     }
 
+    /** The audio recorder the page uses when the phone's recogniser cannot
+     *  answer. The page posts the clip to /manager/dictate, where the Plat
+     *  transcription role's whisper.cpp fallback reads it. */
+    private static void ensureRecorder() {
+        if (recorder != null || app == null) { return; }
+        recorder = new JawnRecorder(app, script -> {
+            WebView page = web;
+            if (page == null) { return; }
+            page.post(() -> {
+                try { page.evaluateJavascript(script, null); } catch (Throwable ignored) { }
+            });
+        });
+    }
+
+    private static void cancelVoiceFallbackTimeout() {
+        if (voiceFallbackTimeout != null) {
+            ui.removeCallbacks(voiceFallbackTimeout);
+            voiceFallbackTimeout = null;
+        }
+    }
+
     private static boolean canRecord() {
         return app != null && ContextCompat.checkSelfPermission(app,
                 Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
@@ -1015,6 +1095,8 @@ public final class JawnCompanionOverlay {
     private static void startNativeListening() {
         if (app == null) { return; }
         hideListeningRing();
+        cancelVoiceFallbackTimeout();
+        voiceFallback = false;
         if (!canRecord()) {
             voiceRequested = false;
             voiceListening = false;
@@ -1025,11 +1107,9 @@ public final class JawnCompanionOverlay {
         }
         ensureSpeech();
         if (speech == null || !speech.available()) {
-            voiceRequested = false;
-            voiceListening = false;
-            updateMicLabel();
-            voiceNotice("This phone has no speech recognition available, so "
-                + "Jawn cannot listen here.");
+            // No Android recogniser: go straight to the local recorder, which
+            // the Plat transcription role reads with whisper.cpp.
+            startRecorderFallback("unavailable");
             return;
         }
         voiceStopping = false;
@@ -1039,11 +1119,58 @@ public final class JawnCompanionOverlay {
         speech.start("en-US");
     }
 
+    /** The recogniser could not answer. The page records one clip with
+     *  JawnRecorder and posts it to /manager/dictate; the Plat role's
+     *  whisper.cpp fallback transcribes it. */
+    private static void startRecorderFallback(String detail) {
+        final String why = (detail == null) ? "" : detail;
+        voiceRequested = true;
+        voiceListening = false;
+        voiceFallback = false;
+        hideListeningRing();
+        updateMicLabel();
+        WebView page = web;
+        if (page == null || recorder == null) {
+            voiceRequested = false;
+            voiceNotice(voiceFailure(why));
+            return;
+        }
+        page.post(() -> {
+            try {
+                page.evaluateJavascript("window.jawnOverlayFallback&&window.jawnOverlayFallback("
+                    + JSONObject.quote(why) + ");", null);
+            } catch (Throwable ignored) { }
+        });
+        cancelVoiceFallbackTimeout();
+        voiceFallbackTimeout = () -> {
+            voiceFallbackTimeout = null;
+            if (voiceRequested && !voiceFallback) {
+                voiceRequested = false;
+                voiceListening = false;
+                voiceNotice(voiceFailure(why));
+            }
+        };
+        ui.postDelayed(voiceFallbackTimeout, 1800);
+    }
+
     /** A second double tap (or the bubble's Stop) stops at once. */
     private static void stopNativeListening() {
         voiceStopping = true;
+        cancelVoiceFallbackTimeout();
         voiceRequested = false;
         voiceListening = false;
+        if (voiceFallback) {
+            WebView page = web;
+            if (page != null) {
+                page.post(() -> {
+                    try {
+                        page.evaluateJavascript(
+                            "window.JawnRecorder&&window.JawnRecorder.stop();", null);
+                    } catch (Throwable ignored) { }
+                });
+            }
+        }
+        voiceFallback = false;
         if (speech != null) { speech.stop(); }
         hideListeningRing();
         updateMicLabel();
@@ -1051,13 +1178,15 @@ public final class JawnCompanionOverlay {
     }
 
     private static void toggleListening() {
-        if (voiceRequested || voiceListening) { stopNativeListening(); }
+        if (voiceRequested || voiceListening || voiceFallback) { stopNativeListening(); }
         else { startNativeListening(); }
     }
 
     private static void onSpeechState(String state, String detail) {
         if ("listening".equals(state)) {
+            cancelVoiceFallbackTimeout();
             voiceStopping = false;
+            voiceFallback = false;
             voiceRequested = true;
             voiceListening = true;
             updateMicLabel();
@@ -1065,6 +1194,9 @@ public final class JawnCompanionOverlay {
             return;
         }
         if ("stopped".equals(state)) {
+            // While the recorder fallback owns the microphone, the recogniser's
+            // stop is not the end of the listening turn.
+            if (voiceFallback) { return; }
             voiceRequested = false;
             voiceListening = false;
             hideListeningRing();
@@ -1072,13 +1204,28 @@ public final class JawnCompanionOverlay {
             return;
         }
         if ("error".equals(state)) {
+            // The recogniser answers an explicit stop with no-speech on many
+            // phones; that is not a failure to report.
+            if (voiceStopping) {
+                voiceRequested = false;
+                voiceListening = false;
+                hideListeningRing();
+                updateMicLabel();
+                return;
+            }
+            // A missing or offline recogniser is exactly what the local
+            // recorder and whisper.cpp are for. The page owns that clip.
+            if (recorder != null
+                    && ("unavailable".equals(detail) || "network".equals(detail)
+                        || "busy".equals(detail) || "no-speech".equals(detail)
+                        || "language".equals(detail))) {
+                startRecorderFallback(detail);
+                return;
+            }
             voiceRequested = false;
             voiceListening = false;
             hideListeningRing();
             updateMicLabel();
-            // The recogniser answers an explicit stop with no-speech on many
-            // phones; that is not a failure to report.
-            if (voiceStopping) { return; }
             voiceNotice(voiceFailure(detail));
         }
     }
@@ -1105,7 +1252,9 @@ public final class JawnCompanionOverlay {
 
     /** A final phrase becomes a Guide turn through the bubble's own send path. */
     private static void onSpeechResult(String text) {
+        cancelVoiceFallbackTimeout();
         voiceStopping = false;
+        voiceFallback = false;
         voiceRequested = false;
         voiceListening = false;
         hideListeningRing();
@@ -1128,7 +1277,7 @@ public final class JawnCompanionOverlay {
 
     private static void updateMicLabel() {
         if (bubbleMic == null) { return; }
-        bubbleMic.setText((voiceRequested || voiceListening) ? "Stop" : "Mic");
+        bubbleMic.setText((voiceRequested || voiceListening || voiceFallback) ? "Stop" : "Mic");
         bubbleMic.setEnabled(true);
     }
 
@@ -1222,7 +1371,7 @@ public final class JawnCompanionOverlay {
         if (groups == null) { return; }
         // The phone's own recognizer is the authority now: the house listener
         // is not running on Android, so never trust the spec's stale flag.
-        contextMenuListening = voiceRequested || voiceListening;
+        contextMenuListening = voiceRequested || voiceListening || voiceFallback;
         contextMenuSurface = "desktop";
         contextMenuStatus = "active";
         try {
@@ -1380,7 +1529,7 @@ public final class JawnCompanionOverlay {
             return;
         }
         if ("listen:toggle".equals(id)) {
-            if (voiceRequested || voiceListening) { stopNativeListening(); }
+            if (voiceRequested || voiceListening || voiceFallback) { stopNativeListening(); }
             else { startNativeListening(); }
             return;
         }
@@ -1442,7 +1591,7 @@ public final class JawnCompanionOverlay {
                 ui.removeCallbacks(tapPending);
                 tapPending = null;
             }
-            if (voiceRequested || voiceListening) { stopNativeListening(); }
+            if (voiceRequested || voiceListening || voiceFallback) { stopNativeListening(); }
             else { startListening(); }
             return;
         }
