@@ -1,4 +1,4 @@
-## The phone companion is a real overlay (build 1416, 2026-12-14)
+## The phone companion is a real overlay (build 1417, 2026-12-14)
 
 - **Jawn floats in his own Android window.** `JawnCompanionOverlay` puts a
   small transparent `TYPE_APPLICATION_OVERLAY` WebView on the glass and loads
@@ -10,7 +10,9 @@
   remembers where it was left, and takes a touch only on the face. One tap
   opens a focusable speech bubble whose turn runs in the page's own Guide
   (model, context, actions) with the voice listener; a double tap opens the
-  Guide conversation with the mic live. A
+  Guide conversation with the mic live. A long press opens the same shared
+  context menu the web and desktop Jawns read: status, surface, the number 1
+  position, change outfit, listening, open and quit. A
   screen off pauses the WebView; a Health change reaches it on a slow reading
   without a reload. Build 1410.
 

@@ -100,6 +100,31 @@ public final class JawnCompanionOverlay {
     private static Runnable tapPending;
     private static volatile boolean pendingConverse;
 
+    // The face's long-press menu is the same shared spec the web and desktop
+    // Jawns read; this is only a native renderer for it.
+    private static View contextMenu;
+    private static WindowManager.LayoutParams contextMenuParams;
+    private static boolean contextMenuListening;
+    private static String contextMenuStatus = "active";
+    private static String contextMenuSurface = "webui";
+    private static final String FALLBACK_MENU =
+        "{\"ok\":1,\"listening\":0,\"surface\":\"webui\",\"groups\":["
+        + "{\"head\":\"Status\",\"items\":["
+        + "{\"id\":\"status:active\",\"label\":\"Active\",\"kind\":\"radio\"},"
+        + "{\"id\":\"status:calm\",\"label\":\"Calm\",\"kind\":\"radio\"},"
+        + "{\"id\":\"status:idle\",\"label\":\"Idle\",\"kind\":\"radio\"}]},"
+        + "{\"head\":\"Jawn\",\"items\":["
+        + "{\"id\":\"surface:webui\",\"label\":\"WebUI Jawn\",\"kind\":\"radio\"},"
+        + "{\"id\":\"surface:desktop\",\"label\":\"Desktop overlay\",\"kind\":\"radio\"}]},"
+        + "{\"head\":\"Position\",\"items\":["
+        + "{\"id\":\"position:pin\",\"label\":\"Set as number 1 position\",\"kind\":\"radio\"}]},"
+        + "{\"head\":null,\"items\":["
+        + "{\"id\":\"outfit:next\",\"label\":\"Change outfit\",\"kind\":\"item\"},"
+        + "{\"id\":\"listen:toggle\",\"label\":\"Start listening\",\"kind\":\"item\"},"
+        + "{\"id\":\"open:webui\",\"label\":\"Open WebUI\",\"kind\":\"item\"},"
+        + "{\"id\":\"open:desktop\",\"label\":\"Open Desktop\",\"kind\":\"item\"},"
+        + "{\"id\":\"quit:jawn\",\"label\":\"Quit the floating Jawn\",\"kind\":\"item\"}]}]}";
+
     private JawnCompanionOverlay() {}
 
     /** The manager page whose windows the overlay steps around. */
@@ -394,6 +419,14 @@ public final class JawnCompanionOverlay {
         private int downX;
         private int downY;
         private boolean dragging;
+        private boolean longPressed;
+        private final Runnable longPress = new Runnable() {
+            @Override public void run() {
+                if (dragging || longPressed) { return; }
+                longPressed = true;
+                showContextMenu();
+            }
+        };
 
         @Override public boolean onTouch(View view, MotionEvent event) {
             if (params == null || app == null) { return false; }
@@ -404,11 +437,15 @@ public final class JawnCompanionOverlay {
                     downX = params.x;
                     downY = params.y;
                     dragging = false;
+                    longPressed = false;
+                    ui.removeCallbacks(longPress);
+                    ui.postDelayed(longPress, 550);
                     return false;
                 case MotionEvent.ACTION_MOVE:
                     float dx = event.getRawX() - downRawX;
                     float dy = event.getRawY() - downRawY;
                     if (!dragging && Math.hypot(dx, dy) < dp(app, 8)) { return false; }
+                    ui.removeCallbacks(longPress);
                     dragging = true;
                     params.x = Math.round(downX + dx);
                     params.y = Math.round(downY + dy);
@@ -416,6 +453,12 @@ public final class JawnCompanionOverlay {
                     update();
                     return true;
                 case MotionEvent.ACTION_UP:
+                    ui.removeCallbacks(longPress);
+                    if (longPressed) {
+                        longPressed = false;
+                        dragging = false;
+                        return true;
+                    }
                     if (dragging) {
                         remember(app, params, System.currentTimeMillis() + 30000L);
                     }
@@ -425,6 +468,8 @@ public final class JawnCompanionOverlay {
                     dragging = false;
                     return false;
                 case MotionEvent.ACTION_CANCEL:
+                    ui.removeCallbacks(longPress);
+                    longPressed = false;
                     if (dragging) {
                         remember(app, params, System.currentTimeMillis() + 30000L);
                     }
@@ -471,14 +516,26 @@ public final class JawnCompanionOverlay {
         name.setTextSize(15);
         name.setTypeface(Typeface.DEFAULT_BOLD);
         head.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        bubbleMic = new Button(app);
+        bubbleMic.setText("Mic");
+        bubbleMic.setTextSize(11);
+        bubbleMic.setAllCaps(false);
+        bubbleMic.setTextColor(0xFFFFFFFF);
+        bubbleMic.setBackground(buttonBackground(0xFF3B4452));
+        bubbleMic.setMinWidth(0);
+        bubbleMic.setMinimumWidth(0);
+        bubbleMic.setPadding(dp(app, 6), 0, dp(app, 6), 0);
+        bubbleMic.setOnClickListener(v -> toggleListening());
+        head.addView(bubbleMic, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         Button close = new Button(app);
         close.setText("x");
-        close.setTextSize(16);
+        close.setTextSize(15);
         close.setTextColor(0xFFB8C0CC);
         close.setBackgroundColor(Color.TRANSPARENT);
         close.setMinWidth(0);
         close.setMinimumWidth(0);
-        close.setPadding(dp(app, 8), 0, dp(app, 8), 0);
+        close.setPadding(dp(app, 6), 0, dp(app, 6), 0);
         close.setOnClickListener(v -> hideBubble());
         head.addView(close);
         root.addView(head);
@@ -522,23 +579,16 @@ public final class JawnCompanionOverlay {
 
         bubbleSend = new Button(app);
         bubbleSend.setText("Send");
-        bubbleSend.setTextSize(12);
+        bubbleSend.setTextSize(11);
         bubbleSend.setAllCaps(false);
         bubbleSend.setTextColor(0xFFFFFFFF);
         bubbleSend.setBackground(buttonBackground(0xFF2A7FA0));
+        bubbleSend.setMinWidth(0);
+        bubbleSend.setMinimumWidth(0);
+        bubbleSend.setPadding(dp(app, 4), 0, dp(app, 4), 0);
         bubbleSend.setOnClickListener(v -> sendBubble());
         row.addView(bubbleSend, new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        bubbleMic = new Button(app);
-        bubbleMic.setText("Mic");
-        bubbleMic.setTextSize(12);
-        bubbleMic.setAllCaps(false);
-        bubbleMic.setTextColor(0xFFFFFFFF);
-        bubbleMic.setBackground(buttonBackground(0xFF3B4452));
-        bubbleMic.setOnClickListener(v -> toggleListening());
-        row.addView(bubbleMic, new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            dp(app, 52), LinearLayout.LayoutParams.WRAP_CONTENT));
         root.addView(row);
 
         int screenW = screen(app)[0];
@@ -890,6 +940,233 @@ public final class JawnCompanionOverlay {
             } catch (Throwable ignored) { }
         }
         return dp(context, 24);
+    }
+
+
+    // ---- the shared context menu (a long press) ----------------------------
+
+    private static void showContextMenu() {
+        if (app == null || window == null) { return; }
+        hideBubble();
+        hideContextMenu();
+        final Context context = app;
+        new Thread(() -> {
+            String specRaw = managerGet(context, "/manager/sound/wake/menu");
+            String stateRaw = managerGet(context, "/manager/sound/wake/companion?state=1");
+            ui.post(() -> buildContextMenu(specRaw, stateRaw));
+        }, "jawn-companion-menu").start();
+    }
+
+    private static void buildContextMenu(String specRaw, String stateRaw) {
+        if (app == null || window == null) { return; }
+        JSONObject spec;
+        JSONArray groups;
+        try {
+            spec = new JSONObject(specRaw == null ? "{}" : specRaw);
+            groups = spec.optJSONArray("groups");
+            if (groups == null || groups.length() == 0) {
+                spec = new JSONObject(FALLBACK_MENU);
+                groups = spec.optJSONArray("groups");
+            }
+        } catch (Throwable t) {
+            try {
+                spec = new JSONObject(FALLBACK_MENU);
+                groups = spec.optJSONArray("groups");
+            } catch (Throwable again) {
+                return;
+            }
+        }
+        if (groups == null) { return; }
+        contextMenuListening = spec.optBoolean("listening", false);
+        contextMenuSurface = spec.optString("surface", "webui");
+        contextMenuStatus = "active";
+        try {
+            JSONObject state = new JSONObject(stateRaw == null ? "{}" : stateRaw);
+            contextMenuStatus = state.optString("status", "active");
+        } catch (Throwable ignored) { }
+
+        LinearLayout root = new LinearLayout(app);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(app, 5), dp(app, 5), dp(app, 5), dp(app, 5));
+        root.setBackground(panelBackground());
+        root.setElevation(dp(app, 12));
+        for (int g = 0; g < groups.length(); g++) {
+            JSONObject group = groups.optJSONObject(g);
+            if (group == null) { continue; }
+            String head = group.optString("head", "");
+            if (!head.isEmpty() && !"null".equals(head)) {
+                TextView title = new TextView(app);
+                title.setText(head.toUpperCase());
+                title.setTextSize(10);
+                title.setTextColor(0xFF9AA4B2);
+                title.setPadding(dp(app, 8), dp(app, 6), dp(app, 8), dp(app, 2));
+                root.addView(title, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            }
+            JSONArray items = group.optJSONArray("items");
+            if (items == null) { continue; }
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) { continue; }
+                String id = item.optString("id", "");
+                if (id.isEmpty()) { continue; }
+                boolean radio = "radio".equals(item.optString("kind", ""));
+                boolean checked = radio && contextMenuChecked(id);
+                String label = item.optString("label", id);
+                Button row = new Button(app);
+                row.setText((radio ? (checked ? "\u2713 " : "   ") : "") + label);
+                row.setAllCaps(false);
+                row.setTextSize(13);
+                row.setTextColor(0xFFEDEDED);
+                row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                row.setBackgroundColor(Color.TRANSPARENT);
+                row.setMinHeight(0);
+                row.setMinimumHeight(0);
+                row.setPadding(dp(app, 8), dp(app, 2), dp(app, 8), dp(app, 2));
+                final String act = id;
+                row.setOnClickListener(v -> menuAct(act));
+                root.addView(row, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            }
+            if (g < groups.length() - 1) {
+                View line = new View(app);
+                line.setBackgroundColor(0x33FFFFFF);
+                root.addView(line, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(app, 1))));
+            }
+        }
+
+        int[] screen = screen(app);
+        int width = Math.min(dp(app, 232), screen[0] - dp(app, 16));
+        int faceX = params == null ? 0 : params.x;
+        int faceY = params == null ? 0 : params.y;
+        int faceW = params == null ? 0 : params.width;
+        int faceH = params == null ? 0 : params.height;
+        contextMenuParams = new WindowManager.LayoutParams(
+            width, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT);
+        contextMenuParams.gravity = Gravity.TOP | Gravity.START;
+        contextMenuParams.x = Math.max(dp(app, 8),
+            Math.min(faceX + faceW - width, screen[0] - width - dp(app, 8)));
+        contextMenuParams.y = faceY + faceH + dp(app, 8);
+        root.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                hideContextMenu();
+            }
+            return false;
+        });
+        try {
+            window.addView(root, contextMenuParams);
+            contextMenu = root;
+            root.post(() -> {
+                if (contextMenu == null || app == null) { return; }
+                int h = root.getHeight();
+                int y = faceY + faceH + dp(app, 8);
+                if (y + h > screen(app)[1] - dp(app, 8)) {
+                    y = Math.max(topInset(app) + dp(app, 8), faceY - h - dp(app, 8));
+                }
+                contextMenuParams.y = y;
+                clamp(contextMenuParams, app);
+                updateContextMenu();
+            });
+        } catch (Throwable t) {
+            JawnLog.append("companion overlay: no context menu: " + t);
+            contextMenu = null;
+        }
+    }
+
+    private static boolean contextMenuChecked(String id) {
+        if (id.startsWith("status:")) { return id.substring(7).equals(contextMenuStatus); }
+        if ("position:pin".equals(id)) { return System.currentTimeMillis() < manualUntil; }
+        if ("surface:webui".equals(id)) { return !"desktop".equals(contextMenuSurface); }
+        if ("surface:desktop".equals(id)) { return "desktop".equals(contextMenuSurface); }
+        return false;
+    }
+
+    private static void updateContextMenu() {
+        if (contextMenu == null || window == null || contextMenuParams == null) { return; }
+        try { window.updateViewLayout(contextMenu, contextMenuParams); } catch (Throwable ignored) { }
+    }
+
+    private static void hideContextMenu() {
+        if (contextMenu != null && window != null) {
+            try { window.removeView(contextMenu); } catch (Throwable ignored) { }
+        }
+        contextMenu = null;
+        contextMenuParams = null;
+    }
+
+    private static void menuAct(final String id) {
+        hideContextMenu();
+        if (id == null || id.isEmpty()) { return; }
+        final Context context = app;
+        if (id.startsWith("status:")) {
+            final String next = id.substring(7);
+            new Thread(() -> managerPost(context, "/manager/setting_setter",
+                "app=health&setting=thejawn_companion_status&value=" + urlEncode(next))).start();
+            if (web != null) {
+                web.postDelayed(() -> { if (web != null) web.reload(); }, 500);
+            }
+            return;
+        }
+        if ("position:pin".equals(id)) {
+            manualUntil = System.currentTimeMillis() + 365L * 24L * 60L * 60L * 1000L;
+            if (context != null && params != null) {
+                prefs(context).edit()
+                    .putLong("manual_until", manualUntil)
+                    .putInt("x", params.x)
+                    .putInt("y", params.y)
+                    .apply();
+            }
+            return;
+        }
+        if ("outfit:next".equals(id)) {
+            if (web != null) {
+                web.evaluateJavascript(
+                    "window.jawnosOverlayNextOutfit && window.jawnosOverlayNextOutfit();", null);
+            }
+            return;
+        }
+        if ("listen:toggle".equals(id)) {
+            final boolean start = !contextMenuListening;
+            new Thread(() -> managerPost(context, "/manager/sound/wake",
+                start ? "action=enable" : "action=disable")).start();
+            return;
+        }
+        if ("open:webui".equals(id) || "open:ui".equals(id) || "open:desktop".equals(id)) {
+            new Bridge().open();
+            return;
+        }
+        if ("surface:webui".equals(id)) {
+            new Thread(() -> managerPost(context, "/manager/sound/wake/surface", "surface=webui")).start();
+            final WebView page = managerPage;
+            if (page != null) {
+                page.post(() -> page.evaluateJavascript(
+                    "window.jawnosCompanionOverlay && window.jawnosCompanionOverlay(false);", null));
+            }
+            JawnCompanionOverlay.hide(context);
+            return;
+        }
+        if ("surface:desktop".equals(id)) {
+            showBubble();
+            bubbleTranscript.append("\n\nThe desktop overlay is not on this phone.");
+            paintBubble();
+            return;
+        }
+        if ("quit:jawn".equals(id)) {
+            hideBubble();
+            final WebView page = managerPage;
+            if (page != null) {
+                page.post(() -> page.evaluateJavascript(
+                    "window.jawnosCompanionOverlay && window.jawnosCompanionOverlay(true);", null));
+            }
+            JawnCompanionOverlay.hide(context);
+            return;
+        }
     }
 
     // ---- the Guide conversation (a double tap) -----------------------------
