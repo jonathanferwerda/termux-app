@@ -261,13 +261,13 @@ public final class JawnCompanionOverlay {
                         PixelFormat.TRANSLUCENT);
                     lp.gravity = Gravity.TOP | Gravity.START;
                     SharedPreferences prefs = prefs(application);
-                    int[] screen = screen(application);
+                    int[] whole = display(application);
                     int savedX = prefs.getInt("x", Integer.MIN_VALUE);
                     int savedY = prefs.getInt("y", Integer.MIN_VALUE);
                     lp.x = savedX == Integer.MIN_VALUE
-                        ? Math.max(0, screen[0] - width - dp(application, 16)) : savedX;
+                        ? Math.max(0, whole[0] - width - dp(application, 16)) : savedX;
                     lp.y = savedY == Integer.MIN_VALUE
-                        ? Math.max(0, screen[1] - height - dp(application, 80)) : savedY;
+                        ? Math.max(0, whole[1] - height - dp(application, 80)) : savedY;
                     manualUntil = prefs.getLong("manual_until", 0L);
                     clamp(lp, application);
                     params = lp;
@@ -347,10 +347,29 @@ public final class JawnCompanionOverlay {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
-    /** The whole screen in pixels, bars included. The overlay is laid out in
-     *  this space (FLAG_LAYOUT_IN_SCREEN), so it can be dragged edge to edge;
-     *  content that has to clear the status bar uses {@link #topInset}. */
+    /** The usable screen in pixels: window bounds less the system bars. */
     private static int[] screen(Context context) {
+        int w = context.getResources().getDisplayMetrics().widthPixels;
+        int h = context.getResources().getDisplayMetrics().heightPixels;
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+                android.graphics.Rect bounds = wm.getCurrentWindowMetrics().getBounds();
+                android.graphics.Insets bars = wm.getCurrentWindowMetrics().getWindowInsets()
+                    .getInsetsIgnoringVisibility(
+                        android.view.WindowInsets.Type.systemBars()
+                            | android.view.WindowInsets.Type.displayCutout());
+                w = Math.max(1, bounds.width() - bars.left - bars.right);
+                h = Math.max(1, bounds.height() - bars.top - bars.bottom);
+            } catch (Throwable ignored) { }
+        }
+        return new int[] { w, h };
+    }
+
+    /** The whole screen in pixels, bars included. The face is laid out in this
+     *  space (FLAG_LAYOUT_IN_SCREEN), so a drag can reach every edge; content
+     *  that must clear the status bar still uses {@link #topInset}. */
+    private static int[] display(Context context) {
         int w = context.getResources().getDisplayMetrics().widthPixels;
         int h = context.getResources().getDisplayMetrics().heightPixels;
         if (Build.VERSION.SDK_INT >= 30) {
@@ -364,10 +383,20 @@ public final class JawnCompanionOverlay {
         return new int[] { w, h };
     }
 
+    /** Keep the face inside the whole display: unlike the bubble and the menu,
+     *  it may sit over a system bar. */
     private static void clamp(WindowManager.LayoutParams lp, Context context) {
-        int[] screen = screen(context);
-        lp.x = Math.max(0, Math.min(lp.x, screen[0] - lp.width));
-        lp.y = Math.max(0, Math.min(lp.y, screen[1] - lp.height));
+        int[] whole = display(context);
+        lp.x = Math.max(0, Math.min(lp.x, whole[0] - lp.width));
+        lp.y = Math.max(0, Math.min(lp.y, whole[1] - lp.height));
+    }
+
+    /** Keep a surface the person has to touch inside the usable area, so a
+     *  system bar never covers one of its rows. */
+    private static void clampUsable(WindowManager.LayoutParams lp, Context context) {
+        int[] usable = screen(context);
+        lp.x = Math.max(0, Math.min(lp.x, usable[0] - lp.width));
+        lp.y = Math.max(0, Math.min(lp.y, usable[1] - lp.height));
     }
 
     private static void update() {
@@ -418,9 +447,9 @@ public final class JawnCompanionOverlay {
                     if (web == null || params == null || app == null) { return; }
                     int targetX = px;
                     int targetY = py;
-                    int[] screen = screen(app);
-                    targetX = Math.max(0, Math.min(targetX, screen[0] - params.width));
-                    targetY = Math.max(0, Math.min(targetY, screen[1] - params.height));
+                    int[] whole = display(app);
+                    targetX = Math.max(0, Math.min(targetX, whole[0] - params.width));
+                    targetY = Math.max(0, Math.min(targetY, whole[1] - params.height));
                     web.setVisibility(View.VISIBLE);
                     web.setAlpha(1f);
                     if (targetX == params.x && targetY == params.y) { return; }
@@ -1465,7 +1494,7 @@ public final class JawnCompanionOverlay {
                     y = Math.max(topInset(app) + dp(app, 8), faceY - h - dp(app, 8));
                 }
                 contextMenuParams.y = y;
-                clamp(contextMenuParams, app);
+                clampUsable(contextMenuParams, app);
                 updateContextMenu();
             });
         } catch (Throwable t) {
