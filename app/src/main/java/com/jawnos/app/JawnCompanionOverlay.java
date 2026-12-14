@@ -90,6 +90,9 @@ public final class JawnCompanionOverlay {
     private static JawnSpeech speech;
     private static boolean voiceRequested;
     private static boolean voiceListening;
+    // A person's own stop must not be reported as "I did not catch that": the
+    // recogniser often answers stopListening() with a no-speech error.
+    private static boolean voiceStopping;
 
     // The speech bubble is its own focusable overlay window: the face stays
     // NOT_FOCUSABLE so it never steals the keyboard, and only the bubble asks
@@ -1029,6 +1032,7 @@ public final class JawnCompanionOverlay {
                 + "Jawn cannot listen here.");
             return;
         }
+        voiceStopping = false;
         voiceRequested = true;
         voiceListening = false;
         updateMicLabel();
@@ -1037,11 +1041,13 @@ public final class JawnCompanionOverlay {
 
     /** A second double tap (or the bubble's Stop) stops at once. */
     private static void stopNativeListening() {
+        voiceStopping = true;
         voiceRequested = false;
         voiceListening = false;
         if (speech != null) { speech.stop(); }
         hideListeningRing();
         updateMicLabel();
+        ui.postDelayed(() -> { voiceStopping = false; }, 1500);
     }
 
     private static void toggleListening() {
@@ -1051,6 +1057,7 @@ public final class JawnCompanionOverlay {
 
     private static void onSpeechState(String state, String detail) {
         if ("listening".equals(state)) {
+            voiceStopping = false;
             voiceRequested = true;
             voiceListening = true;
             updateMicLabel();
@@ -1069,6 +1076,9 @@ public final class JawnCompanionOverlay {
             voiceListening = false;
             hideListeningRing();
             updateMicLabel();
+            // The recogniser answers an explicit stop with no-speech on many
+            // phones; that is not a failure to report.
+            if (voiceStopping) { return; }
             voiceNotice(voiceFailure(detail));
         }
     }
@@ -1095,6 +1105,7 @@ public final class JawnCompanionOverlay {
 
     /** A final phrase becomes a Guide turn through the bubble's own send path. */
     private static void onSpeechResult(String text) {
+        voiceStopping = false;
         voiceRequested = false;
         voiceListening = false;
         hideListeningRing();
