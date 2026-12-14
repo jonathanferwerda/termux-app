@@ -575,6 +575,7 @@ public final class JawnCompanionOverlay {
 
     private static void hideBubble() {
         stopVoicePoll();
+        stopGuidePoll();
         if (bubble != null) {
             hideKeyboard(bubble);
             if (window != null) {
@@ -606,6 +607,11 @@ public final class JawnCompanionOverlay {
         }
     }
 
+    private static Runnable bubbleGuidePoll;
+    private static String bubbleGuideSaid = "";
+    private static WebView bubbleGuidePage;
+    private static long bubbleGuideDeadline;
+
     private static void sendBubble() {
         if (bubbleInput == null || bubbleBusy) { return; }
         String said = bubbleInput.getText().toString().trim();
@@ -616,61 +622,151 @@ public final class JawnCompanionOverlay {
         if (bubbleSend != null) { bubbleSend.setEnabled(false); }
         paintBubble();
         final Context context = app;
+        final WebView page = managerPage;
         new Thread(() -> {
-            String thread = "";
-            try {
-                JSONArray messages = new JSONArray();
-                JSONObject line = new JSONObject();
-                line.put("role", "user");
-                line.put("content", said);
-                messages.put(line);
-                thread = messages.toString();
-            } catch (Throwable ignored) { }
             String model = managerGuideModel(context);
-            String body = "transcript=" + urlEncode(thread)
-                + "&context=" + urlEncode("{}")
-                + "&topic=&conversation=thejawn_bubble&model=" + urlEncode(model)
-                + "&unlock=";
-            String raw = model.isEmpty() ? null : managerPost(context, "/manager/help/act", body);
-            String answer = "";
-            String error = "";
-            try {
-                JSONObject json = new JSONObject(raw == null ? "{}" : raw);
-                error = json.optString("error", "");
-                JSONObject action = json.optJSONObject("action");
-                if (action != null) {
-                    answer = action.optString("text", "");
-                    if (answer.isEmpty()) {
-                        String verb = action.optString("action", "");
-                        if (!verb.isEmpty() && !"say".equals(verb)
-                                && !"ask".equals(verb) && !"done".equals(verb)) {
-                            answer = "I can do that in the Guide.";
+            ui.post(() -> {
+                if (page == null) {
+                    askGuideNative(context, said, model);
+                    return;
+                }
+                String js = "(function(){try{"
+                    + "window.jawnosCompanionGuideModel=" + JSONObject.quote(model) + ";"
+                    + "if(typeof thejawnBubbleSend!=='function'){return 'no';}"
+                    + "if(typeof thejawnBubbleChatClear==='function'){thejawnBubbleChatClear();}"
+                    + "thejawnBubbleSend(" + JSONObject.quote(said) + ");"
+                    + "return 'ok';}catch(e){return 'err';}})()";
+                page.evaluateJavascript(js, value -> {
+                    if (value != null && value.contains("ok")) {
+                        startGuidePoll(page, said);
+                    }
+                    else {
+                        askGuideNative(context, said, model);
+                    }
+                });
+            });
+        }, "jawn-companion-guide").start();
+    }
+
+    /** The page's own bubble turn has the full Guide: model, context, actions
+     *  and the in-place chat. The native bubble only reads the reply it writes. */
+    private static void startGuidePoll(WebView page, String said) {
+        stopGuidePoll();
+        bubbleGuideSaid = said;
+        bubbleGuidePage = page;
+        bubbleGuideDeadline = System.currentTimeMillis() + 90000L;
+        bubbleGuidePoll = new Runnable() {
+            @Override public void run() {
+                if (bubble == null || bubbleGuidePage == null) {
+                    bubbleGuidePoll = null;
+                    return;
+                }
+                if (System.currentTimeMillis() > bubbleGuideDeadline) {
+                    finishGuide("The Guide did not answer. Double-tap to open the conversation.");
+                    return;
+                }
+                bubbleGuidePage.evaluateJavascript(
+                    "(function(){var el=document.querySelector('#thejawn_companion .thejawn_bubble_chat .thejawn_bubble_reply');"
+                        + "return el?el.textContent:'';})()",
+                    value -> {
+                        String text = decodeJsString(value);
+                        if (!text.isEmpty() && !text.contains("Thinking")) {
+                            finishGuide(text);
                         }
+                        else {
+                            ui.postDelayed(bubbleGuidePoll, 600);
+                        }
+                    });
+            }
+        };
+        ui.postDelayed(bubbleGuidePoll, 600);
+    }
+
+    private static void stopGuidePoll() {
+        if (bubbleGuidePoll != null) {
+            ui.removeCallbacks(bubbleGuidePoll);
+            bubbleGuidePoll = null;
+        }
+        bubbleGuidePage = null;
+        bubbleGuideSaid = "";
+    }
+
+    private static void finishGuide(String reply) {
+        stopGuidePoll();
+        if (bubble == null) { return; }
+        bubbleTranscript.append("\n\nYou: ").append(bubbleGuideSaid)
+            .append("\nJawn: ").append(reply);
+        bubblePending = "";
+        bubbleBusy = false;
+        if (bubbleSend != null) { bubbleSend.setEnabled(true); }
+        paintBubble();
+        if (bubbleInput != null) { bubbleInput.requestFocus(); }
+    }
+
+    private static String decodeJsString(String value) {
+        if (value == null || "null".equals(value)) { return ""; }
+        try {
+            return new JSONArray("[" + value + "]").optString(0, "");
+        } catch (Throwable ignored) {
+            return value;
+        }
+    }
+
+    /** Fallback when the manager page is not up: the same acting turn over
+     *  HTTP, with the selected model. It can say, but only the page can run
+     *  the browser actions. */
+    private static void askGuideNative(Context context, String said, String model) {
+        String thread = "";
+        try {
+            JSONArray messages = new JSONArray();
+            JSONObject line = new JSONObject();
+            line.put("role", "user");
+            line.put("content", said);
+            messages.put(line);
+            thread = messages.toString();
+        } catch (Throwable ignored) { }
+        String body = "transcript=" + urlEncode(thread)
+            + "&context=" + urlEncode("{}")
+            + "&topic=&conversation=thejawn_bubble&model=" + urlEncode(model)
+            + "&unlock=";
+        String raw = model.isEmpty() ? null : managerPost(context, "/manager/help/act", body);
+        String answer = "";
+        String error = "";
+        try {
+            JSONObject json = new JSONObject(raw == null ? "{}" : raw);
+            error = json.optString("error", "");
+            JSONObject action = json.optJSONObject("action");
+            if (action != null) {
+                answer = action.optString("text", "");
+                if (answer.isEmpty()) {
+                    String verb = action.optString("action", "");
+                    if (!verb.isEmpty() && !"say".equals(verb)
+                            && !"ask".equals(verb) && !"done".equals(verb)) {
+                        answer = "I can do that in the Guide.";
                     }
                 }
-                if (answer.isEmpty() && json.optBoolean("thinking", false)) {
-                    answer = "The Guide is thinking. Double-tap to open the conversation.";
-                }
-            } catch (Throwable ignored) { }
-            if (answer.isEmpty()) {
-                if (!error.isEmpty()) { answer = error; }
-                else if (model.isEmpty()) { answer = "No model is selected for the Guide. Double-tap to open it and choose one."; }
-                else { answer = "The Guide did not answer. Double-tap to open the conversation."; }
             }
-            final String reply = answer;
-            ui.post(() -> {
-                if (bubble == null) { return; }
-                bubbleTranscript.append("\n\nYou: ").append(said)
-                    .append("\nJawn: ").append(reply);
-                bubblePending = "";
-                bubbleBusy = false;
-                if (bubbleSend != null) { bubbleSend.setEnabled(true); }
-                paintBubble();
-                if (bubbleInput != null) {
-                    bubbleInput.requestFocus();
-                }
-            });
-        }, "jawn-companion-ask").start();
+            if (answer.isEmpty() && json.optBoolean("thinking", false)) {
+                answer = "The Guide is thinking. Double-tap to open the conversation.";
+            }
+        } catch (Throwable ignored) { }
+        if (answer.isEmpty()) {
+            if (!error.isEmpty()) { answer = error; }
+            else if (model.isEmpty()) { answer = "No model is selected for the Guide. Double-tap to open it and choose one."; }
+            else { answer = "The Guide did not answer. Double-tap to open the conversation."; }
+        }
+        final String reply = answer;
+        final String asked = said;
+        ui.post(() -> {
+            if (bubble == null) { return; }
+            bubbleTranscript.append("\n\nYou: ").append(asked)
+                .append("\nJawn: ").append(reply);
+            bubblePending = "";
+            bubbleBusy = false;
+            if (bubbleSend != null) { bubbleSend.setEnabled(true); }
+            paintBubble();
+            if (bubbleInput != null) { bubbleInput.requestFocus(); }
+        });
     }
 
     private static void toggleListening() {
