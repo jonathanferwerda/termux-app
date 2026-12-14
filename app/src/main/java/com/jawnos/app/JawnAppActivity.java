@@ -279,6 +279,9 @@ public class JawnAppActivity extends Activity {
         web.addJavascriptInterface(new JawnBiometricKey(this, this::runJs), "JawnBiometricKey");
         speech = new JawnSpeech(this, this::runJs);
         web.addJavascriptInterface(speech, "JawnSpeech");
+        // Same bridge as JawnWebViewActivity: this activity hosts the manager
+        // page and must feed the floating window's layout too.
+        web.addJavascriptInterface(new JawnWebViewActivity.CompanionLayoutBridge(), "JawnOverlay");
         recorder = new JawnRecorder(this, this::runJs);
         web.addJavascriptInterface(recorder, "JawnRecorder");
         web.addJavascriptInterface(new JawnAppStorage(this), "JawnAppStorage");

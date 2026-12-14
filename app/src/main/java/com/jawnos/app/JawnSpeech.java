@@ -39,16 +39,29 @@ public final class JawnSpeech implements RecognitionListener {
 
     private static final int REQ_AUDIO = 7011;
 
+    /** A native observer (the floating overlay) that reacts to the recogniser's
+     *  real transitions without parsing the page's JavaScript. The page hooks
+     *  above still run, so every existing caller is unchanged. */
+    public interface Listener {
+        void state(String state, String detail);
+        void result(String text, boolean isFinal);
+    }
+
     private final Context context;
     private final Consumer<String> js;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SpeechRecognizer recognizer;
+    private volatile Listener listener;
     private boolean wantListen = false;
     private String lang = "en-US";
 
     public JawnSpeech(Context context, Consumer<String> js) {
         this.context = context;
         this.js = js;
+    }
+
+    public void setListener(Listener listener) {
+        this.listener = listener;
     }
 
     private void post(String script) {
@@ -59,12 +72,16 @@ public final class JawnSpeech implements RecognitionListener {
         post("window.jawnSpeechState && window.jawnSpeechState("
             + JSONObject.quote(state) + ","
             + JSONObject.quote(detail == null ? "" : detail) + ");");
+        Listener observer = listener;
+        if (observer != null) observer.state(state, detail);
     }
 
     private void result(String text, boolean isFinal) {
         if (text == null || text.isEmpty()) return;
         post("window.jawnSpeechResult && window.jawnSpeechResult("
             + JSONObject.quote(text) + "," + (isFinal ? "true" : "false") + ");");
+        Listener observer = listener;
+        if (observer != null) observer.result(text, isFinal);
     }
 
     @JavascriptInterface
@@ -113,6 +130,7 @@ public final class JawnSpeech implements RecognitionListener {
             try {
                 if (recognizer != null) recognizer.stopListening();
             } catch (Throwable t) { /* the listener is going away */ }
+            state("stopped", "");
         });
     }
 

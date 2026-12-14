@@ -1,10 +1,13 @@
 package com.jawnos.app;
 
+import android.Manifest;
+import android.animation.ValueAnimator;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
@@ -20,6 +23,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.view.animation.DecelerateInterpolator;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -77,6 +81,15 @@ public final class JawnCompanionOverlay {
     private static int managerOriginX;
     private static int managerOriginY;
     private static long manualUntil;
+    private static volatile String lastLayout;
+    private static ValueAnimator moveAnimator;
+
+    // The phone's own recogniser (the same bridge the keyboard uses). The
+    // overlay is created from a Service, so it cannot raise the system
+    // microphone dialog; a missing grant is reported in the bubble instead.
+    private static JawnSpeech speech;
+    private static boolean voiceRequested;
+    private static boolean voiceListening;
 
     // The speech bubble is its own focusable overlay window: the face stays
     // NOT_FOCUSABLE so it never steals the keyboard, and only the bubble asks
@@ -92,11 +105,6 @@ public final class JawnCompanionOverlay {
     private static final StringBuilder bubbleTranscript = new StringBuilder();
     private static String bubblePending = "";
     private static boolean bubbleBusy;
-    private static boolean bubbleListening;
-    private static String bubbleLastHeard = "";
-    private static String bubbleLastReply = "";
-    private static Runnable bubbleVoicePoll;
-    private static final int BUBBLE_POLL_MS = 2000;
     private static long lastTapAt;
     private static Runnable tapPending;
     private static volatile boolean pendingConverse;
@@ -151,6 +159,30 @@ public final class JawnCompanionOverlay {
         }
     }
 
+    /** The manager page's live layout, pushed over its own bridge rather than
+     *  polled from this window. The overlay page steps aside on the same beat. */
+    public static void applyLayout(final String json) {
+        if (json == null || json.isEmpty()) { return; }
+        lastLayout = json;
+        ui.post(new Runnable() {
+            @Override public void run() {
+                WebView page = web;
+                if (page == null) { return; }
+                noteManagerGeometry();
+                applyStoredLayout(page);
+            }
+        });
+    }
+
+    private static void applyStoredLayout(WebView page) {
+        String json = lastLayout;
+        if (page == null || json == null || json.isEmpty()) { return; }
+        try {
+            page.evaluateJavascript(
+                "window.thejawnOverlayAvoid&&window.thejawnOverlayAvoid(" + json + ");", null);
+        } catch (Throwable ignored) { }
+    }
+
     /** Create the floating face. The page decides whether the companion is on;
      *  with it off, this is a small blank WebView that polls the setting. */
     public static void show(final Context context) {
@@ -175,6 +207,7 @@ public final class JawnCompanionOverlay {
                     app = application;
                     window = (WindowManager) application.getSystemService(Context.WINDOW_SERVICE);
                     if (window == null) { return; }
+                    ensureSpeech();
 
                     WebView view = new WebView(application);
                     view.setBackgroundColor(Color.TRANSPARENT);
@@ -247,6 +280,18 @@ public final class JawnCompanionOverlay {
         ui.post(new Runnable() {
             @Override public void run() {
                 stopScreenReceiver();
+                if (moveAnimator != null) {
+                    try { moveAnimator.cancel(); } catch (Throwable ignored) { }
+                    moveAnimator = null;
+                }
+                if (speech != null) {
+                    try { speech.destroy(); } catch (Throwable ignored) { }
+                    speech = null;
+                }
+                voiceRequested = false;
+                voiceListening = false;
+                hideListeningRing();
+                hideBubble();
                 if (web != null && window != null) {
                     try { window.removeView(web); } catch (Throwable ignored) { }
                 }
@@ -341,6 +386,10 @@ public final class JawnCompanionOverlay {
                     update();
                     web.setVisibility(View.VISIBLE);
                     web.setAlpha(1f);
+                    // A freshly loaded page has no desk yet: replay the last
+                    // layout the manager pushed so it starts in the right spot.
+                    noteManagerGeometry();
+                    applyStoredLayout(web);
                 }
             });
         }
@@ -352,12 +401,33 @@ public final class JawnCompanionOverlay {
             ui.post(new Runnable() {
                 @Override public void run() {
                     if (web == null || params == null || app == null) { return; }
-                    params.x = px;
-                    params.y = py;
-                    clamp(params, app);
-                    update();
+                    int targetX = px;
+                    int targetY = py;
+                    int[] screen = screen(app);
+                    targetX = Math.max(0, Math.min(targetX, screen[0] - params.width));
+                    targetY = Math.max(0, Math.min(targetY, screen[1] - params.height));
                     web.setVisibility(View.VISIBLE);
                     web.setAlpha(1f);
+                    if (targetX == params.x && targetY == params.y) { return; }
+                    final int startX = params.x;
+                    final int startY = params.y;
+                    final int endX = targetX;
+                    final int endY = targetY;
+                    if (moveAnimator != null) {
+                        try { moveAnimator.cancel(); } catch (Throwable ignored) { }
+                    }
+                    ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+                    animator.setDuration(240L);
+                    animator.setInterpolator(new DecelerateInterpolator());
+                    animator.addUpdateListener(a -> {
+                        if (web == null || params == null) { return; }
+                        float f = (float) a.getAnimatedValue();
+                        params.x = Math.round(startX + (endX - startX) * f);
+                        params.y = Math.round(startY + (endY - startY) * f);
+                        update();
+                    });
+                    moveAnimator = animator;
+                    animator.start();
                 }
             });
         }
@@ -507,8 +577,6 @@ public final class JawnCompanionOverlay {
         bubbleTranscript.append("Hi - what's on your mind?");
         bubblePending = "";
         bubbleBusy = false;
-        bubbleLastHeard = "";
-        bubbleLastReply = "";
 
         LinearLayout root = new LinearLayout(app);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -624,7 +692,6 @@ public final class JawnCompanionOverlay {
                     showKeyboard(bubbleInput);
                 }
             });
-            startVoicePoll();
         } catch (Throwable t) {
             JawnLog.append("companion overlay: no bubble: " + t);
             bubble = null;
@@ -633,7 +700,6 @@ public final class JawnCompanionOverlay {
     }
 
     private static void hideBubble() {
-        stopVoicePoll();
         stopGuidePoll();
         if (bubble != null) {
             hideKeyboard(bubble);
@@ -906,84 +972,153 @@ public final class JawnCompanionOverlay {
         listeningParams = null;
     }
 
+    /** The phone's own recogniser: the keyboard bridge, with a native listener
+     *  so the overlay reacts to the real transitions, not a JS string. */
+    private static void ensureSpeech() {
+        if (speech != null || app == null) { return; }
+        JawnSpeech bridge = new JawnSpeech(app, script -> {
+            WebView page = web;
+            if (page == null) { return; }
+            page.post(() -> {
+                try { page.evaluateJavascript(script, null); } catch (Throwable ignored) { }
+            });
+        });
+        bridge.setListener(new JawnSpeech.Listener() {
+            @Override public void state(String state, String detail) {
+                ui.post(() -> onSpeechState(state, detail));
+            }
+            @Override public void result(String text, boolean isFinal) {
+                if (!isFinal) { return; }
+                ui.post(() -> onSpeechResult(text));
+            }
+        });
+        speech = bridge;
+    }
+
+    private static boolean canRecord() {
+        return app != null && ContextCompat.checkSelfPermission(app,
+                Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** A double tap: start the phone's own recognizer, not the house listener. */
     private static void startListening() {
         hideBubble();
         hideContextMenu();
-        showListeningRing(true);
-        final Context context = app;
-        new Thread(() -> managerPost(context, "/manager/sound/wake", "action=enable"),
-            "jawn-companion-listen").start();
+        startNativeListening();
+    }
+
+    /** The ring waits for the recognizer's own `listening`; nothing is drawn
+     *  before there is something actually hearing. */
+    private static void startNativeListening() {
+        if (app == null) { return; }
+        hideListeningRing();
+        if (!canRecord()) {
+            voiceRequested = false;
+            voiceListening = false;
+            updateMicLabel();
+            voiceNotice("Allow the microphone to let Jawn listen. Open Android "
+                + "settings, allow Microphone for JawnOS, then double-tap again.");
+            return;
+        }
+        ensureSpeech();
+        if (speech == null || !speech.available()) {
+            voiceRequested = false;
+            voiceListening = false;
+            updateMicLabel();
+            voiceNotice("This phone has no speech recognition available, so "
+                + "Jawn cannot listen here.");
+            return;
+        }
+        voiceRequested = true;
+        voiceListening = false;
+        updateMicLabel();
+        speech.start("en-US");
+    }
+
+    /** A second double tap (or the bubble's Stop) stops at once. */
+    private static void stopNativeListening() {
+        voiceRequested = false;
+        voiceListening = false;
+        if (speech != null) { speech.stop(); }
+        hideListeningRing();
+        updateMicLabel();
     }
 
     private static void toggleListening() {
-        if (bubbleMic == null) { return; }
-        final boolean start = !bubbleListening;
-        bubbleMic.setEnabled(false);
-        if (start) { showListeningRing(true); } else { hideListeningRing(); }
-        final Context context = app;
-        new Thread(() -> {
-            managerPost(context, "/manager/sound/wake", start ? "action=enable" : "action=disable");
-            ui.post(() -> {
-                if (bubble == null || bubbleMic == null) { return; }
-                bubbleListening = start;
-                bubbleMic.setEnabled(true);
-                bubbleMic.setText(start ? "Stop" : "Mic");
-                bubbleTranscript.append(start
-                    ? "\n\nListening... say \"Hey Jawn\"."
-                    : "\n\nStopped listening.");
-                paintBubble();
-            });
-        }, "jawn-companion-voice").start();
+        if (voiceRequested || voiceListening) { stopNativeListening(); }
+        else { startNativeListening(); }
     }
 
-    private static void startVoicePoll() {
-        stopVoicePoll();
-        bubbleVoicePoll = new Runnable() {
-            @Override public void run() {
-                if (bubble == null || app == null) { bubbleVoicePoll = null; return; }
-                final Context context = app;
-                new Thread(() -> {
-                    String raw = managerGet(context, "/manager/sound/wake");
-                    ui.post(() -> applyVoiceReading(raw));
-                }, "jawn-companion-voice-poll").start();
-                ui.postDelayed(this, BUBBLE_POLL_MS);
-            }
-        };
-        ui.postDelayed(bubbleVoicePoll, 900);
-    }
-
-    private static void stopVoicePoll() {
-        if (bubbleVoicePoll != null) {
-            ui.removeCallbacks(bubbleVoicePoll);
-            bubbleVoicePoll = null;
+    private static void onSpeechState(String state, String detail) {
+        if ("listening".equals(state)) {
+            voiceRequested = true;
+            voiceListening = true;
+            updateMicLabel();
+            showListeningRing(true);
+            return;
+        }
+        if ("stopped".equals(state)) {
+            voiceRequested = false;
+            voiceListening = false;
+            hideListeningRing();
+            updateMicLabel();
+            return;
+        }
+        if ("error".equals(state)) {
+            voiceRequested = false;
+            voiceListening = false;
+            hideListeningRing();
+            updateMicLabel();
+            voiceNotice(voiceFailure(detail));
         }
     }
 
-    private static void applyVoiceReading(String raw) {
-        if (bubble == null || raw == null) { return; }
-        try {
-            JSONObject json = new JSONObject(raw);
-            boolean listening = json.optBoolean("listening", false);
-            bubbleListening = listening;
-            if (bubbleMic != null) {
-                bubbleMic.setText(listening ? "Stop" : "Mic");
-                bubbleMic.setEnabled(true);
-            }
-            String heard = json.optString("last_heard", "");
-            String reply = json.optString("last_reply", "");
-            boolean changed = false;
-            if (!heard.isEmpty() && !heard.equals(bubbleLastHeard)) {
-                bubbleLastHeard = heard;
-                bubbleTranscript.append("\n\nYou (voice): ").append(heard);
-                changed = true;
-            }
-            if (!reply.isEmpty() && !reply.equals(bubbleLastReply)) {
-                bubbleLastReply = reply;
-                bubbleTranscript.append("\nJawn: ").append(reply);
-                changed = true;
-            }
-            if (changed) { paintBubble(); }
-        } catch (Throwable ignored) { }
+    private static String voiceFailure(String detail) {
+        if ("permission".equals(detail)) {
+            return "Jawn needs the microphone. Allow Microphone for JawnOS in "
+                + "Android settings, then double-tap to listen.";
+        }
+        if ("network".equals(detail)) {
+            return "The speech service needs a network connection.";
+        }
+        if ("busy".equals(detail)) {
+            return "The microphone is busy. Wait a moment and double-tap again.";
+        }
+        if ("no-speech".equals(detail)) {
+            return "I did not catch that. Double-tap to try again.";
+        }
+        if ("language".equals(detail)) {
+            return "This phone's speech service does not support that language.";
+        }
+        return "Speech recognition is not available right now. Double-tap to try again.";
+    }
+
+    /** A final phrase becomes a Guide turn through the bubble's own send path. */
+    private static void onSpeechResult(String text) {
+        voiceRequested = false;
+        voiceListening = false;
+        hideListeningRing();
+        updateMicLabel();
+        String said = text == null ? "" : text.trim();
+        if (said.isEmpty()) { return; }
+        if (bubble == null) { showBubble(); }
+        if (bubble == null || bubbleInput == null) { return; }
+        bubbleInput.setText(said);
+        sendBubble();
+    }
+
+    private static void voiceNotice(String message) {
+        if (app == null) { return; }
+        if (bubble == null) { showBubble(); }
+        if (bubble == null) { return; }
+        bubbleTranscript.append("\n\n").append(message);
+        paintBubble();
+    }
+
+    private static void updateMicLabel() {
+        if (bubbleMic == null) { return; }
+        bubbleMic.setText((voiceRequested || voiceListening) ? "Stop" : "Mic");
+        bubbleMic.setEnabled(true);
     }
 
     private static void showKeyboard(View view) {
@@ -1074,7 +1209,9 @@ public final class JawnCompanionOverlay {
             }
         }
         if (groups == null) { return; }
-        contextMenuListening = spec.optBoolean("listening", false);
+        // The phone's own recognizer is the authority now: the house listener
+        // is not running on Android, so never trust the spec's stale flag.
+        contextMenuListening = voiceRequested || voiceListening;
         contextMenuSurface = "desktop";
         contextMenuStatus = "active";
         try {
@@ -1110,6 +1247,9 @@ public final class JawnCompanionOverlay {
                 boolean radio = "radio".equals(item.optString("kind", ""));
                 boolean checked = radio && contextMenuChecked(id);
                 String label = item.optString("label", id);
+                if ("listen:toggle".equals(id)) {
+                    label = contextMenuListening ? "Stop listening" : "Start listening";
+                }
                 Button row = new Button(app);
                 row.setText((radio ? (checked ? "\u2713 " : "   ") : "") + label);
                 row.setAllCaps(false);
@@ -1229,10 +1369,8 @@ public final class JawnCompanionOverlay {
             return;
         }
         if ("listen:toggle".equals(id)) {
-            final boolean start = !contextMenuListening;
-            if (start) { showListeningRing(true); } else { hideListeningRing(); }
-            new Thread(() -> managerPost(context, "/manager/sound/wake",
-                start ? "action=enable" : "action=disable")).start();
+            if (voiceRequested || voiceListening) { stopNativeListening(); }
+            else { startNativeListening(); }
             return;
         }
         if ("open:webui".equals(id)) {
@@ -1293,8 +1431,8 @@ public final class JawnCompanionOverlay {
                 ui.removeCallbacks(tapPending);
                 tapPending = null;
             }
-            hideBubble();
-            startListening();
+            if (voiceRequested || voiceListening) { stopNativeListening(); }
+            else { startListening(); }
             return;
         }
         lastTapAt = now;

@@ -144,6 +144,9 @@ public class JawnWebViewActivity extends Activity {
         // so dictation runs on the phone's own recognizer
         speech = new JawnSpeech(this, this::runJs);
         web.addJavascriptInterface(speech, "JawnSpeech");
+        // The manager page's layout report goes straight to the floating
+        // window in this same process; the overlay does not poll for it.
+        web.addJavascriptInterface(new CompanionLayoutBridge(), "JawnOverlay");
         recorder = new JawnRecorder(this, this::runJs);
         web.addJavascriptInterface(recorder, "JawnRecorder");
         // the paired-device id survives an origin change (the view moving to
@@ -458,6 +461,16 @@ public class JawnWebViewActivity extends Activity {
                 gateFallback = false;
                 loadWhenReady(destination());
             });
+        }
+    }
+
+    /** window.JawnOverlay - the manager page hands its layout report to the
+     *  floating window in the same process, so the face moves on the same
+     *  frame instead of waiting for the overlay's own poll. */
+    public static class CompanionLayoutBridge {
+        @android.webkit.JavascriptInterface
+        public void layout(String json) {
+            JawnCompanionOverlay.applyLayout(json);
         }
     }
 
