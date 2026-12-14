@@ -1,3 +1,11 @@
+## A peer workspace opens in the app's own manager (build 1418, 2026-12-14)
+
+- **A remote workspace stays in the app.** `JawnRemote.open(url)` starts
+  `JawnWebViewActivity` with the peer's ticket URL, so a phone opens another
+  house's Manager full-screen instead of handing the URL to the system browser.
+  The manager page calls the bridge when present; an older install keeps the
+  in-place fallback. Build 1418.
+
 ## The phone companion is a real overlay (build 1417, 2026-12-14)
 
 - **Jawn floats in his own Android window.** `JawnCompanionOverlay` puts a

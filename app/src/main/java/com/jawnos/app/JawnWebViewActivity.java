@@ -133,6 +133,8 @@ public class JawnWebViewActivity extends Activity {
         web.addJavascriptInterface(new JawnMedia(), "JawnMedia");
         web.addJavascriptInterface(new JawnPhoneBridge(this), "JawnPhone");
         web.addJavascriptInterface(new AdminBridge(), "JawnAdmin");
+        // A remote workspace opens another full-screen manager, not the browser.
+        web.addJavascriptInterface(new JawnRemoteBridge(this), "JawnRemote");
         // the remote_control panel's VPN button: the embedded tailnet client owns
         // the exit node, so the page reads and sets it through this bridge
         web.addJavascriptInterface(new JawnVpnBridge(this), "JawnVPN");

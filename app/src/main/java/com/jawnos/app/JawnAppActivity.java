@@ -272,6 +272,8 @@ public class JawnAppActivity extends Activity {
         web.addJavascriptInterface(new JawnMedia(), "JawnMedia");
         web.addJavascriptInterface(new JawnPhoneBridge(this), "JawnPhone");
         web.addJavascriptInterface(new AdminBridge(), "JawnAdmin");
+        // A remote workspace opens another full-screen manager, not the browser.
+        web.addJavascriptInterface(new JawnRemoteBridge(this), "JawnRemote");
         web.addJavascriptInterface(new JawnVpnBridge(this), "JawnVPN");
         web.addJavascriptInterface(new JawnBiometric(this, this::runJs), "JawnBiometric");
         web.addJavascriptInterface(new JawnBiometricKey(this, this::runJs), "JawnBiometricKey");
