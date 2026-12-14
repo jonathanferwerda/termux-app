@@ -347,7 +347,9 @@ public final class JawnCompanionOverlay {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
-    /** The usable screen in pixels: window bounds less the system bars. */
+    /** The whole screen in pixels, bars included. The overlay is laid out in
+     *  this space (FLAG_LAYOUT_IN_SCREEN), so it can be dragged edge to edge;
+     *  content that has to clear the status bar uses {@link #topInset}. */
     private static int[] screen(Context context) {
         int w = context.getResources().getDisplayMetrics().widthPixels;
         int h = context.getResources().getDisplayMetrics().heightPixels;
@@ -355,12 +357,8 @@ public final class JawnCompanionOverlay {
             try {
                 WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
                 android.graphics.Rect bounds = wm.getCurrentWindowMetrics().getBounds();
-                android.graphics.Insets bars = wm.getCurrentWindowMetrics().getWindowInsets()
-                    .getInsetsIgnoringVisibility(
-                        android.view.WindowInsets.Type.systemBars()
-                            | android.view.WindowInsets.Type.displayCutout());
-                w = Math.max(1, bounds.width() - bars.left - bars.right);
-                h = Math.max(1, bounds.height() - bars.top - bars.bottom);
+                w = Math.max(1, bounds.width());
+                h = Math.max(1, bounds.height());
             } catch (Throwable ignored) { }
         }
         return new int[] { w, h };

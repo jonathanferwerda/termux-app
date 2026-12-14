@@ -26,7 +26,8 @@
   Back closes the workspaces switcher before it walks history, so the phone's
   taskbar and dock are never trapped behind a panel. A
   screen off pauses the WebView; a Health change reaches it on a slow reading
-  without a reload. Build 1410.
+  without a reload. The face's drag range is the whole display, not the area
+  left after the system bars, so it reaches every edge. Build 1425.
 
 ## The launcher mark is the cleaned flat J (build 1397, 2026-12-11)
 
