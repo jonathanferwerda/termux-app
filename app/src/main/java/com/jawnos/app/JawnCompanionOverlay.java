@@ -26,6 +26,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -102,6 +103,8 @@ public final class JawnCompanionOverlay {
 
     // The face's long-press menu is the same shared spec the web and desktop
     // Jawns read; this is only a native renderer for it.
+    private static View listeningRing;
+    private static WindowManager.LayoutParams listeningParams;
     private static View contextMenu;
     private static WindowManager.LayoutParams contextMenuParams;
     private static boolean contextMenuListening;
@@ -310,6 +313,7 @@ public final class JawnCompanionOverlay {
     private static void update() {
         if (web == null || window == null || params == null) { return; }
         try { window.updateViewLayout(web, params); } catch (Throwable ignored) { }
+        positionListeningRing();
     }
 
     private static void remember(Context context, WindowManager.LayoutParams lp, long manual) {
@@ -378,6 +382,11 @@ public final class JawnCompanionOverlay {
             } catch (Throwable t) {
                 return "{}";
             }
+        }
+
+        @JavascriptInterface
+        public void listening(final boolean on) {
+            ui.post(() -> showListeningRing(on));
         }
 
         @JavascriptInterface
@@ -819,10 +828,98 @@ public final class JawnCompanionOverlay {
         });
     }
 
+
+    /** The page's live reading: the native ring/badge around the face, the
+     *  same symbol the web and desktop Jawns show. */
+    private static void showListeningRing(boolean on) {
+        if (app == null || window == null) { return; }
+        if (!on) { hideListeningRing(); return; }
+        if (listeningRing != null) { positionListeningRing(); return; }
+        int faceW = params == null ? dp(app, 56) : params.width;
+        int faceH = params == null ? dp(app, 67) : params.height;
+        int width = faceW + dp(app, 24);
+        int height = faceH + dp(app, 44);
+        FrameLayout root = new FrameLayout(app);
+        root.setBackgroundColor(Color.TRANSPARENT);
+
+        View ring = new View(app);
+        GradientDrawable border = new GradientDrawable();
+        border.setShape(GradientDrawable.OVAL);
+        border.setColor(Color.TRANSPARENT);
+        border.setStroke(Math.max(2, dp(app, 2)), 0xFFFFD400);
+        ring.setBackground(border);
+        FrameLayout.LayoutParams ringLp = new FrameLayout.LayoutParams(
+            faceW, faceH, Gravity.TOP | Gravity.START);
+        ringLp.leftMargin = dp(app, 12);
+        ringLp.topMargin = dp(app, 28);
+        root.addView(ring, ringLp);
+
+        TextView badge = new TextView(app);
+        badge.setText("\u25cf Listening");
+        badge.setTextSize(10);
+        badge.setTextColor(0xFF111111);
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0xFFFFD400);
+        pill.setCornerRadius(dp(app, 10));
+        badge.setBackground(pill);
+        badge.setPadding(dp(app, 7), dp(app, 1), dp(app, 7), dp(app, 1));
+        FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        badgeLp.topMargin = dp(app, 2);
+        root.addView(badge, badgeLp);
+
+        listeningParams = new WindowManager.LayoutParams(
+            width, height,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT);
+        listeningParams.gravity = Gravity.TOP | Gravity.START;
+        listeningParams.x = (params == null ? 0 : params.x) - dp(app, 12);
+        listeningParams.y = (params == null ? 0 : params.y) - dp(app, 28);
+        try {
+            window.addView(root, listeningParams);
+            listeningRing = root;
+            positionListeningRing();
+        } catch (Throwable t) {
+            JawnLog.append("companion overlay: no listening ring: " + t);
+            listeningRing = null;
+            listeningParams = null;
+        }
+    }
+
+    private static void positionListeningRing() {
+        if (listeningRing == null || listeningParams == null || params == null || app == null) { return; }
+        listeningParams.x = params.x - dp(app, 12);
+        listeningParams.y = params.y - dp(app, 28);
+        clamp(listeningParams, app);
+        try { window.updateViewLayout(listeningRing, listeningParams); } catch (Throwable ignored) { }
+    }
+
+    private static void hideListeningRing() {
+        if (listeningRing != null && window != null) {
+            try { window.removeView(listeningRing); } catch (Throwable ignored) { }
+        }
+        listeningRing = null;
+        listeningParams = null;
+    }
+
+    private static void startListening() {
+        hideBubble();
+        hideContextMenu();
+        showListeningRing(true);
+        final Context context = app;
+        new Thread(() -> managerPost(context, "/manager/sound/wake", "action=enable"),
+            "jawn-companion-listen").start();
+    }
+
     private static void toggleListening() {
         if (bubbleMic == null) { return; }
         final boolean start = !bubbleListening;
         bubbleMic.setEnabled(false);
+        if (start) { showListeningRing(true); } else { hideListeningRing(); }
         final Context context = app;
         new Thread(() -> {
             managerPost(context, "/manager/sound/wake", start ? "action=enable" : "action=disable");
@@ -978,7 +1075,7 @@ public final class JawnCompanionOverlay {
         }
         if (groups == null) { return; }
         contextMenuListening = spec.optBoolean("listening", false);
-        contextMenuSurface = spec.optString("surface", "webui");
+        contextMenuSurface = "desktop";
         contextMenuStatus = "active";
         try {
             JSONObject state = new JSONObject(stateRaw == null ? "{}" : stateRaw);
@@ -1133,15 +1230,21 @@ public final class JawnCompanionOverlay {
         }
         if ("listen:toggle".equals(id)) {
             final boolean start = !contextMenuListening;
+            if (start) { showListeningRing(true); } else { hideListeningRing(); }
             new Thread(() -> managerPost(context, "/manager/sound/wake",
                 start ? "action=enable" : "action=disable")).start();
             return;
         }
-        if ("open:webui".equals(id) || "open:ui".equals(id) || "open:desktop".equals(id)) {
+        if ("open:webui".equals(id)) {
+            openConversation();
+            return;
+        }
+        if ("open:ui".equals(id) || "open:desktop".equals(id)) {
             new Bridge().open();
             return;
         }
         if ("surface:webui".equals(id)) {
+            hideListeningRing();
             new Thread(() -> managerPost(context, "/manager/sound/wake/surface", "surface=webui")).start();
             final WebView page = managerPage;
             if (page != null) {
@@ -1152,13 +1255,24 @@ public final class JawnCompanionOverlay {
             return;
         }
         if ("surface:desktop".equals(id)) {
-            showBubble();
-            bubbleTranscript.append("\n\nThe desktop overlay is not on this phone.");
-            paintBubble();
+            hideBubble();
+            final WebView page = managerPage;
+            if (page != null) {
+                page.post(() -> page.evaluateJavascript(
+                    "window.jawnosCompanionOverlay && window.jawnosCompanionOverlay(true);", null));
+            }
+            if (web == null) {
+                show(context);
+            }
+            else {
+                web.setVisibility(View.VISIBLE);
+                web.setAlpha(1f);
+            }
             return;
         }
         if ("quit:jawn".equals(id)) {
             hideBubble();
+            hideListeningRing();
             final WebView page = managerPage;
             if (page != null) {
                 page.post(() -> page.evaluateJavascript(
@@ -1180,7 +1294,7 @@ public final class JawnCompanionOverlay {
                 tapPending = null;
             }
             hideBubble();
-            openConversation();
+            startListening();
             return;
         }
         lastTapAt = now;

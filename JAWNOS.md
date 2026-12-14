@@ -6,7 +6,7 @@
   The manager page calls the bridge when present; an older install keeps the
   in-place fallback. Build 1418.
 
-## The phone companion is a real overlay (build 1417, 2026-12-14)
+## The phone companion is a real overlay (build 1419, 2026-12-14)
 
 - **Jawn floats in his own Android window.** `JawnCompanionOverlay` puts a
   small transparent `TYPE_APPLICATION_OVERLAY` WebView on the glass and loads
@@ -17,10 +17,12 @@
   off a window with the desktop widget's own placement rules. It is draggable,
   remembers where it was left, and takes a touch only on the face. One tap
   opens a focusable speech bubble whose turn runs in the page's own Guide
-  (model, context, actions) with the voice listener; a double tap opens the
-  Guide conversation with the mic live. A long press opens the same shared
+  (model, context, actions) with the voice listener. A double tap starts the
+  listener and draws the listening ring and badge; the full Guide conversation
+  opens from the menu's Open WebUI row. A long press opens the same shared
   context menu the web and desktop Jawns read: status, surface, the number 1
-  position, change outfit, listening, open and quit. A
+  position, change outfit, listening, open and quit. The Desktop overlay row
+  switches to this app overlay, not a bubble; WebUI Jawn returns to the page. A
   screen off pauses the WebView; a Health change reaches it on a slow reading
   without a reload. Build 1410.
 
