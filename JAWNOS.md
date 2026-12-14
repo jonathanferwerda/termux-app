@@ -6,7 +6,7 @@
   The manager page calls the bridge when present; an older install keeps the
   in-place fallback. Build 1418.
 
-## The phone companion is a real overlay (build 1419, 2026-12-14)
+## The phone companion is a real overlay (build 1421, 2026-12-14)
 
 - **Jawn floats in his own Android window.** `JawnCompanionOverlay` puts a
   small transparent `TYPE_APPLICATION_OVERLAY` WebView on the glass and loads
@@ -22,7 +22,9 @@
   opens from the menu's Open WebUI row. A long press opens the same shared
   context menu the web and desktop Jawns read: status, surface, the number 1
   position, change outfit, listening, open and quit. The Desktop overlay row
-  switches to this app overlay, not a bubble; WebUI Jawn returns to the page. A
+  switches to this app overlay, not a bubble; WebUI Jawn returns to the page.
+  Back closes the workspaces switcher before it walks history, so the phone's
+  taskbar and dock are never trapped behind a panel. A
   screen off pauses the WebView; a Health change reaches it on a slow reading
   without a reload. Build 1410.
 

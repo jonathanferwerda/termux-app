@@ -1324,10 +1324,19 @@ public class JawnWebViewActivity extends Activity {
             // pushed is not the one history would pop.
             try {
                 page.evaluateJavascript(
-                    "(function(){try{return typeof windowFullViewportBack==='function'"
-                        + "&&windowFullViewportBack();}catch(e){return false;}})()",
+                    "(function(){try{"
+                        + "var open=false;"
+                        + "if(typeof jawnosTaskbarPanelOpenId!=='undefined'&&jawnosTaskbarPanelOpenId){open=true;"
+                        + "if(typeof jawnosTaskbarPanelClose==='function'){jawnosTaskbarPanelClose();}}"
+                        + "var p=document.getElementById('taskbar_workspaces_panel');"
+                        + "if(p){var was=p.style.display;if(was!=='none'&&(p.classList.contains('open')||p.offsetParent)){open=true;p.style.display='none';p.classList.remove('open');}}"
+                        + "var d=document.getElementById('desk_layer');"
+                        + "if(d&&d.classList.contains('active')){open=true;d.classList.remove('active');}"
+                        + "if(open){return 'panel';}"
+                        + "if(typeof windowFullViewportBack==='function'&&windowFullViewportBack()){return 'viewport';}"
+                        + "return 'none';}catch(e){return 'none';}})()",
                     value -> {
-                        if ("true".equals(value)) return;
+                        if (value != null && (value.contains("panel") || value.contains("viewport"))) return;
                         if (page.canGoBack()) page.goBack();
                         else backOut();
                     });
