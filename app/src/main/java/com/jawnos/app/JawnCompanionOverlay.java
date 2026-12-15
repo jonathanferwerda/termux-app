@@ -742,6 +742,36 @@ public final class JawnCompanionOverlay {
         return line;
     }
 
+    /** Canned openers for the speech bubble, by hour of day. Opening the
+     *  bubble shows one locally: no fetch and no model call. Mirrors
+     *  THEJAWN_GREETINGS in thejawn_companion.js and GREETINGS in the GTK
+     *  widget.py; keep the three in step. */
+    private static final String[][] GREETINGS = {
+        {"Hey.", "Hey. Quiet out.", "Hey. Still here."},
+        {"Morning!", "Morning. Good to see you.",
+            "Morning! What are we doing today?", "Hey, morning."},
+        {"Hey there.", "Hey. What is on your mind?", "Hello!",
+            "Hey there. I am here.", "Hi - what's on your mind?"},
+        {"Evening!", "Evening. Good to see you.", "Hey, evening."}
+    };
+    private static int greetingCount;
+    private static String greetingLast = "";
+
+    private static String greetingLine() {
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        int hour = now.get(java.util.Calendar.HOUR_OF_DAY);
+        String[] pool = hour < 5 ? GREETINGS[0]
+            : hour < 12 ? GREETINGS[1]
+            : hour < 18 ? GREETINGS[2] : GREETINGS[3];
+        greetingCount++;
+        String text = pool[Math.floorMod(hour + greetingCount, pool.length)];
+        if (text.equals(greetingLast) && pool.length > 1) {
+            text = pool[Math.floorMod(hour + greetingCount + 1, pool.length)];
+        }
+        greetingLast = text;
+        return text;
+    }
+
     /** The WebUI's .thejawn_bubble, in a focusable override window. */
     private static void showBubble() {
         if (app == null || window == null) { return; }
@@ -749,7 +779,7 @@ public final class JawnCompanionOverlay {
             focusBubbleInput();
             return;
         }
-        bubbleTextValue = "Hi - what's on your mind?";
+        bubbleTextValue = greetingLine();
         bubbleYouValue = "";
         bubbleReplyValue = "";
         bubbleChatOpen = false;

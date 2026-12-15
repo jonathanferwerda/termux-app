@@ -1,3 +1,17 @@
+## The overlay comes home and opens with a canned greeting (build 1433, 2026-12-15)
+
+- **A displaced overlay returns to its ranked spots.** When an in-app window
+  pushes the phone overlay off its spot, the overlay page remembers where it
+  stood; every layout report then re-checks the ranked spots (#1 manual pin
+  first, then the earned areas) and glides home to the first one that clears,
+  including when the window closed entirely. The page's `{manual, areas}`
+  spots report is now normalised into the ranked list the placement rules
+  take. A drag or a number 1 pin cancels the return, as before.
+- **Opening the speech bubble asks nobody anything.** The bubble opens with a
+  canned greeting picked locally by the hour (mirroring the WebUI and GTK
+  pools), instead of a fixed line; typed questions still run through the
+  Guide exactly as before. Build 1433.
+
 ## A peer workspace opens in the app's own manager (build 1418, 2026-12-14)
 
 - **A remote workspace stays in the app.** `JawnRemote.open(url)` starts
