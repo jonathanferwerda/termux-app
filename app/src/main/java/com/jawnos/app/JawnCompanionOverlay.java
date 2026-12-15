@@ -26,6 +26,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewOutlineProvider;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -137,6 +138,7 @@ public final class JawnCompanionOverlay {
     private static boolean bubbleChatOpen;
     private static boolean bubbleBusy;
     private static int bubbleCardWidth;
+    private static int bubbleImeBottom;
     private static long lastTapAt;
     private static Runnable tapPending;
     private static volatile boolean pendingConverse;
@@ -892,6 +894,11 @@ public final class JawnCompanionOverlay {
                 placeBubble();
             }
         });
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            applyBubbleInsets(insets);
+            return insets;
+        });
+        bubbleImeBottom = 0;
 
         bubbleParams = new WindowManager.LayoutParams(
             cardW, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -921,10 +928,35 @@ public final class JawnCompanionOverlay {
         }
     }
 
+    private static int imeBottomFromInsets(WindowInsets insets) {
+        if (insets == null) { return 0; }
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                return insets.getInsets(WindowInsets.Type.ime()).bottom;
+            }
+            return insets.getSystemWindowInsetBottom();
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static void applyBubbleInsets(WindowInsets insets) {
+        int ime = imeBottomFromInsets(insets);
+        if (ime != bubbleImeBottom) {
+            bubbleImeBottom = ime;
+            placeBubble();
+        }
+    }
+
     private static void focusBubbleInput() {
         if (bubbleInput == null) { return; }
         bubbleInput.requestFocus();
         showKeyboard(bubbleInput);
+        bubbleInput.postDelayed(() -> {
+            if (bubble == null || bubbleInput == null) { return; }
+            applyBubbleInsets(bubbleInput.getRootWindowInsets());
+            placeBubble();
+        }, 350);
     }
 
     private static void hideBubble() {
@@ -955,6 +987,7 @@ public final class JawnCompanionOverlay {
         bubbleReplyValue = "";
         bubbleChatOpen = false;
         bubbleBusy = false;
+        bubbleImeBottom = 0;
     }
 
     private static void paintBubble() {
@@ -1005,6 +1038,10 @@ public final class JawnCompanionOverlay {
         int topMargin = topEdge + dp(app, 8);
         int rightEdge = usable[0] - dp(app, 8);
         int bottomEdge = topEdge + usable[1] - dp(app, 8);
+        if (bubbleImeBottom > 0) {
+            int keyboardTop = display(app)[1] - bubbleImeBottom;
+            bottomEdge = Math.min(bottomEdge, keyboardTop - dp(app, 8));
+        }
         int gap = dp(app, 12);
         int faceX = params.x;
         int faceY = params.y;
@@ -1045,6 +1082,15 @@ public final class JawnCompanionOverlay {
             side = "right";
             cardLeft = rightLeft;
             cardTop = faceY + faceH / 2 - cardH / 2;
+        }
+        if (bubbleImeBottom > 0) {
+            // The overlay window cannot be panned by the IME as reliably as an
+            // activity, so while the keyboard is up the bubble hangs above the
+            // face at the top of the glass, tail down, and returns beside him
+            // when the keyboard closes.
+            side = "above";
+            cardLeft = faceX + faceW / 2 - cardW / 2;
+            cardTop = topMargin;
         }
         cardLeft = Math.max(leftEdge, Math.min(cardLeft, rightEdge - cardW));
         cardTop = Math.max(topMargin, Math.min(cardTop, bottomEdge - cardH));
