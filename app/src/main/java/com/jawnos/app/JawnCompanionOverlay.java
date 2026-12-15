@@ -887,6 +887,11 @@ public final class JawnCompanionOverlay {
 
         root.addView(content, new FrameLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (bubble == v && (r - l != or - ol || b - t != ob - ot)) {
+                placeBubble();
+            }
+        });
 
         bubbleParams = new WindowManager.LayoutParams(
             cardW, WindowManager.LayoutParams.WRAP_CONTENT,

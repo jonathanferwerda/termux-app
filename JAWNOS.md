@@ -33,7 +33,7 @@
   controls, person/reply chat bubbles, full-width composer and Ask / More like
   this / Less often pills. The listening view is the WebUI's top-right dot and
   pulsing ellipse ring with the orange, faster hearing state, no text badge.
-  Build 1427.
+  Build 1428.
 
 ## The launcher mark is the cleaned flat J (build 1397, 2026-12-11)
 
