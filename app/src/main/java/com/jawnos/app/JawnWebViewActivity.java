@@ -9,6 +9,8 @@ import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -87,6 +89,29 @@ public class JawnWebViewActivity extends Activity {
     private static final int REQ_GEO = 7003;
     private static final int REQ_LOC = 7004;
     private boolean pendingLocationStart = false;
+    // Native update poll: ask the page every 30s to check /manager/health
+    // for a new build (see pokeManagerHealthCheck). The Handler is not
+    // paused by onPause the way the WebView's timers are, and onResume pokes
+    // once more, so a build that landed while the app was away raises the
+    // page's press-to-update pill without reopening the app.
+    private final Handler updatePollHandler = new Handler(Looper.getMainLooper());
+    private final Runnable updatePoll = new Runnable() {
+        @Override public void run() {
+            pokeManagerHealthCheck();
+            updatePollHandler.postDelayed(this, 30000);
+        }
+    };
+
+    /** Run the page's health check, if the manager bundle is loaded. */
+    private void pokeManagerHealthCheck() {
+        if (web == null) return;
+        try {
+            web.evaluateJavascript(
+                "(function(){try{if(window.jawnosNativeHealthCheck)window.jawnosNativeHealthCheck();}catch(e){}})();",
+                null);
+        } catch (Throwable ignored) {
+        }
+    }
     // A launch bumps this; only the newest waiter may load its URL. A superseded
     // wait must not replace a page the person has since opened.
     private volatile int loadGeneration = 0;
@@ -1225,6 +1250,11 @@ public class JawnWebViewActivity extends Activity {
             // lost the open windows and flashed the splash on every wake.
             web.resumeTimers();
             web.onResume();
+            // Catch one update check up at once (timers were paused while
+            // away), then keep the native 30s poll armed.
+            pokeManagerHealthCheck();
+            updatePollHandler.removeCallbacks(updatePoll);
+            updatePollHandler.postDelayed(updatePoll, 30000);
             JawnCompanionOverlay.attachManager(web);
         }
     }
@@ -1367,6 +1397,7 @@ public class JawnWebViewActivity extends Activity {
     /** The house, on any of its names, keeps navigation in the app. */
     @Override
     protected void onDestroy() {
+        updatePollHandler.removeCallbacks(updatePoll);
         loadGeneration++;
         if (speech != null) { speech.destroy(); speech = null; }
         if (audio != null) { audio.stop(); audio = null; }
