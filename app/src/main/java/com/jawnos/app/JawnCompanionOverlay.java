@@ -147,6 +147,15 @@ public final class JawnCompanionOverlay {
     // The face's long-press menu is the same shared spec the web and desktop
     // Jawns read; this is only a native renderer for it.
     private static ListeningView listeningRing;
+    // The rig's transparent padding around the painted figure, as fractions
+    // of the window (left, top, right, bottom), reported by the overlay page
+    // (bridge.inset). The face clamps by the visible figure, so the box and
+    // the listening ring may hang off the screen edge while the character
+    // stands right at it.
+    private static float insetLeft;
+    private static float insetTop;
+    private static float insetRight;
+    private static float insetBottom;
     private static WindowManager.LayoutParams listeningParams;
     private static boolean listeningHearing;
     private static View contextMenu;
@@ -417,8 +426,15 @@ public final class JawnCompanionOverlay {
      *  it may sit over a system bar. */
     private static void clamp(WindowManager.LayoutParams lp, Context context) {
         int[] whole = display(context);
-        lp.x = Math.max(0, Math.min(lp.x, whole[0] - lp.width));
-        lp.y = Math.max(0, Math.min(lp.y, whole[1] - lp.height));
+        int minX = -Math.round(insetLeft * lp.width);
+        int minY = -Math.round(insetTop * lp.height);
+        lp.x = Math.max(minX, Math.min(lp.x, whole[0] - lp.width + Math.round(insetRight * lp.width)));
+        lp.y = Math.max(minY, Math.min(lp.y, whole[1] - lp.height + Math.round(insetBottom * lp.height)));
+    }
+
+    private static float insetFrac(float v) {
+        if (Float.isNaN(v) || Float.isInfinite(v)) { return 0f; }
+        return Math.max(0f, Math.min(0.5f, v));
     }
 
     /** Keep a surface the person has to touch inside the usable area, so a
@@ -451,6 +467,23 @@ public final class JawnCompanionOverlay {
     private static final class Bridge {
 
         @JavascriptInterface
+        public void inset(final float left, final float top,
+                          final float right, final float bottom) {
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    insetLeft = insetFrac(left);
+                    insetTop = insetFrac(top);
+                    insetRight = insetFrac(right);
+                    insetBottom = insetFrac(bottom);
+                    if (params != null && app != null) {
+                        clamp(params, app);
+                        update();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void ready(final int width, final int height) {
             ui.post(new Runnable() {
                 @Override public void run() {
@@ -479,8 +512,10 @@ public final class JawnCompanionOverlay {
                     int targetX = px;
                     int targetY = py;
                     int[] whole = display(app);
-                    targetX = Math.max(0, Math.min(targetX, whole[0] - params.width));
-                    targetY = Math.max(0, Math.min(targetY, whole[1] - params.height));
+                    targetX = Math.max(-Math.round(insetLeft * params.width),
+                        Math.min(targetX, whole[0] - params.width + Math.round(insetRight * params.width)));
+                    targetY = Math.max(-Math.round(insetTop * params.height),
+                        Math.min(targetY, whole[1] - params.height + Math.round(insetBottom * params.height)));
                     web.setVisibility(View.VISIBLE);
                     web.setAlpha(1f);
                     if (targetX == params.x && targetY == params.y) { return; }
@@ -518,6 +553,10 @@ public final class JawnCompanionOverlay {
                 out.put("y", params.y / density);
                 out.put("width", params.width / density);
                 out.put("height", params.height / density);
+                out.put("insetLeft", insetLeft * params.width / density);
+                out.put("insetTop", insetTop * params.height / density);
+                out.put("insetRight", insetRight * params.width / density);
+                out.put("insetBottom", insetBottom * params.height / density);
                 out.put("screenWidth", screen[0] / density);
                 out.put("screenHeight", screen[1] / density);
                 out.put("originX", managerOriginX / density);
@@ -1310,7 +1349,7 @@ public final class JawnCompanionOverlay {
         if (listeningRing != null) { positionListeningRing(); return; }
         int faceW = params == null ? dp(app, 56) : params.width;
         int faceH = params == null ? dp(app, 67) : params.height;
-        int margin = dp(app, 16);
+        int margin = dp(app, 10);
         ListeningView view = new ListeningView(app);
         view.setHearing(listeningHearing);
         listeningParams = new WindowManager.LayoutParams(
@@ -1340,7 +1379,7 @@ public final class JawnCompanionOverlay {
 
     private static void positionListeningRing() {
         if (listeningRing == null || listeningParams == null || params == null || app == null) { return; }
-        int margin = dp(app, 16);
+        int margin = dp(app, 10);
         listeningParams.width = params.width + 2 * margin;
         listeningParams.height = params.height + 2 * margin;
         listeningParams.x = params.x - margin;
@@ -1505,14 +1544,14 @@ public final class JawnCompanionOverlay {
             float elapsed = (SystemClock.uptimeMillis() - started) / 1000f;
             int w = getWidth();
             int h = getHeight();
-            int margin = dp(getContext(), 16);
+            int margin = dp(getContext(), 10);
             float pw = w - 2 * margin;
             float ph = h - 2 * margin;
             if (pw <= 0 || ph <= 0) { return; }
             float cx = margin + pw / 2f;
             float cy = margin + ph / 2f;
-            float rx = pw / 2f + dp(getContext(), 6);
-            float ry = ph / 2f + dp(getContext(), 6);
+            float rx = pw / 2f + dp(getContext(), 4);
+            float ry = ph / 2f + dp(getContext(), 4);
             float dur = hearing ? 0.55f : 1.8f;
             float rAlpha = keyFrame(elapsed / dur, 0.4f, 1.0f);
             float rScale = keyFrame(elapsed / dur, 0.98f, 1.04f);
