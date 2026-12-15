@@ -683,7 +683,9 @@ public final class JawnCompanionOverlay {
 
     private static final double CIRCLE_START_DEG = 90.0;
     private static final double CIRCLE_COMPLETE_DEG = 330.0;
-    private static final float CIRCLE_MIN_SPAN_DP = 40f;
+    /** Both box sides must reach this (dp ~ CSS px) before a circle counts
+     *  as readable enough to snapshot. */
+    private static final float CIRCLE_MIN_SPAN_DP = 100f;
 
     private static CircleView circleView;
 
@@ -884,7 +886,9 @@ public final class JawnCompanionOverlay {
                     && span >= dp(app, CIRCLE_MIN_SPAN_DP)) {
                 circleStarted = true;
             }
-            if (circleStarted && Math.abs(circleSweep) >= CIRCLE_COMPLETE_DEG) {
+            if (circleStarted && Math.abs(circleSweep) >= CIRCLE_COMPLETE_DEG
+                    && maxX - minX >= dp(app, CIRCLE_MIN_SPAN_DP)
+                    && maxY - minY >= dp(app, CIRCLE_MIN_SPAN_DP)) {
                 circleComplete = true;
             }
             if (circleStarted) {
