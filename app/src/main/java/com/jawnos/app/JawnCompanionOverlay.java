@@ -87,6 +87,13 @@ public final class JawnCompanionOverlay {
     private static int managerOriginX;
     private static int managerOriginY;
     private static long manualUntil;
+    /** True from finger-down to finger-up while the native window owns the
+     *  placement: no automatic move may fight a drag in flight. */
+    private static volatile boolean draggingNow;
+    /** How long a manual drop (or the menu pin) holds. A deliberate drop is
+     *  where the person put him, so it holds indefinitely in practice --
+     *  the same span the pin already used -- not for a few seconds. */
+    private static final long MANUAL_HOLD_MS = 365L * 24L * 60L * 60L * 1000L;
     private static volatile String lastLayout;
     private static ValueAnimator moveAnimator;
 
@@ -509,6 +516,9 @@ public final class JawnCompanionOverlay {
             ui.post(new Runnable() {
                 @Override public void run() {
                     if (web == null || params == null || app == null) { return; }
+                    /* A drag in flight owns the placement: an automatic
+                       move must not fight the person's finger. */
+                    if (draggingNow) { return; }
                     int targetX = px;
                     int targetY = py;
                     int[] whole = display(app);
@@ -562,6 +572,7 @@ public final class JawnCompanionOverlay {
                 out.put("originX", managerOriginX / density);
                 out.put("originY", managerOriginY / density);
                 out.put("manual", System.currentTimeMillis() < manualUntil);
+                out.put("dragging", draggingNow);
                 return out.toString();
             } catch (Throwable t) {
                 return "{}";
@@ -676,6 +687,11 @@ public final class JawnCompanionOverlay {
             if (params == null || app == null) { return false; }
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    draggingNow = true;
+                    if (moveAnimator != null) {
+                        try { moveAnimator.cancel(); } catch (Throwable ignored) { }
+                        moveAnimator = null;
+                    }
                     downRawX = event.getRawX();
                     downRawY = event.getRawY();
                     downX = params.x;
@@ -702,13 +718,14 @@ public final class JawnCompanionOverlay {
                     return true;
                 case MotionEvent.ACTION_UP:
                     ui.removeCallbacks(longPress);
+                    draggingNow = false;
                     if (longPressed) {
                         longPressed = false;
                         dragging = false;
                         return true;
                     }
                     if (dragging) {
-                        remember(app, params, System.currentTimeMillis() + 30000L);
+                        remember(app, params, System.currentTimeMillis() + MANUAL_HOLD_MS);
                     }
                     else if (event.getEventTime() - event.getDownTime() < 240) {
                         tapFace();
@@ -716,10 +733,11 @@ public final class JawnCompanionOverlay {
                     dragging = false;
                     return false;
                 case MotionEvent.ACTION_CANCEL:
+                    draggingNow = false;
                     ui.removeCallbacks(longPress);
                     longPressed = false;
                     if (dragging) {
-                        remember(app, params, System.currentTimeMillis() + 30000L);
+                        remember(app, params, System.currentTimeMillis() + MANUAL_HOLD_MS);
                     }
                     dragging = false;
                     return false;
@@ -2084,7 +2102,7 @@ public final class JawnCompanionOverlay {
             return;
         }
         if ("position:pin".equals(id)) {
-            manualUntil = System.currentTimeMillis() + 365L * 24L * 60L * 60L * 1000L;
+            manualUntil = System.currentTimeMillis() + MANUAL_HOLD_MS;
             if (context != null && params != null) {
                 prefs(context).edit()
                     .putLong("manual_until", manualUntil)
