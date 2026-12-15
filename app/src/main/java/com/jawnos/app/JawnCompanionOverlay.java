@@ -683,6 +683,9 @@ public final class JawnCompanionOverlay {
 
     private static final double CIRCLE_START_DEG = 90.0;
     private static final double CIRCLE_COMPLETE_DEG = 330.0;
+    /** Closing the loop counts too: a coarse trail undershoots the heading
+     *  sweep, so returning near the start after this much sweep completes. */
+    private static final double CIRCLE_CLOSE_DEG = 270.0;
     /** Both box sides must reach this (dp ~ CSS px) before a circle counts
      *  as readable enough to snapshot. */
     private static final float CIRCLE_MIN_SPAN_DP = 100f;
@@ -692,11 +695,12 @@ public final class JawnCompanionOverlay {
     private static final class CircleView extends View {
         private List<float[]> points = new ArrayList<>();
         private float[] fit;
+        private boolean complete;
         CircleView(Context context) { super(context); }
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            paint.setColor(0xFFFBEA00);
+            paint.setColor(complete ? 0xFF35D461 : 0xFFFBEA00);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(Math.max(2f, dp(getContext(), 3)));
             paint.setStrokeJoin(Paint.Join.ROUND);
@@ -718,11 +722,12 @@ public final class JawnCompanionOverlay {
         }
     }
 
-    private static void showCircleOverlay(List<float[]> points) {
+    private static void showCircleOverlay(List<float[]> points, boolean complete) {
         if (app == null || window == null) { return; }
         try {
             if (circleView == null) {
                 circleView = new CircleView(app);
+                circleView.setBackgroundColor(Color.TRANSPARENT);
                 int[] whole = display(app);
                 WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                     whole[0], whole[1],
@@ -741,6 +746,7 @@ public final class JawnCompanionOverlay {
                 circleView.setVisibility(View.VISIBLE);
             }
             circleView.points = points;
+            circleView.complete = complete;
             circleView.fit = circleFit(points);
             circleView.invalidate();
         } catch (Throwable ignored) { }
@@ -886,13 +892,20 @@ public final class JawnCompanionOverlay {
                     && span >= dp(app, CIRCLE_MIN_SPAN_DP)) {
                 circleStarted = true;
             }
-            if (circleStarted && Math.abs(circleSweep) >= CIRCLE_COMPLETE_DEG
+            if (circleStarted
                     && maxX - minX >= dp(app, CIRCLE_MIN_SPAN_DP)
                     && maxY - minY >= dp(app, CIRCLE_MIN_SPAN_DP)) {
-                circleComplete = true;
+                double sweep = Math.abs(circleSweep);
+                float[] first = circlePoints.get(0);
+                boolean closed = sweep >= CIRCLE_CLOSE_DEG
+                    && Math.hypot(rawX - first[0], rawY - first[1])
+                        <= Math.max(30f, Math.min(maxX - minX, maxY - minY) * 0.25f);
+                if (sweep >= CIRCLE_COMPLETE_DEG || closed) {
+                    circleComplete = true;
+                }
             }
             if (circleStarted) {
-                showCircleOverlay(circlePoints);
+                showCircleOverlay(circlePoints, circleComplete);
             }
         }
 
@@ -958,8 +971,16 @@ public final class JawnCompanionOverlay {
                             minX = Math.min(minX, pt[0]); maxX = Math.max(maxX, pt[0]);
                             minY = Math.min(minY, pt[1]); maxY = Math.max(maxY, pt[1]);
                         }
-                        hideCircleOverlay();
-                        circleLook(minX, minY, maxX, maxY);
+                        final float lx = minX, ly = minY, rx = maxX, ry = maxY;
+                        showCircleOverlay(circlePoints, true);
+                        /* Hold the green circle a beat so the completion
+                           reads, then hide it and look. */
+                        ui.postDelayed(new Runnable() {
+                            @Override public void run() {
+                                hideCircleOverlay();
+                                circleLook(lx, ly, rx, ry);
+                            }
+                        }, 650);
                     }
                     else if (dragging) {
                         remember(app, params, System.currentTimeMillis() + MANUAL_HOLD_MS);
