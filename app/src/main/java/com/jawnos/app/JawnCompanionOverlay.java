@@ -686,6 +686,9 @@ public final class JawnCompanionOverlay {
     /** Closing the loop counts too: a coarse trail undershoots the heading
      *  sweep, so returning near the start after this much sweep completes. */
     private static final double CIRCLE_CLOSE_DEG = 270.0;
+    /** Backtracking cancels: once green, unwinding this much sweep against
+     *  the peak turns the circle yellow again and release is a plain drop. */
+    private static final double CIRCLE_CANCEL_DEG = 45.0;
     /** Both box sides must reach this (dp ~ CSS px) before a circle counts
      *  as readable enough to snapshot. */
     private static final float CIRCLE_MIN_SPAN_DP = 100f;
@@ -865,6 +868,9 @@ public final class JawnCompanionOverlay {
         private Double circleHeading;
         private boolean circleStarted;
         private boolean circleComplete;
+        private int circleDir;
+        private double circlePeak;
+        private boolean circleCancelled;
         /** One trail sample for the circled-area gesture (see circleLook). */
         private void circleTrack(float rawX, float rawY) {
             if (!circlePoints.isEmpty()) {
@@ -892,7 +898,21 @@ public final class JawnCompanionOverlay {
                     && span >= dp(app, CIRCLE_MIN_SPAN_DP)) {
                 circleStarted = true;
             }
-            if (circleStarted
+            if (circleStarted) {
+                if (circleDir == 0) {
+                    circleDir = circleSweep >= 0 ? 1 : -1;
+                }
+                double signedSweep = circleSweep * circleDir;
+                if (signedSweep > circlePeak) {
+                    circlePeak = signedSweep;
+                }
+                if (circleComplete
+                        && circlePeak - signedSweep >= CIRCLE_CANCEL_DEG) {
+                    circleComplete = false;
+                    circleCancelled = true;
+                }
+            }
+            if (circleStarted && !circleCancelled
                     && maxX - minX >= dp(app, CIRCLE_MIN_SPAN_DP)
                     && maxY - minY >= dp(app, CIRCLE_MIN_SPAN_DP)) {
                 double sweep = Math.abs(circleSweep);
@@ -937,6 +957,9 @@ public final class JawnCompanionOverlay {
                     circleHeading = null;
                     circleStarted = false;
                     circleComplete = false;
+                    circleDir = 0;
+                    circlePeak = 0;
+                    circleCancelled = false;
                     ui.removeCallbacks(longPress);
                     ui.postDelayed(longPress, 550);
                     return false;
