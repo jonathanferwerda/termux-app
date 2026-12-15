@@ -854,3 +854,14 @@
   `JawnAppActivity` already did through `jawnosAppBack`): a window given the
   whole glass leaves it on that press, and only an unspent press walks the
   WebView history or finishes. Build 1407.
+
+## Deltas round X+31 (circle to look)
+
+- **Drawing a circle while dragging the overlay face looks at that area.**
+  The native drag tracks its pointer trail: at 90 degrees of heading sweep
+  a glass-wide drawing layer shows the trail and the fitted circle, and at
+  330 degrees the circle's bounding box is captured from the manager page,
+  sent to `/manager/sound/wake/look`, and the vision answer is shown in the
+  speech bubble. The same gesture and thresholds live in the WebUI and GTK
+  companions. A manual drop/pin also now holds indefinitely (the pin's
+  span) instead of expiring after 30 s. Builds 1437-1438.

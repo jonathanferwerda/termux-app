@@ -8,11 +8,14 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
@@ -46,12 +49,16 @@ import androidx.core.content.ContextCompat;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import android.util.Base64;
+
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -666,6 +673,176 @@ public final class JawnCompanionOverlay {
         }
     }
 
+    // ---- the circled-area look -------------------------------------------
+    /* While the face is dragged the pointer trail is watched for a circle:
+       cumulative heading change is the sweep. At 90 degrees a glass-wide
+       drawing layer shows the trail and the fitted circle; at 330 degrees
+       net sweep the circle is complete and its bounding box is captured
+       from the manager page underneath. Mirrors the WebUI companion's
+       thejawnCompanionCircle* and the GTK widget's tracker. */
+
+    private static final double CIRCLE_START_DEG = 90.0;
+    private static final double CIRCLE_COMPLETE_DEG = 330.0;
+    private static final float CIRCLE_MIN_SPAN_DP = 40f;
+
+    private static CircleView circleView;
+
+    private static final class CircleView extends View {
+        private List<float[]> points = new ArrayList<>();
+        private float[] fit;
+        CircleView(Context context) { super(context); }
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setColor(0xFFFBEA00);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(2f, dp(getContext(), 3)));
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            if (points.size() >= 2) {
+                Path path = new Path();
+                path.moveTo(points.get(0)[0], points.get(0)[1]);
+                for (int i = 1; i < points.size(); i++) {
+                    path.lineTo(points.get(i)[0], points.get(i)[1]);
+                }
+                canvas.drawPath(path, paint);
+            }
+            if (fit != null) {
+                paint.setPathEffect(new DashPathEffect(
+                    new float[]{dp(getContext(), 10), dp(getContext(), 7)}, 0));
+                canvas.drawCircle(fit[0], fit[1], fit[2], paint);
+                paint.setPathEffect(null);
+            }
+        }
+    }
+
+    private static void showCircleOverlay(List<float[]> points) {
+        if (app == null || window == null) { return; }
+        try {
+            if (circleView == null) {
+                circleView = new CircleView(app);
+                int[] whole = display(app);
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    whole[0], whole[1],
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT);
+                lp.gravity = Gravity.TOP | Gravity.START;
+                lp.x = 0;
+                lp.y = 0;
+                window.addView(circleView, lp);
+            }
+            else {
+                circleView.setVisibility(View.VISIBLE);
+            }
+            circleView.points = points;
+            circleView.fit = circleFit(points);
+            circleView.invalidate();
+        } catch (Throwable ignored) { }
+    }
+
+    private static void hideCircleOverlay() {
+        try {
+            if (circleView != null) {
+                circleView.setVisibility(View.GONE);
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    /** Algebraic (Kasa) circle fit over the trail: {cx, cy, r} or null. */
+    private static float[] circleFit(List<float[]> points) {
+        int n = points == null ? 0 : points.size();
+        if (n < 8) { return null; }
+        double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sz = 0, sxz = 0, syz = 0;
+        for (float[] pt : points) {
+            double x = pt[0], y = pt[1], z = x * x + y * y;
+            sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+            sz += z; sxz += x * z; syz += y * z;
+        }
+        double[][] a = {{sxx, sxy, sx, sxz}, {sxy, syy, sy, syz}, {sx, sy, n, sz}};
+        for (int i = 0; i < 3; i++) {
+            int piv = i;
+            for (int r = i + 1; r < 3; r++) {
+                if (Math.abs(a[r][i]) > Math.abs(a[piv][i])) { piv = r; }
+            }
+            if (Math.abs(a[piv][i]) < 1e-9) { return null; }
+            double[] tmp = a[i]; a[i] = a[piv]; a[piv] = tmp;
+            double div = a[i][i];
+            for (int j = i; j < 4; j++) { a[i][j] /= div; }
+            for (int r = 0; r < 3; r++) {
+                if (r == i) { continue; }
+                double f = a[r][i];
+                for (int j = i; j < 4; j++) { a[r][j] -= f * a[i][j]; }
+            }
+        }
+        double cx = a[0][3] / 2, cy = a[1][3] / 2;
+        double radSq = a[2][3] + (a[0][3] * a[0][3] + a[1][3] * a[1][3]) / 4;
+        if (!(radSq > 0)) { return null; }
+        return new float[]{(float) cx, (float) cy, (float) Math.sqrt(radSq)};
+    }
+
+    /** Capture the manager page under the completed circle's box, as
+     *  base64 PNG for the look route. The box arrives in raw screen pixels;
+     *  the manager page's origin translates it into page pixels. */
+    private static String circleSnapshotBase64(
+            float minX, float minY, float maxX, float maxY) {
+        WebView page = managerPage;
+        if (page == null || page.getWidth() < 2 || page.getHeight() < 2) { return null; }
+        try {
+            noteManagerGeometry();
+            page.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+            Bitmap bmp = Bitmap.createBitmap(page.getWidth(), page.getHeight(),
+                Bitmap.Config.ARGB_8888);
+            page.draw(new Canvas(bmp));
+            int x = Math.max(0, Math.min(bmp.getWidth() - 1, Math.round(minX - managerOriginX)));
+            int y = Math.max(0, Math.min(bmp.getHeight() - 1, Math.round(minY - managerOriginY)));
+            int w = Math.max(1, Math.min(bmp.getWidth() - x, Math.round(maxX - minX)));
+            int h = Math.max(1, Math.min(bmp.getHeight() - y, Math.round(maxY - minY)));
+            Bitmap crop = Bitmap.createBitmap(bmp, x, y, w, h);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            crop.compress(Bitmap.CompressFormat.PNG, 100, out);
+            if (crop != bmp) { crop.recycle(); }
+            bmp.recycle();
+            byte[] bytes = out.toByteArray();
+            return bytes.length > 0 ? Base64.encodeToString(bytes, Base64.NO_WRAP) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** A completed circle: snapshot its box, ask the vision role, and put
+     *  the answer in the speech bubble. Runs off the UI thread. */
+    private static void circleLook(final float minX, final float minY,
+                                   final float maxX, final float maxY) {
+        voiceNotice("Looking\u2026");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String text = "I could not look at that just now.";
+                try {
+                    String image = circleSnapshotBase64(minX, minY, maxX, maxY);
+                    if (image != null) {
+                        String body = "image=" + URLEncoder.encode(image, "UTF-8");
+                        String answer = managerRequest(app,
+                            "/manager/sound/wake/look", body, 120000);
+                        if (answer != null) {
+                            JSONObject json = new JSONObject(answer);
+                            text = json.optString("text",
+                                json.optString("error", text));
+                        }
+                    }
+                } catch (Throwable ignored) { }
+                final String said = text;
+                ui.post(new Runnable() {
+                    @Override public void run() { voiceNotice(said); }
+                });
+            }
+        }).start();
+    }
+
+
     // ---- drag ----
 
     private static final class Drag implements View.OnTouchListener {
@@ -675,6 +852,46 @@ public final class JawnCompanionOverlay {
         private int downY;
         private boolean dragging;
         private boolean longPressed;
+        private final List<float[]> circlePoints = new ArrayList<>();
+        private double circleSweep;
+        private Double circleHeading;
+        private boolean circleStarted;
+        private boolean circleComplete;
+        /** One trail sample for the circled-area gesture (see circleLook). */
+        private void circleTrack(float rawX, float rawY) {
+            if (!circlePoints.isEmpty()) {
+                float[] last = circlePoints.get(circlePoints.size() - 1);
+                float dx = rawX - last[0], dy = rawY - last[1];
+                if (Math.hypot(dx, dy) < dp(app, 4)) { return; }
+                double heading = Math.atan2(dy, dx);
+                if (circleHeading != null) {
+                    double delta = heading - circleHeading;
+                    while (delta > Math.PI) { delta -= 2 * Math.PI; }
+                    while (delta < -Math.PI) { delta += 2 * Math.PI; }
+                    circleSweep += Math.toDegrees(delta);
+                }
+                circleHeading = heading;
+            }
+            circlePoints.add(new float[]{rawX, rawY});
+            float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
+            float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+            for (float[] pt : circlePoints) {
+                minX = Math.min(minX, pt[0]); maxX = Math.max(maxX, pt[0]);
+                minY = Math.min(minY, pt[1]); maxY = Math.max(maxY, pt[1]);
+            }
+            float span = Math.max(maxX - minX, maxY - minY);
+            if (Math.abs(circleSweep) >= CIRCLE_START_DEG
+                    && span >= dp(app, CIRCLE_MIN_SPAN_DP)) {
+                circleStarted = true;
+            }
+            if (circleStarted && Math.abs(circleSweep) >= CIRCLE_COMPLETE_DEG) {
+                circleComplete = true;
+            }
+            if (circleStarted) {
+                showCircleOverlay(circlePoints);
+            }
+        }
+
         private final Runnable longPress = new Runnable() {
             @Override public void run() {
                 if (dragging || longPressed) { return; }
@@ -698,6 +915,11 @@ public final class JawnCompanionOverlay {
                     downY = params.y;
                     dragging = false;
                     longPressed = false;
+                    circlePoints.clear();
+                    circleSweep = 0;
+                    circleHeading = null;
+                    circleStarted = false;
+                    circleComplete = false;
                     ui.removeCallbacks(longPress);
                     ui.postDelayed(longPress, 550);
                     return false;
@@ -707,6 +929,7 @@ public final class JawnCompanionOverlay {
                     if (!dragging && Math.hypot(dx, dy) < dp(app, 8)) { return false; }
                     ui.removeCallbacks(longPress);
                     dragging = true;
+                    circleTrack(event.getRawX(), event.getRawY());
                     params.x = Math.round(downX + dx);
                     params.y = Math.round(downY + dy);
                     clamp(params, app);
@@ -724,15 +947,27 @@ public final class JawnCompanionOverlay {
                         dragging = false;
                         return true;
                     }
-                    if (dragging) {
+                    if (circleComplete && dragging) {
+                        float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
+                        float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+                        for (float[] pt : circlePoints) {
+                            minX = Math.min(minX, pt[0]); maxX = Math.max(maxX, pt[0]);
+                            minY = Math.min(minY, pt[1]); maxY = Math.max(maxY, pt[1]);
+                        }
+                        hideCircleOverlay();
+                        circleLook(minX, minY, maxX, maxY);
+                    }
+                    else if (dragging) {
                         remember(app, params, System.currentTimeMillis() + MANUAL_HOLD_MS);
                     }
                     else if (event.getEventTime() - event.getDownTime() < 240) {
                         tapFace();
                     }
+                    if (circleStarted && !circleComplete) { hideCircleOverlay(); }
                     dragging = false;
                     return false;
                 case MotionEvent.ACTION_CANCEL:
+                    if (circleStarted) { hideCircleOverlay(); }
                     draggingNow = false;
                     ui.removeCallbacks(longPress);
                     longPressed = false;
@@ -2269,6 +2504,11 @@ public final class JawnCompanionOverlay {
     }
 
     private static String managerRequest(Context context, String path, String body) {
+        return managerRequest(context, path, body, 30000);
+    }
+
+    private static String managerRequest(Context context, String path, String body,
+                                         int timeoutMs) {
         if (context == null) { return null; }
         HttpURLConnection conn = null;
         try {
@@ -2277,7 +2517,7 @@ public final class JawnCompanionOverlay {
             conn = (HttpURLConnection) new URL(origin + path).openConnection();
             JawnPhoneBridge.trustHouse(conn);
             conn.setConnectTimeout(3000);
-            conn.setReadTimeout(30000);
+            conn.setReadTimeout(Math.max(3000, timeoutMs));
             conn.setRequestProperty("Accept", "application/json");
             String cookie = JawnPhoneBridge.presidentCookie(context, origin, port);
             if (cookie != null && !cookie.isEmpty()) {
