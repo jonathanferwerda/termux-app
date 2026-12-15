@@ -27,7 +27,13 @@
   taskbar and dock are never trapped behind a panel. A
   screen off pauses the WebView; a Health change reaches it on a slow reading
   without a reload. The face's drag range is the whole display, not the area
-  left after the system bars, so it reaches every edge. Build 1426.
+  left after the system bars, so it reaches every edge. The speech bubble is
+  now the WebUI's bubble natively: the same 240dp panel, line border, radius,
+  shadow and tail placed beside or above/below the face, top-right open/close
+  controls, person/reply chat bubbles, full-width composer and Ask / More like
+  this / Less often pills. The listening view is the WebUI's top-right dot and
+  pulsing ellipse ring with the orange, faster hearing state, no text badge.
+  Build 1427.
 
 ## The launcher mark is the cleaned flat J (build 1397, 2026-12-11)
 

@@ -8,18 +8,24 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
-import android.graphics.Typeface;
+import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -97,28 +103,49 @@ public final class JawnCompanionOverlay {
     // recogniser often answers stopListening() with a no-speech error.
     private static boolean voiceStopping;
 
+    // The WebUI companion's palette and metrics (templates/manager.html.ep).
+    private static final int COL_PANEL = 0xFF1B1D21;
+    private static final int COL_PANEL_2 = 0xFF272A30;
+    private static final int COL_LINE = 0xFF3A3F47;
+    private static final int COL_INK = 0xFFE9E6DC;
+    private static final int COL_MUTED = 0xFF8A94A6;
+    private static final int COL_YOU = 0xFF2B4A33;
+    private static final int COL_THEM = 0xFF24394F;
+
     // The speech bubble is its own focusable overlay window: the face stays
     // NOT_FOCUSABLE so it never steals the keyboard, and only the bubble asks
-    // for the caret. It sits at the top of the glass, clear of the IME.
-    private static View bubble;
-    private static LinearLayout bubbleRoot;
-    private static ScrollView bubbleScroll;
+    // for the caret. It mirrors the WebUI's .thejawn_bubble markup and CSS.
+    private static BubbleFrame bubble;
+    private static LinearLayout bubbleContent;
+    private static TextView bubbleText;
+    private static MaxHeightScrollView bubbleChatScroll;
+    private static LinearLayout bubbleChat;
+    private static TextView bubbleYou;
     private static TextView bubbleReply;
+    private static TextView bubbleOpen;
+    private static TextView bubbleClose;
+    private static LinearLayout bubbleActions;
+    private static TextView bubbleAsk;
+    private static TextView bubbleMore;
+    private static TextView bubbleLess;
     private static EditText bubbleInput;
-    private static Button bubbleSend;
-    private static Button bubbleMic;
     private static WindowManager.LayoutParams bubbleParams;
-    private static final StringBuilder bubbleTranscript = new StringBuilder();
-    private static String bubblePending = "";
+    private static String bubbleSide = "above";
+    private static String bubbleTextValue = "";
+    private static String bubbleYouValue = "";
+    private static String bubbleReplyValue = "";
+    private static boolean bubbleChatOpen;
     private static boolean bubbleBusy;
+    private static int bubbleCardWidth;
     private static long lastTapAt;
     private static Runnable tapPending;
     private static volatile boolean pendingConverse;
 
     // The face's long-press menu is the same shared spec the web and desktop
     // Jawns read; this is only a native renderer for it.
-    private static View listeningRing;
+    private static ListeningView listeningRing;
     private static WindowManager.LayoutParams listeningParams;
+    private static boolean listeningHearing;
     private static View contextMenu;
     private static WindowManager.LayoutParams contextMenuParams;
     private static boolean contextMenuListening;
@@ -403,6 +430,7 @@ public final class JawnCompanionOverlay {
         if (web == null || window == null || params == null) { return; }
         try { window.updateViewLayout(web, params); } catch (Throwable ignored) { }
         positionListeningRing();
+        if (bubble != null) { placeBubble(); }
     }
 
     private static void remember(Context context, WindowManager.LayoutParams lp, long manual) {
@@ -503,6 +531,11 @@ public final class JawnCompanionOverlay {
             ui.post(() -> showListeningRing(on));
         }
 
+        @JavascriptInterface
+        public void hearing(final boolean on) {
+            ui.post(() -> setListeningHearing(on));
+        }
+
         /** The page's recorder owns the microphone while the phone's own
          *  recogniser is unavailable; this keeps the ring and the Stop label
          *  truthful and lets the second double tap stop the clip. */
@@ -515,6 +548,7 @@ public final class JawnCompanionOverlay {
                     voiceRequested = true;
                     voiceListening = true;
                     showListeningRing(true);
+                    setListeningHearing(false);
                 }
                 else {
                     voiceFallback = false;
@@ -652,85 +686,167 @@ public final class JawnCompanionOverlay {
 
     // ---- the speech bubble -------------------------------------------------
 
-    /** One tap: the face's own bubble, with the Guide's brain behind it. */
+    private static GradientDrawable roundedBackground(int color, float radiusDp,
+            int strokeColor, float strokeDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(app, radiusDp));
+        if (strokeDp > 0f) {
+            d.setStroke(Math.max(1, dp(app, strokeDp)), strokeColor);
+        }
+        return d;
+    }
+
+    private static TextView bubbleIcon(String label, String description) {
+        TextView button = new TextView(app);
+        button.setText(label);
+        button.setTextSize(14);
+        button.setTextColor(COL_INK);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(0, 0, 0, 0);
+        button.setBackground(roundedBackground(COL_PANEL_2, 7f, COL_LINE, 1f));
+        button.setClickable(true);
+        button.setFocusable(true);
+        button.setContentDescription(description);
+        return button;
+    }
+
+    private static TextView bubbleAction(String label) {
+        TextView button = new TextView(app);
+        button.setText(label);
+        button.setTextSize(12);
+        button.setTextColor(COL_INK);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(app, 8), dp(app, 3), dp(app, 8), dp(app, 3));
+        button.setBackground(roundedBackground(COL_PANEL_2, 999f, COL_LINE, 1f));
+        button.setClickable(true);
+        button.setFocusable(true);
+        return button;
+    }
+
+    private static TextView bubbleLine(int background) {
+        TextView line = new TextView(app);
+        line.setTextColor(COL_INK);
+        line.setTextSize(13);
+        line.setLineSpacing(dp(app, 2), 1f);
+        line.setPadding(dp(app, 8), dp(app, 4), dp(app, 8), dp(app, 4));
+        line.setBackground(roundedBackground(background, 9f, COL_LINE, 1f));
+        line.setVisibility(View.GONE);
+        return line;
+    }
+
+    /** The WebUI's .thejawn_bubble, in a focusable override window. */
     private static void showBubble() {
         if (app == null || window == null) { return; }
         if (bubble != null) {
-            if (bubbleInput != null) {
-                bubbleInput.requestFocus();
-                showKeyboard(bubbleInput);
-            }
+            focusBubbleInput();
             return;
         }
-        bubbleTranscript.setLength(0);
-        bubbleTranscript.append("Hi - what's on your mind?");
-        bubblePending = "";
+        bubbleTextValue = "Hi - what's on your mind?";
+        bubbleYouValue = "";
+        bubbleReplyValue = "";
+        bubbleChatOpen = false;
         bubbleBusy = false;
+        bubbleSide = "above";
 
-        LinearLayout root = new LinearLayout(app);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(app, 14), dp(app, 10), dp(app, 14), dp(app, 12));
-        root.setBackground(panelBackground());
-        root.setElevation(dp(app, 10));
+        int[] usable = screen(app);
+        int cardW = Math.min(dp(app, 240), Math.max(dp(app, 120), usable[0] - dp(app, 16)));
+        bubbleCardWidth = cardW;
 
-        LinearLayout head = new LinearLayout(app);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView name = new TextView(app);
-        name.setText("Jawn");
-        name.setTextColor(0xFFFFFFFF);
-        name.setTextSize(15);
-        name.setTypeface(Typeface.DEFAULT_BOLD);
-        head.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        bubbleMic = new Button(app);
-        bubbleMic.setText("Mic");
-        bubbleMic.setTextSize(11);
-        bubbleMic.setAllCaps(false);
-        bubbleMic.setTextColor(0xFFFFFFFF);
-        bubbleMic.setBackground(buttonBackground(0xFF3B4452));
-        bubbleMic.setMinWidth(0);
-        bubbleMic.setMinimumWidth(0);
-        bubbleMic.setPadding(dp(app, 6), 0, dp(app, 6), 0);
-        bubbleMic.setOnClickListener(v -> toggleListening());
-        head.addView(bubbleMic, new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        Button close = new Button(app);
-        close.setText("x");
-        close.setTextSize(15);
-        close.setTextColor(0xFFB8C0CC);
-        close.setBackgroundColor(Color.TRANSPARENT);
-        close.setMinWidth(0);
-        close.setMinimumWidth(0);
-        close.setPadding(dp(app, 6), 0, dp(app, 6), 0);
-        close.setOnClickListener(v -> hideBubble());
-        head.addView(close);
-        root.addView(head);
+        BubbleFrame root = new BubbleFrame(app);
+        final Context context = app;
+        root.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                int w = view.getWidth();
+                int h = view.getHeight();
+                if (w <= 0 || h <= 0) { return; }
+                int inset = dp(context, 1);
+                outline.setRoundRect(
+                    view.getPaddingLeft() + inset,
+                    view.getPaddingTop() + inset,
+                    w - view.getPaddingRight() - inset,
+                    h - view.getPaddingBottom() - inset,
+                    dp(context, 12));
+            }
+        });
+        root.setElevation(dp(app, 6));
 
-        bubbleScroll = new ScrollView(app);
-        bubbleReply = new TextView(app);
-        bubbleReply.setTextColor(0xFFEDEDED);
-        bubbleReply.setTextSize(13);
-        bubbleReply.setLineSpacing(dp(app, 2), 1f);
-        bubbleReply.setPadding(0, dp(app, 4), 0, dp(app, 6));
-        bubbleScroll.addView(bubbleReply);
-        bubbleScroll.setLayoutParams(new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(app, 128)));
-        root.addView(bubbleScroll);
+        LinearLayout content = new LinearLayout(app);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(app, 13), dp(app, 11), dp(app, 13), dp(app, 11));
 
-        LinearLayout row = new LinearLayout(app);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout top = new LinearLayout(app);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        bubbleOpen = bubbleIcon("\u2922", "Open the Guide chat");
+        bubbleOpen.setOnClickListener(v -> {
+            hideBubble();
+            openConversation();
+        });
+        LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(dp(app, 24), dp(app, 24));
+        top.addView(bubbleOpen, openLp);
+        bubbleClose = bubbleIcon("\u00d7", "Dismiss");
+        bubbleClose.setOnClickListener(v -> {
+            if (voiceRequested || voiceListening || voiceFallback) {
+                stopNativeListening();
+            }
+            hideBubble();
+        });
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(app, 24), dp(app, 24));
+        closeLp.leftMargin = dp(app, 4);
+        top.addView(bubbleClose, closeLp);
+        LinearLayout.LayoutParams topLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        topLp.bottomMargin = dp(app, 5);
+        content.addView(top, topLp);
+
+        bubbleText = new TextView(app);
+        bubbleText.setTextColor(COL_INK);
+        bubbleText.setTextSize(13);
+        bubbleText.setLineSpacing(dp(app, 2), 1f);
+        bubbleText.setText(bubbleTextValue);
+        content.addView(bubbleText, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        int maxBubble = Math.max(dp(app, 48), Math.round((cardW - dp(app, 26)) * 0.86f));
+        bubbleChat = new LinearLayout(app);
+        bubbleChat.setOrientation(LinearLayout.VERTICAL);
+        bubbleYou = bubbleLine(COL_YOU);
+        bubbleYou.setMaxWidth(maxBubble);
+        bubbleYou.setGravity(Gravity.END);
+        LinearLayout.LayoutParams youLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        youLp.gravity = Gravity.END;
+        bubbleChat.addView(bubbleYou, youLp);
+        bubbleReply = bubbleLine(COL_THEM);
+        bubbleReply.setMaxWidth(maxBubble);
+        LinearLayout.LayoutParams replyLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        replyLp.gravity = Gravity.START;
+        replyLp.topMargin = dp(app, 4);
+        bubbleChat.addView(bubbleReply, replyLp);
+        bubbleChatScroll = new MaxHeightScrollView(app,
+            Math.max(dp(app, 80), Math.round(display(app)[1] * 0.4f)));
+        bubbleChatScroll.addView(bubbleChat, new FrameLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        bubbleChatScroll.setVisibility(View.GONE);
+        LinearLayout.LayoutParams chatLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        chatLp.bottomMargin = dp(app, 6);
+        content.addView(bubbleChatScroll, chatLp);
+
         bubbleInput = new EditText(app);
-        bubbleInput.setHint("Ask Jawn...");
-        bubbleInput.setHintTextColor(0xFF8A94A6);
-        bubbleInput.setTextColor(0xFFEDEDED);
+        bubbleInput.setHint("Ask Jawn\u2026");
+        bubbleInput.setHintTextColor(COL_MUTED);
+        bubbleInput.setTextColor(COL_INK);
         bubbleInput.setTextSize(13);
         bubbleInput.setSingleLine(true);
         bubbleInput.setInputType(InputType.TYPE_CLASS_TEXT
             | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         bubbleInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
-        bubbleInput.setBackground(inputBackground());
-        bubbleInput.setPadding(dp(app, 8), dp(app, 6), dp(app, 8), dp(app, 6));
+        bubbleInput.setBackground(roundedBackground(COL_PANEL_2, 8f, COL_LINE, 1f));
+        bubbleInput.setPadding(dp(app, 8), dp(app, 4), dp(app, 8), dp(app, 4));
+        bubbleInput.setMinHeight(dp(app, 28));
         bubbleInput.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_SEND
                     || actionId == EditorInfo.IME_ACTION_DONE
@@ -740,52 +856,70 @@ public final class JawnCompanionOverlay {
             }
             return false;
         });
-        row.addView(bubbleInput, new LinearLayout.LayoutParams(
-            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        inputLp.topMargin = dp(app, 6);
+        content.addView(bubbleInput, inputLp);
 
-        bubbleSend = new Button(app);
-        bubbleSend.setText("Send");
-        bubbleSend.setTextSize(11);
-        bubbleSend.setAllCaps(false);
-        bubbleSend.setTextColor(0xFFFFFFFF);
-        bubbleSend.setBackground(buttonBackground(0xFF2A7FA0));
-        bubbleSend.setMinWidth(0);
-        bubbleSend.setMinimumWidth(0);
-        bubbleSend.setPadding(dp(app, 4), 0, dp(app, 4), 0);
-        bubbleSend.setOnClickListener(v -> sendBubble());
-        row.addView(bubbleSend, new LinearLayout.LayoutParams(
-            dp(app, 52), LinearLayout.LayoutParams.WRAP_CONTENT));
-        root.addView(row);
+        bubbleActions = new LinearLayout(app);
+        bubbleActions.setOrientation(LinearLayout.HORIZONTAL);
+        bubbleActions.setGravity(Gravity.CENTER_VERTICAL);
+        bubbleAsk = bubbleAction("Ask");
+        bubbleAsk.setOnClickListener(v -> sendBubble());
+        bubbleActions.addView(bubbleAsk, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        bubbleMore = bubbleAction("More like this");
+        bubbleMore.setVisibility(View.GONE);
+        LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        moreLp.leftMargin = dp(app, 4);
+        bubbleActions.addView(bubbleMore, moreLp);
+        bubbleLess = bubbleAction("Less often");
+        bubbleLess.setVisibility(View.GONE);
+        LinearLayout.LayoutParams lessLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lessLp.leftMargin = dp(app, 4);
+        bubbleActions.addView(bubbleLess, lessLp);
+        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        actionsLp.topMargin = dp(app, 6);
+        content.addView(bubbleActions, actionsLp);
 
-        int screenW = screen(app)[0];
-        int width = Math.min(dp(app, 300), screenW - dp(app, 24));
+        root.addView(content, new FrameLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
         bubbleParams = new WindowManager.LayoutParams(
-            width, WindowManager.LayoutParams.WRAP_CONTENT,
+            cardW, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT);
         bubbleParams.gravity = Gravity.TOP | Gravity.START;
-        bubbleParams.x = Math.max(dp(app, 12), (screenW - width) / 2);
-        bubbleParams.y = topInset(app) + dp(app, 12);
+        bubbleParams.x = dp(app, 8);
+        bubbleParams.y = topInset(app) + dp(app, 8);
         bubbleParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
             | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE;
         try {
             window.addView(root, bubbleParams);
             bubble = root;
-            bubbleRoot = root;
+            bubbleContent = content;
             paintBubble();
             root.post(() -> {
-                if (bubbleInput != null) {
-                    bubbleInput.requestFocus();
-                    showKeyboard(bubbleInput);
-                }
+                if (bubble != root) { return; }
+                placeBubble();
+                focusBubbleInput();
             });
         } catch (Throwable t) {
             JawnLog.append("companion overlay: no bubble: " + t);
             bubble = null;
-            bubbleRoot = null;
+            bubbleContent = null;
         }
+    }
+
+    private static void focusBubbleInput() {
+        if (bubbleInput == null) { return; }
+        bubbleInput.requestFocus();
+        showKeyboard(bubbleInput);
     }
 
     private static void hideBubble() {
@@ -797,28 +931,146 @@ public final class JawnCompanionOverlay {
             }
         }
         bubble = null;
-        bubbleRoot = null;
-        bubbleScroll = null;
+        bubbleContent = null;
+        bubbleText = null;
+        bubbleChatScroll = null;
+        bubbleChat = null;
+        bubbleYou = null;
         bubbleReply = null;
+        bubbleOpen = null;
+        bubbleClose = null;
+        bubbleActions = null;
+        bubbleAsk = null;
+        bubbleMore = null;
+        bubbleLess = null;
         bubbleInput = null;
-        bubbleSend = null;
-        bubbleMic = null;
         bubbleParams = null;
+        bubbleTextValue = "";
+        bubbleYouValue = "";
+        bubbleReplyValue = "";
+        bubbleChatOpen = false;
         bubbleBusy = false;
-        bubblePending = "";
     }
 
     private static void paintBubble() {
-        if (bubbleReply == null) { return; }
-        StringBuilder text = new StringBuilder(bubbleTranscript);
-        if (bubblePending.length() > 0) {
-            text.append("\n\nYou: ").append(bubblePending);
-            if (bubbleBusy) { text.append("\nJawn: ..."); }
+        if (bubble == null) { return; }
+        if (bubbleText != null) {
+            bubbleText.setText(bubbleTextValue);
+            bubbleText.setVisibility(bubbleChatOpen ? View.GONE : View.VISIBLE);
         }
-        bubbleReply.setText(text.toString());
-        if (bubbleScroll != null) {
-            bubbleScroll.post(() -> bubbleScroll.fullScroll(View.FOCUS_DOWN));
+        if (bubbleChatScroll != null) {
+            bubbleChatScroll.setVisibility(bubbleChatOpen ? View.VISIBLE : View.GONE);
         }
+        if (bubbleYou != null) {
+            bubbleYou.setText(bubbleYouValue);
+            bubbleYou.setVisibility(bubbleYouValue.trim().isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (bubbleReply != null) {
+            bubbleReply.setText(bubbleReplyValue);
+            bubbleReply.setVisibility(bubbleReplyValue.trim().isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (bubbleInput != null) { bubbleInput.setVisibility(View.VISIBLE); }
+        if (bubbleActions != null) { bubbleActions.setVisibility(View.VISIBLE); }
+        if (bubbleMore != null) { bubbleMore.setVisibility(View.GONE); }
+        if (bubbleLess != null) { bubbleLess.setVisibility(View.GONE); }
+        if (bubbleAsk != null) { bubbleAsk.setEnabled(!bubbleBusy); }
+        if (bubbleChatScroll != null) {
+            bubbleChatScroll.post(() -> {
+                if (bubbleChatScroll != null) { bubbleChatScroll.fullScroll(View.FOCUS_DOWN); }
+            });
+        }
+        bubble.post(() -> {
+            if (bubble != null) { placeBubble(); }
+        });
+    }
+
+    /** Place the bubble on the WebUI's preferred side of the face, with the
+     *  tail pointing at his mouth; stay on the glass if no side fully fits. */
+    private static void placeBubble() {
+        if (bubble == null || bubbleParams == null || app == null || params == null) { return; }
+        int w = bubble.getWidth();
+        int h = bubble.getHeight();
+        if (w <= 0 || h <= 0) { return; }
+        int cardW = w - bubble.getPaddingLeft() - bubble.getPaddingRight();
+        int cardH = h - bubble.getPaddingTop() - bubble.getPaddingBottom();
+        if (cardW <= 0 || cardH <= 0) { return; }
+        int[] usable = screen(app);
+        int topEdge = topInset(app);
+        int leftEdge = dp(app, 8);
+        int topMargin = topEdge + dp(app, 8);
+        int rightEdge = usable[0] - dp(app, 8);
+        int bottomEdge = topEdge + usable[1] - dp(app, 8);
+        int gap = dp(app, 12);
+        int faceX = params.x;
+        int faceY = params.y;
+        int faceW = params.width;
+        int faceH = params.height;
+        int rightLeft = faceX + faceW + gap;
+        int leftLeft = faceX - cardW - gap;
+        int aboveTop = faceY - cardH - gap;
+        int belowTop = faceY + faceH + gap;
+        boolean rightFits = rightLeft + cardW <= rightEdge;
+        boolean leftFits = leftLeft >= leftEdge;
+        boolean aboveFits = aboveTop >= topMargin;
+        boolean belowFits = belowTop + cardH <= bottomEdge;
+        String side;
+        int cardLeft;
+        int cardTop;
+        if (rightFits) {
+            side = "right";
+            cardLeft = rightLeft;
+            cardTop = faceY + faceH / 2 - cardH / 2;
+        }
+        else if (leftFits) {
+            side = "left";
+            cardLeft = leftLeft;
+            cardTop = faceY + faceH / 2 - cardH / 2;
+        }
+        else if (aboveFits) {
+            side = "above";
+            cardLeft = faceX + faceW / 2 - cardW / 2;
+            cardTop = aboveTop;
+        }
+        else if (belowFits) {
+            side = "below";
+            cardLeft = faceX + faceW / 2 - cardW / 2;
+            cardTop = belowTop;
+        }
+        else {
+            side = "right";
+            cardLeft = rightLeft;
+            cardTop = faceY + faceH / 2 - cardH / 2;
+        }
+        cardLeft = Math.max(leftEdge, Math.min(cardLeft, rightEdge - cardW));
+        cardTop = Math.max(topMargin, Math.min(cardTop, bottomEdge - cardH));
+        float arrow;
+        if ("right".equals(side) || "left".equals(side)) {
+            arrow = (faceY + faceH * 0.62f) - cardTop;
+        }
+        else {
+            arrow = (faceX + faceW / 2f) - cardLeft;
+        }
+        int tail = dp(app, 14);
+        int tailLeft = "right".equals(side) ? tail : 0;
+        int tailRight = "left".equals(side) ? tail : 0;
+        int tailTop = "below".equals(side) ? tail : 0;
+        bubbleSide = side;
+        bubble.setTail(side, arrow);
+        int winW = cardW + tailLeft + tailRight;
+        int winX = cardLeft - tailLeft;
+        int winY = cardTop - tailTop;
+        int displayW = display(app)[0];
+        winX = Math.max(0, Math.min(winX, Math.max(0, displayW - winW)));
+        winY = Math.max(0, winY);
+        boolean changed = bubbleParams.width != winW
+            || bubbleParams.x != winX || bubbleParams.y != winY;
+        bubbleParams.width = winW;
+        bubbleParams.x = winX;
+        bubbleParams.y = winY;
+        try {
+            if (changed) { window.updateViewLayout(bubble, bubbleParams); }
+            else { bubble.invalidate(); }
+        } catch (Throwable ignored) { }
     }
 
     private static Runnable bubbleGuidePoll;
@@ -831,9 +1083,11 @@ public final class JawnCompanionOverlay {
         String said = bubbleInput.getText().toString().trim();
         if (said.isEmpty()) { return; }
         bubbleInput.setText("");
-        bubblePending = said;
+        bubbleYouValue = said;
+        bubbleReplyValue = "Thinking\u2026";
+        bubbleChatOpen = true;
         bubbleBusy = true;
-        if (bubbleSend != null) { bubbleSend.setEnabled(false); }
+        if (bubbleAsk != null) { bubbleAsk.setEnabled(false); }
         paintBubble();
         final Context context = app;
         final WebView page = managerPage;
@@ -908,11 +1162,10 @@ public final class JawnCompanionOverlay {
     private static void finishGuide(String reply) {
         stopGuidePoll();
         if (bubble == null) { return; }
-        bubbleTranscript.append("\n\nYou: ").append(bubbleGuideSaid)
-            .append("\nJawn: ").append(reply);
-        bubblePending = "";
+        bubbleReplyValue = reply == null ? "" : reply;
+        bubbleChatOpen = true;
         bubbleBusy = false;
-        if (bubbleSend != null) { bubbleSend.setEnabled(true); }
+        if (bubbleAsk != null) { bubbleAsk.setEnabled(true); }
         paintBubble();
         if (bubbleInput != null) { bubbleInput.requestFocus(); }
     }
@@ -973,70 +1226,41 @@ public final class JawnCompanionOverlay {
         final String asked = said;
         ui.post(() -> {
             if (bubble == null) { return; }
-            bubbleTranscript.append("\n\nYou: ").append(asked)
-                .append("\nJawn: ").append(reply);
-            bubblePending = "";
+            bubbleYouValue = asked;
+            bubbleReplyValue = reply;
+            bubbleChatOpen = true;
             bubbleBusy = false;
-            if (bubbleSend != null) { bubbleSend.setEnabled(true); }
+            if (bubbleAsk != null) { bubbleAsk.setEnabled(true); }
             paintBubble();
             if (bubbleInput != null) { bubbleInput.requestFocus(); }
         });
     }
 
+    // ---- the listening view ------------------------------------------------
 
-    /** The page's live reading: the native ring/badge around the face, the
-     *  same symbol the web and desktop Jawns show. */
+    /** The WebUI's listening view: a small top-right dot and a pulsing ring
+     *  around the face, orange and faster while the person is speaking. */
     private static void showListeningRing(boolean on) {
         if (app == null || window == null) { return; }
         if (!on) { hideListeningRing(); return; }
         if (listeningRing != null) { positionListeningRing(); return; }
         int faceW = params == null ? dp(app, 56) : params.width;
         int faceH = params == null ? dp(app, 67) : params.height;
-        int width = faceW + dp(app, 24);
-        int height = faceH + dp(app, 44);
-        FrameLayout root = new FrameLayout(app);
-        root.setBackgroundColor(Color.TRANSPARENT);
-
-        View ring = new View(app);
-        GradientDrawable border = new GradientDrawable();
-        border.setShape(GradientDrawable.OVAL);
-        border.setColor(Color.TRANSPARENT);
-        border.setStroke(Math.max(2, dp(app, 2)), 0xFFFFD400);
-        ring.setBackground(border);
-        FrameLayout.LayoutParams ringLp = new FrameLayout.LayoutParams(
-            faceW, faceH, Gravity.TOP | Gravity.START);
-        ringLp.leftMargin = dp(app, 12);
-        ringLp.topMargin = dp(app, 28);
-        root.addView(ring, ringLp);
-
-        TextView badge = new TextView(app);
-        badge.setText("\u25cf Listening");
-        badge.setTextSize(10);
-        badge.setTextColor(0xFF111111);
-        GradientDrawable pill = new GradientDrawable();
-        pill.setColor(0xFFFFD400);
-        pill.setCornerRadius(dp(app, 10));
-        badge.setBackground(pill);
-        badge.setPadding(dp(app, 7), dp(app, 1), dp(app, 7), dp(app, 1));
-        FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        badgeLp.topMargin = dp(app, 2);
-        root.addView(badge, badgeLp);
-
+        int margin = dp(app, 16);
+        ListeningView view = new ListeningView(app);
+        view.setHearing(listeningHearing);
         listeningParams = new WindowManager.LayoutParams(
-            width, height,
+            faceW + 2 * margin, faceH + 2 * margin,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT);
         listeningParams.gravity = Gravity.TOP | Gravity.START;
-        listeningParams.x = (params == null ? 0 : params.x) - dp(app, 12);
-        listeningParams.y = (params == null ? 0 : params.y) - dp(app, 28);
+        positionListeningRing();
         try {
-            window.addView(root, listeningParams);
-            listeningRing = root;
+            window.addView(view, listeningParams);
+            listeningRing = view;
             positionListeningRing();
         } catch (Throwable t) {
             JawnLog.append("companion overlay: no listening ring: " + t);
@@ -1045,11 +1269,18 @@ public final class JawnCompanionOverlay {
         }
     }
 
+    private static void setListeningHearing(boolean on) {
+        listeningHearing = on;
+        if (listeningRing != null) { listeningRing.setHearing(on); }
+    }
+
     private static void positionListeningRing() {
         if (listeningRing == null || listeningParams == null || params == null || app == null) { return; }
-        listeningParams.x = params.x - dp(app, 12);
-        listeningParams.y = params.y - dp(app, 28);
-        clamp(listeningParams, app);
+        int margin = dp(app, 16);
+        listeningParams.width = params.width + 2 * margin;
+        listeningParams.height = params.height + 2 * margin;
+        listeningParams.x = params.x - margin;
+        listeningParams.y = params.y - margin;
         try { window.updateViewLayout(listeningRing, listeningParams); } catch (Throwable ignored) { }
     }
 
@@ -1059,6 +1290,203 @@ public final class JawnCompanionOverlay {
         }
         listeningRing = null;
         listeningParams = null;
+        listeningHearing = false;
+    }
+
+    // ---- the bubble and listening renderers --------------------------------
+
+    private static final class BubbleFrame extends FrameLayout {
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path cardPath = new Path();
+        private final Path tailPath = new Path();
+        private final RectF body = new RectF();
+        private final float radius;
+        private final float border;
+        private final float tailLength;
+        private final float tailHalf;
+        private String side = "above";
+        private float arrow = 0f;
+
+        BubbleFrame(Context context) {
+            super(context);
+            radius = dp(context, 12);
+            border = Math.max(1, dp(context, 2));
+            tailLength = dp(context, 14);
+            tailHalf = dp(context, 10);
+            fillPaint.setStyle(Paint.Style.FILL);
+            fillPaint.setColor(COL_PANEL);
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeWidth(border);
+            strokePaint.setColor(COL_LINE);
+            setWillNotDraw(false);
+            setPadding(0, 0, 0, Math.round(tailLength));
+        }
+
+        void setTail(String nextSide, float nextArrow) {
+            if (nextSide == null) { nextSide = "above"; }
+            boolean changed = !nextSide.equals(side) || Math.abs(nextArrow - arrow) > 0.5f;
+            side = nextSide;
+            arrow = nextArrow;
+            int l = 0, t = 0, r = 0, b = 0;
+            if ("right".equals(side)) { l = Math.round(tailLength); }
+            else if ("left".equals(side)) { r = Math.round(tailLength); }
+            else if ("above".equals(side)) { b = Math.round(tailLength); }
+            else { t = Math.round(tailLength); }
+            if (getPaddingLeft() != l || getPaddingTop() != t
+                    || getPaddingRight() != r || getPaddingBottom() != b) {
+                setPadding(l, t, r, b);
+            }
+            if (changed) { invalidate(); }
+        }
+
+        @Override protected void dispatchDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w > 0 && h > 0) {
+                float left = getPaddingLeft();
+                float top = getPaddingTop();
+                float right = w - getPaddingRight();
+                float bottom = h - getPaddingBottom();
+                float inset = border / 2f;
+                body.set(left + inset, top + inset, right - inset, bottom - inset);
+                cardPath.reset();
+                float r = Math.max(0f, radius - inset);
+                cardPath.addRoundRect(body, r, r, Path.Direction.CW);
+                tailPath.reset();
+                int edge = dp(getContext(), 18);
+                if ("right".equals(side)) {
+                    float ay = Math.max(top + edge, Math.min(bottom - edge, top + arrow));
+                    tailPath.moveTo(left - tailLength, ay);
+                    tailPath.lineTo(left + border, ay - tailHalf);
+                    tailPath.lineTo(left + border, ay + tailHalf);
+                }
+                else if ("left".equals(side)) {
+                    float ay = Math.max(top + edge, Math.min(bottom - edge, top + arrow));
+                    tailPath.moveTo(right + tailLength, ay);
+                    tailPath.lineTo(right - border, ay - tailHalf);
+                    tailPath.lineTo(right - border, ay + tailHalf);
+                }
+                else if ("above".equals(side)) {
+                    float ax = Math.max(left + edge, Math.min(right - edge, left + arrow));
+                    tailPath.moveTo(ax, bottom + tailLength);
+                    tailPath.lineTo(ax - tailHalf, bottom - border);
+                    tailPath.lineTo(ax + tailHalf, bottom - border);
+                }
+                else {
+                    float ax = Math.max(left + edge, Math.min(right - edge, left + arrow));
+                    tailPath.moveTo(ax, top - tailLength);
+                    tailPath.lineTo(ax - tailHalf, top + border);
+                    tailPath.lineTo(ax + tailHalf, top + border);
+                }
+                tailPath.close();
+                cardPath.op(tailPath, Path.Op.UNION);
+                canvas.drawPath(cardPath, fillPaint);
+                canvas.drawPath(cardPath, strokePaint);
+            }
+            super.dispatchDraw(canvas);
+        }
+    }
+
+    private static final class MaxHeightScrollView extends ScrollView {
+        private final int maxHeight;
+
+        MaxHeightScrollView(Context context, int maxHeight) {
+            super(context);
+            this.maxHeight = Math.max(1, maxHeight);
+        }
+
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int cap = View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST);
+            super.onMeasure(widthMeasureSpec, cap);
+        }
+    }
+
+    private static final class ListeningView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF oval = new RectF();
+        private final long started = SystemClock.uptimeMillis();
+        private boolean hearing;
+
+        ListeningView(Context context) {
+            super(context);
+            setBackgroundColor(Color.TRANSPARENT);
+        }
+
+        void setHearing(boolean on) {
+            if (hearing != on) {
+                hearing = on;
+                invalidate();
+            }
+        }
+
+        private static float keyFrame(float t, float start, float peak) {
+            t = t - (float) Math.floor(t);
+            if (t < 0.5f) {
+                float u = t / 0.5f;
+                float e = (1f - (float) Math.cos(Math.PI * u)) / 2f;
+                return start + (peak - start) * e;
+            }
+            float u = (t - 0.5f) / 0.5f;
+            float e = (1f - (float) Math.cos(Math.PI * u)) / 2f;
+            return peak + (start - peak) * e;
+        }
+
+        private static int withAlpha(int color, float alpha) {
+            int a = Math.max(0, Math.min(255, Math.round(255f * alpha)));
+            return (color & 0x00FFFFFF) | (a << 24);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float elapsed = (SystemClock.uptimeMillis() - started) / 1000f;
+            int w = getWidth();
+            int h = getHeight();
+            int margin = dp(getContext(), 16);
+            float pw = w - 2 * margin;
+            float ph = h - 2 * margin;
+            if (pw <= 0 || ph <= 0) { return; }
+            float cx = margin + pw / 2f;
+            float cy = margin + ph / 2f;
+            float rx = pw / 2f + dp(getContext(), 6);
+            float ry = ph / 2f + dp(getContext(), 6);
+            float dur = hearing ? 0.55f : 1.8f;
+            float rAlpha = keyFrame(elapsed / dur, 0.4f, 1.0f);
+            float rScale = keyFrame(elapsed / dur, 0.98f, 1.04f);
+            int rColor = hearing ? 0xFFFF8C00 : 0xFFFFD400;
+            oval.set(cx - rx, cy - ry, cx + rx, cy + ry);
+            canvas.save();
+            canvas.scale(rScale, rScale, cx, cy);
+            paint.setStyle(Paint.Style.STROKE);
+            int[] widths = hearing ? new int[] { 20, 12, 6 } : new int[] { 16, 10, 5 };
+            float[] factors = hearing ? new float[] { 0.12f, 0.17f, 0.24f }
+                : new float[] { 0.08f, 0.13f, 0.20f };
+            for (int i = 0; i < widths.length; i++) {
+                paint.setStrokeWidth(dp(getContext(), widths[i]));
+                paint.setColor(withAlpha(rColor, rAlpha * factors[i]));
+                canvas.drawOval(oval, paint);
+            }
+            paint.setStrokeWidth(dp(getContext(), 2));
+            paint.setColor(withAlpha(rColor, rAlpha));
+            canvas.drawOval(oval, paint);
+            canvas.restore();
+
+            float dAlpha = keyFrame(elapsed / 1.8f, 0.65f, 1.0f);
+            float dScale = keyFrame(elapsed / 1.8f, 0.9f, 1.1f);
+            int dColor = hearing ? 0xFFFF8C00 : 0xFFFFD400;
+            float dcx = margin + pw - dp(getContext(), 4);
+            float dcy = margin + dp(getContext(), 4);
+            canvas.save();
+            canvas.scale(dScale, dScale, dcx, dcy);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(withAlpha(0xFFFFD400, 0.28f * dAlpha));
+            canvas.drawCircle(dcx, dcy, dp(getContext(), 8), paint);
+            paint.setColor(withAlpha(0xFF141414, dAlpha));
+            canvas.drawCircle(dcx, dcy, dp(getContext(), 6), paint);
+            paint.setColor(withAlpha(dColor, dAlpha));
+            canvas.drawCircle(dcx, dcy, dp(getContext(), 5), paint);
+            canvas.restore();
+            postInvalidateOnAnimation();
+        }
     }
 
     /** The phone's own recogniser: the keyboard bridge, with a native listener
@@ -1210,6 +1638,17 @@ public final class JawnCompanionOverlay {
     }
 
     private static void onSpeechState(String state, String detail) {
+        if ("hearing".equals(state)) {
+            cancelVoiceFallbackTimeout();
+            voiceStopping = false;
+            voiceFallback = false;
+            voiceRequested = true;
+            voiceListening = true;
+            updateMicLabel();
+            showListeningRing(true);
+            setListeningHearing(true);
+            return;
+        }
         if ("listening".equals(state)) {
             cancelVoiceFallbackTimeout();
             voiceStopping = false;
@@ -1218,6 +1657,7 @@ public final class JawnCompanionOverlay {
             voiceListening = true;
             updateMicLabel();
             showListeningRing(true);
+            setListeningHearing(false);
             return;
         }
         if ("stopped".equals(state)) {
@@ -1298,14 +1738,17 @@ public final class JawnCompanionOverlay {
         if (app == null) { return; }
         if (bubble == null) { showBubble(); }
         if (bubble == null) { return; }
-        bubbleTranscript.append("\n\n").append(message);
+        bubbleTextValue = message == null ? "" : message;
+        bubbleChatOpen = false;
         paintBubble();
     }
 
     private static void updateMicLabel() {
-        if (bubbleMic == null) { return; }
-        bubbleMic.setText((voiceRequested || voiceListening || voiceFallback) ? "Stop" : "Mic");
-        bubbleMic.setEnabled(true);
+        if (bubbleClose != null) {
+            bubbleClose.setContentDescription(
+                (voiceRequested || voiceListening || voiceFallback)
+                    ? "Stop listening" : "Dismiss");
+        }
     }
 
     private static void showKeyboard(View view) {

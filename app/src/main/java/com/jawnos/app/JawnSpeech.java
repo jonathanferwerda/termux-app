@@ -204,7 +204,7 @@ public final class JawnSpeech implements RecognitionListener {
     public void onReadyForSpeech(Bundle params) { state("listening", ""); }
 
     @Override
-    public void onBeginningOfSpeech() { }
+    public void onBeginningOfSpeech() { state("hearing", ""); }
 
     @Override
     public void onRmsChanged(float rmsdB) { }
@@ -213,7 +213,7 @@ public final class JawnSpeech implements RecognitionListener {
     public void onBufferReceived(byte[] buffer) { }
 
     @Override
-    public void onEndOfSpeech() { }
+    public void onEndOfSpeech() { state("listening", ""); }
 
     @Override
     public void onError(int error) {
