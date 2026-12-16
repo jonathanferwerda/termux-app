@@ -937,3 +937,25 @@
   re-arms the decor animation callback on every idle beat (insets-
   dispatch churn) and backs off to a 2.5s cadence while no keyboard is
   up; the reflection field is cached instead of looked up per beat.
+
+## Deltas round X+37 (keyboard dodge: clear of the focused row; drags reach the foot)
+
+- **The dodge parks clear of the focused field's row.** Parking just above
+  the keys landed the face on the manager's open search row (it rides at
+  `--soft_kb_h`, cancel at its right end — his usual bottom-right). On the
+  first dodge beat the overlay now asks the manager page for the focused
+  element's row top (the `#search_entanglement` row when the field rides
+  in it) and steps above the whole row; the reply is dropped if a manual
+  drop or the keyboard closing beat it.
+- **A drag in flight is no longer fenced out of the keyboard's band.** The
+  face clamp applied the IME floor to every clamp, including the drag's,
+  so the bottom-right spot was unreachable while the keys were up (or
+  while a stale IME estimate lingered). While his finger is down the IME
+  floor does not apply, and a drop made while the keyboard is up suppresses
+  the dodge until the keyboard next closes instead of being hauled back
+  up on the next poll beat.
+- **The WebView's IME animation callback reports dismissal.** Its
+  animation end at zero now sets `imeDismissed` (and progress above 50
+  clears it), mirroring the decor callback, so the poll's focused-field
+  estimate cannot resurrect the keyboard zone over a still-focused field
+  after the keys were put away with back/chevron.

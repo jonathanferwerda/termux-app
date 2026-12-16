@@ -101,6 +101,10 @@ public final class JawnCompanionOverlay {
      *  the keyboard closes; null when no dodge is in flight. */
     private static Integer facePreImeY;
     private static int managerImeBottom;
+    /** A manual drop while the keyboard is up is his new spot: the dodge
+     *  must not haul him back up on the next poll beat. Cleared when the
+     *  keyboard closes, so the next opening dodges him again. */
+    private static volatile boolean imeDodgeSuppressed;
     /** After a keyboard restore, automatic moves hold off briefly so the
      *  restored spot is where he actually lands (the overlay page's avoid
      *  pass would otherwise immediately glide him elsewhere). */
@@ -127,23 +131,80 @@ public final class JawnCompanionOverlay {
                     if (managerImeBottom > 0) {
                         int keyboardTop = display(app)[1] - managerImeBottom;
                         int maxY = keyboardTop - params.height - dp(app, 8);
-                        if (params.y > maxY) {
-                            if (facePreImeY == null) { facePreImeY = params.y; }
+                        if (params.y > maxY && !imeDodgeSuppressed) {
+                            boolean firstDodge = facePreImeY == null;
+                            if (firstDodge) { facePreImeY = params.y; }
                             params.y = Math.max(-Math.round(insetTop * params.height), maxY);
                             clamp(params, app);
                             update();
+                            /* The focused field's own row (the manager's
+                               search capsule, a chat composer) hugs the
+                               keys, so the keyboard-top park above can land
+                               him on its far button. Ask the page where that
+                               row starts and step clear of the whole row. */
+                            if (firstDodge) { liftClearOfFocusedRow(); }
                         }
-                    } else if (facePreImeY != null) {
-                        params.y = facePreImeY;
-                        facePreImeY = null;
-                        imeRestoreHoldUntil = System.currentTimeMillis() + 3000L;
-                        clamp(params, app);
-                        update();
+                    } else {
+                        imeDodgeSuppressed = false;
+                        if (facePreImeY != null) {
+                            params.y = facePreImeY;
+                            facePreImeY = null;
+                            imeRestoreHoldUntil = System.currentTimeMillis() + 3000L;
+                            clamp(params, app);
+                            update();
+                        }
                     }
                 } catch (Throwable ignored) { }
             }
         });
     }
+    /** After a keyboard dodge, ask the manager page for the focused
+     *  field's row top (the field itself, or its search-capsule row when
+     *  the field rides in one) and, when the park above still overlaps
+     *  that row, lift him clear of it. The callback re-checks that the
+     *  dodge is still in flight, so a keyboard already closed (or a
+     *  manual drop meanwhile) is never fought. Page coords are CSS px;
+     *  the page's on-screen origin converts them to window px. */
+    private static void liftClearOfFocusedRow() {
+        final WebView page = managerPage;
+        if (page == null || app == null) { return; }
+        try {
+            page.evaluateJavascript(
+                "(function(){var a=document.activeElement;"
+                + "if(!a||a===document.body)return '-1';"
+                + "var row=document.getElementById('search_entanglement');"
+                + "var t=a.getBoundingClientRect();"
+                + "if(row&&row.contains(a)){var rr=row.getBoundingClientRect();"
+                + "if(rr.height>0)t=rr;}"
+                + "return ''+t.top;})()",
+                value -> {
+                    try {
+                        if (value == null || managerImeBottom <= 0
+                                || facePreImeY == null || imeDodgeSuppressed
+                                || draggingNow || web == null || params == null
+                                || app == null) { return; }
+                        String v = value.trim().replace("\"", "");
+                        double topCss = Double.parseDouble(v);
+                        if (!(topCss >= 0)) { return; }
+                        noteManagerGeometry();
+                        float density = Math.max(1f,
+                            app.getResources().getDisplayMetrics().density);
+                        int rowTopPx = managerOriginY
+                            + Math.round((float) (topCss * density));
+                        int clearY = rowTopPx - params.height - dp(app, 8);
+                        /* Only when the park actually overlaps the row. */
+                        if (params.y + params.height <= rowTopPx) { return; }
+                        int minY = -Math.round(insetTop * params.height);
+                        if (clearY < minY) { clearY = Math.min(minY, params.y); }
+                        if (clearY >= params.y) { return; }
+                        params.y = clearY;
+                        clamp(params, app);
+                        update();
+                    } catch (Throwable ignored) { }
+                });
+        } catch (Throwable ignored) { }
+    }
+
     /** How long a manual drop (or the menu pin) holds. A deliberate drop is
      *  where the person put him, so it holds indefinitely in practice --
      *  the same span the pin already used -- not for a few seconds. */
@@ -464,6 +525,7 @@ public final class JawnCompanionOverlay {
                                     ign = insets.getInsetsIgnoringVisibility(
                                         android.view.WindowInsets.Type.ime()).bottom;
                                 } catch (Throwable ignored) { }
+                                if (raw > 50) { imeDismissed = false; }
                                 onManagerIme(vis ? raw : Math.max(0, ign));
                             } catch (Throwable ignored) { }
                             return insets;
@@ -478,6 +540,12 @@ public final class JawnCompanionOverlay {
                                         && end.isVisible(android.view.WindowInsets.Type.ime())) {
                                     ime = end.getInsets(android.view.WindowInsets.Type.ime()).bottom;
                                 }
+                                /* Mirror the decor callback: a closing
+                                   animation that ran to zero is a dismissal
+                                   (chevron/back), so the poll's focused-field
+                                   estimate must not resurrect the keyboard
+                                   zone over a field that keeps focus. */
+                                if (ime < 50) { imeDismissed = true; }
                                 onManagerIme(ime);
                             } catch (Throwable ignored) { }
                         }
@@ -729,8 +797,11 @@ public final class JawnCompanionOverlay {
         int minY = -Math.round(insetTop * lp.height);
         lp.x = Math.max(minX, Math.min(lp.x, whole[0] - lp.width + Math.round(insetRight * lp.width)));
         /* The soft keyboard owns the foot of the glass while it is up: the
-           face never clamps down onto the keys. */
-        int ime = Math.max(managerImeBottom, imeHeightPx(context));
+           face never clamps down onto the keys — except under the person's
+           own finger. A drag owns the placement, so the bottom band (his
+           usual bottom-right spot) stays reachable while the keys are up
+           instead of being fenced off until they close. */
+        int ime = draggingNow ? 0 : Math.max(managerImeBottom, imeHeightPx(context));
         int floor = whole[1] - ime - lp.height + Math.round(insetBottom * lp.height);
         if (ime > 0) { floor = Math.min(floor, whole[1] - ime - lp.height - dp(context, 8)); }
         lp.y = Math.max(minY, Math.min(lp.y, floor));
@@ -757,8 +828,13 @@ public final class JawnCompanionOverlay {
     }
 
     private static void remember(Context context, WindowManager.LayoutParams lp, long manual) {
-        /* A deliberate drop is his spot now, keyboard dodge or not. */
+        /* A deliberate drop is his spot now, keyboard dodge or not. While
+           the keyboard is up that also means the next poll beat must not
+           dodge him back up out of the spot just chosen. */
         facePreImeY = null;
+        if (Math.max(managerImeBottom, imeHeightPx(context)) > 0) {
+            imeDodgeSuppressed = true;
+        }
         manualUntil = manual;
         prefs(context).edit()
             .putInt("x", lp.x)
