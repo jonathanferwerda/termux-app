@@ -1,3 +1,40 @@
+## Hold-aware GPS beats and saved-place wake hints (build 1486, 2026-12-16)
+
+- **A server hold can absorb motion the last fix already covers.** The Perl tree
+  writes `~/.president/gps_hold`
+  (`{"at":<fix ms>,"until":<ms>,"inside":<bool>,"nearest_m":<int>,
+  "reason":"plate"|"travel","pace_s":<int>}`). `JawnLocationService`
+  `readHold()` validates it (both `at` and `until` numeric) and
+  `needsFreshFix()` now asks in this order: no motion watch -> fix; no valid
+  prior GPS fix -> fix; older than the 6 h `STILL_REFIX_MS` -> fix (the absolute
+  drift guard is never overridden); no motion since the last fix -> still
+  heartbeat; otherwise, when the hold is unexpired (`until > now`) and was
+  computed against this fix or a newer one (`at >= fix_time - 5 s`), publish the
+  `still:true` heartbeat instead of powering GNSS. Motion that the hold does not
+  cover still gets a real fix, and a hold is advisory only: the fix time is
+  never rewritten.
+- **Saved places are a wake hint, and never a place.** `JawnGeofenceManager`
+  reads `~/.president/gps_geofences`
+  (`{"at":<ms>,"circles":[{"key":"home:abc12345","lat":..,"lon":..,
+  "radius_m":200}]}`) and registers up to 100 circles with the platform's own
+  geofencing entry point, `LocationManager.addProximityAlert` (the public SDK
+  has no `android.app.Geofence`/`GeofencingRequest`; those are Play services
+  classes, and no Play dependency was added). The file's mtime plus an FNV-1a
+  hash gate re-registration, the check runs at most once a minute, and it is
+  skipped below API 29, without `ACCESS_FINE_LOCATION`, or without
+  `ACCESS_BACKGROUND_LOCATION` (logged). `JawnGeofenceReceiver` debounces to one
+  event a minute and calls `JawnLocationService.sample()` for one real GPS fix,
+  guarded by the person's location on/off choice; it never writes
+  `location.json`. The server still requires `provider:"gps"` before
+  `navigation_automation` acts, so a geofence cannot invent a place.
+- **A sensor snapshot cannot leave motion detection dead.** `DeviceService`
+  arms one-shot trigger sensors (significant motion, tilt, pick-up) and cancels
+  them when it finishes, and the platform allows one trigger listener per
+  sensor, so a snapshot/read can displace the location service's listener.
+  `JawnLocationService.rearmTriggers()` puts them back before the snapshot/read
+  returns (posted to the service's main thread), and the service's own listener
+  still re-arms in its callback; the step counter was never affected.
+
 ## Sensor bridge: per-key readings, trigger sensors, presence (unreleased, 2026-12-16)
 
 - **Every snapshot key gets its own reading.** `sensorSnapshot()` keyed events

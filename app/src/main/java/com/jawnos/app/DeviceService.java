@@ -1230,6 +1230,9 @@ public class DeviceService extends Service {
             Log.w(LOG_TAG, "sensor.read trigger failed", t);
         } finally {
             try { manager.cancelTriggerSensor(listener, sensor); } catch (Throwable ignored) { }
+            // Only one trigger listener per sensor: hand the wake-up triggers
+            // back to the location service now instead of waiting for a restart.
+            JawnLocationService.rearmTriggers(getApplicationContext());
         }
         if (!armed) {
             JSONObject out = sensorError("trigger_unavailable", sensor.getType(),
@@ -1509,6 +1512,9 @@ public class DeviceService extends Service {
                     catch (Throwable ignored) { }
                 }
             }
+            // The snapshot can displace the location service's wake-up triggers
+            // (one trigger listener per sensor); put them back before returning.
+            JawnLocationService.rearmTriggers(getApplicationContext());
         }
 
         // Presence and permission are additive metadata on every key, including

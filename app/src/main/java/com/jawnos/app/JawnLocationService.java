@@ -72,7 +72,10 @@ import java.util.Map;
  * heartbeat that reuses the last valid GPS fix instead of powering GNSS; a
  * fresh one-shot fix is requested on motion, after {@link #STILL_REFIX_MS}
  * without a new fix, or when there is no valid prior GPS fix (and always when
- * no motion sensor could be registered). A standing listener is held only
+ * no motion sensor could be registered). A server hold in
+ * {@code ~/.president/gps_hold} can absorb motion that the last fix already
+ * accounts for, and {@link JawnGeofenceManager} registers the person's saved
+ * places as a wake hint only. A standing listener is held only
  * while a running appointment asks for fixes faster than
  * {@link #FAST_PACE_MS}. Network/fused providers are never used.
  */
@@ -205,6 +208,25 @@ public class JawnLocationService extends Service {
     public static void sample(Context context) {
         Intent intent = new Intent(context, JawnLocationService.class).setAction(ACTION_SAMPLE);
         ContextCompat.startForegroundService(context, intent);
+    }
+
+    /** Put back the wake-up triggers another in-process sensor user displaced.
+     *  The DeviceService snapshot/read arms triggers and cancels them when it
+     *  finishes, and the platform allows one trigger listener per sensor, so the
+     *  service's listener can be replaced; a one-shot trigger only re-arms in
+     *  its own callback, so it would otherwise stay dead until a restart. Posted
+     *  to the service's main thread and a no-op when the service is not running. */
+    public static void rearmTriggers(Context context) {
+        JawnLocationService service = instance;
+        if (service == null) return;
+        final Handler handler = service.mainHandler;
+        if (handler == null) return;
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                service.rearmMotionTriggers();
+            }
+        });
     }
 
     // ------------------------------------------------------- scheduled wake
@@ -342,6 +364,7 @@ public class JawnLocationService extends Service {
             cancelFixPending();
             cancelWake(this);
             clearReady(this);
+            JawnGeofenceManager.clear(this);
             publish("stopped", null, 0, 0);
             running = false;
             stopForegroundCompat();
@@ -357,6 +380,7 @@ public class JawnLocationService extends Service {
             startForegroundCompat("GPS sample");
             startMotionWatch();
             startUpdates();
+            JawnGeofenceManager.sync(this);
             scheduleWake(this);
             touchReady(this);
             return START_STICKY;
@@ -385,6 +409,7 @@ public class JawnLocationService extends Service {
         startForegroundCompat("GPS starting");
         startMotionWatch();
         startUpdates();
+        JawnGeofenceManager.sync(this);
         scheduleWake(this);
         touchReady(this);
         return START_STICKY;
@@ -640,16 +665,50 @@ public class JawnLocationService extends Service {
         }
     }
 
+    /** The server's hold: ~/.president/gps_hold, or null when absent/invalid.
+     *
+     *  {@code at} is the fix time the hold was computed against and
+     *  {@code until} is when it stops applying; both are epoch milliseconds.
+     *  Only those two are required here - the rest is for the server's own
+     *  decision, not for the phone's. */
+    private static JSONObject readHold() {
+        File dir = new File(JawnConstants.TERMUX_HOME_DIR_PATH, ".president");
+        File file = new File(dir, "gps_hold");
+        if (!file.exists()) return null;
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] buffer = new byte[(int) Math.min(file.length(), 65536)];
+            int read = in.read(buffer);
+            if (read <= 0) return null;
+            JSONObject hold = new JSONObject(new String(buffer, 0, read, StandardCharsets.UTF_8));
+            if (!(hold.opt("until") instanceof Number)) return null;
+            if (!(hold.opt("at") instanceof Number)) return null;
+            return hold;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /** Should the resting beat ask for a fresh GPS fix? */
     private boolean needsFreshFix() {
         if (!motionWatchActive) return true; // no motion sensor: current behavior
-        if (movedSinceFix) return true;
         JSONObject prior = readPriorFix();
         if (prior == null) return true;
         long fixTime = prior.optLong("fix_time", prior.optLong("time", 0L));
         long now = System.currentTimeMillis();
         if (fixTime <= 0) return true;
-        return now - fixTime > STILL_REFIX_MS;
+        // Absolute drift guard: never overridden by a server hold.
+        if (now - fixTime > STILL_REFIX_MS) return true;
+        if (!movedSinceFix) return false;
+        // Motion happened, but the server says this fix already accounts for it
+        // (the person is inside a plate's radius, or on a route). Publish the
+        // still heartbeat instead of powering GNSS.
+        JSONObject hold = readHold();
+        if (hold != null) {
+            long until = hold.optLong("until", 0L);
+            long at = hold.optLong("at", 0L);
+            if (until > now && at >= fixTime - 5000L) return false;
+        }
+        return true;
     }
 
     /** Publish a still heartbeat that reuses the last valid GPS fix without
@@ -683,6 +742,17 @@ public class JawnLocationService extends Service {
         write(out.toString());
         long minutes = age / 60000L;
         updateNotification("GPS still - fix " + minutes + " min old");
+    }
+
+    private void rearmMotionTriggers() {
+        if (sensorManager == null || !motionWatchStarted) return;
+        for (Map.Entry<Sensor, TriggerEventListener> entry : triggerListeners.entrySet()) {
+            try {
+                sensorManager.requestTriggerSensor(entry.getValue(), entry.getKey());
+            } catch (Exception ignored) {
+                // Best effort: whatever the hardware accepts stays armed.
+            }
+        }
     }
 
     private void startMotionWatch() {
@@ -819,6 +889,10 @@ public class JawnLocationService extends Service {
             ensureStarted(context);
             return;
         }
+        // The saved-place file may have moved since the last beat; sync() itself
+        // checks the mtime/hash and no-ops unless it changed (and at most once a
+        // minute).
+        JawnGeofenceManager.sync(context);
         long minTime = restingPaceMs(context);
         boolean fast = minTime > 0 && minTime <= FAST_PACE_MS;
         if (fast || service.updatesOn) {
@@ -839,6 +913,7 @@ public class JawnLocationService extends Service {
 
     private void retuneUpdates() {
         if (locationManager == null) return;
+        JawnGeofenceManager.sync(this);
         long minTime = restingPaceMs(this);
         boolean fast = minTime > 0 && minTime <= FAST_PACE_MS;
         // Nothing to do when the listener state already matches the pace.

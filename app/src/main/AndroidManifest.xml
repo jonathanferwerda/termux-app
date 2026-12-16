@@ -787,6 +787,12 @@
             android:name=".app.JawnScheduledWakeReceiver"
             android:exported="false" />
 
+        <!-- The saved-place wake hint: a geofence transition asks the location
+             service for one real GPS fix. It never records a place. -->
+        <receiver
+            android:name=".app.JawnGeofenceReceiver"
+            android:exported="false" />
+
         <!-- The ringing alarm's own face: full screen, over the keyguard,
              woken and kept lit. Not exported - it is reached from the app's
              own notification and content intents only. -->
