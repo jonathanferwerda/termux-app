@@ -151,9 +151,8 @@ public final class JawnCompanionOverlay {
     private static boolean bubbleChatOpen;
     private static boolean bubbleBusy;
     private static int bubbleCardWidth;
-    private static int bubbleFaceHomeX;
-    private static int bubbleFaceHomeY;
-    private static boolean bubbleFaceMoved;
+    /** Soft-keyboard height in px while it is up (IME insets), else 0. */
+    private static int bubbleImeHeight;
     private static long lastTapAt;
     private static Runnable tapPending;
     private static volatile boolean pendingConverse;
@@ -973,10 +972,6 @@ public final class JawnCompanionOverlay {
                     params.x = Math.round(downX + dx);
                     params.y = Math.round(downY + dy);
                     clamp(params, app);
-                    if (bubble != null) {
-                        bubbleFaceHomeX = params.x;
-                        bubbleFaceHomeY = params.y;
-                    }
                     update();
                     return true;
                 case MotionEvent.ACTION_UP:
@@ -1120,27 +1115,17 @@ public final class JawnCompanionOverlay {
             return;
         }
         bubbleTextValue = greetingLine();
-        bubbleYouValue = "";
-        bubbleReplyValue = "";
-        bubbleChatOpen = false;
+        // bubbleYouValue / bubbleReplyValue / bubbleChatOpen deliberately
+        // survive a close: reopening brings the same exchange back, like the
+        // WebUI bubble. They start empty on a fresh process.
         bubbleBusy = false;
         bubbleSide = "above";
 
         int[] usable = screen(app);
-        int[] whole = display(app);
-        bubbleFaceHomeX = params.x;
-        bubbleFaceHomeY = params.y;
-        bubbleFaceMoved = false;
-        // The bubble opens the soft keyboard. Overlay windows are not panned
-        // by the IME reliably, so bring both the face and his bubble to the
-        // top of the glass while the bubble is open; closing it puts him back.
-        if (params.y + params.height > whole[1] * 0.55f) {
-            int margin = dp(app, 8);
-            params.x = Math.max(margin, usable[0] - margin - params.width);
-            params.y = topInset(app) + margin;
-            bubbleFaceMoved = true;
-            update();
-        }
+        // The face stays where he was left, top relocation gone: placeBubble
+        // hangs the bubble right beside him, and while the soft keyboard is
+        // up it anchors the bubble just above the keyboard instead (see the
+        // IME clamp there), which is where his Ask entry has to be typed.
         int cardW = Math.min(dp(app, 240), Math.max(dp(app, 120), usable[0] - dp(app, 16)));
         bubbleCardWidth = cardW;
 
@@ -1283,6 +1268,14 @@ public final class JawnCompanionOverlay {
                 placeBubble();
             }
         });
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                bubbleImeHeight = insets.isVisible(android.view.WindowInsets.Type.ime())
+                    ? insets.getInsets(android.view.WindowInsets.Type.ime()).bottom : 0;
+                if (bubble == v) { placeBubble(); }
+                return insets;
+            });
+        }
         bubbleParams = new WindowManager.LayoutParams(
             cardW, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -1298,6 +1291,9 @@ public final class JawnCompanionOverlay {
             window.addView(root, bubbleParams);
             bubble = root;
             bubbleContent = content;
+            if (Build.VERSION.SDK_INT >= 30) {
+                try { root.requestApplyInsets(); } catch (Throwable ignored) { }
+            }
             paintBubble();
             root.post(() -> {
                 if (bubble != root) { return; }
@@ -1325,15 +1321,6 @@ public final class JawnCompanionOverlay {
                 try { window.removeView(bubble); } catch (Throwable ignored) { }
             }
         }
-        if (bubbleFaceMoved && params != null) {
-            params.x = bubbleFaceHomeX;
-            params.y = bubbleFaceHomeY;
-            bubbleFaceMoved = false;
-            if (web != null && window != null) {
-                try { window.updateViewLayout(web, params); } catch (Throwable ignored) { }
-            }
-            positionListeningRing();
-        }
         bubble = null;
         bubbleContent = null;
         bubbleText = null;
@@ -1350,10 +1337,10 @@ public final class JawnCompanionOverlay {
         bubbleInput = null;
         bubbleParams = null;
         bubbleTextValue = "";
-        bubbleYouValue = "";
-        bubbleReplyValue = "";
-        bubbleChatOpen = false;
+        // The last exchange (you / reply / chat-open) stays for the next
+        // opening; only the view and its transient busy state go away.
         bubbleBusy = false;
+        bubbleImeHeight = 0;
     }
 
     private static void paintBubble() {
@@ -1404,6 +1391,15 @@ public final class JawnCompanionOverlay {
         int topMargin = topEdge + dp(app, 8);
         int rightEdge = usable[0] - dp(app, 8);
         int bottomEdge = topEdge + usable[1] - dp(app, 8);
+        // While the soft keyboard is up, the usable glass ends at its top:
+        // a beside-the-face spot that would run under the keys is clamped so
+        // the bubble's foot rests just above the keyboard, where the Ask
+        // entry stays tappable. No keyboard: the full glass, beside him.
+        int ime = bubbleImeHeight > 0 ? bubbleImeHeight : imeHeightPx(app);
+        if (ime > 0) {
+            int keyboardTop = display(app)[1] - ime;
+            bottomEdge = Math.min(bottomEdge, keyboardTop - dp(app, 8));
+        }
         int gap = dp(app, 12);
         int faceX = params.x;
         int faceY = params.y;
@@ -2194,6 +2190,20 @@ public final class JawnCompanionOverlay {
         d.setColor(color);
         d.setCornerRadius(dp(app, 8));
         return d;
+    }
+
+    /** The soft keyboard's height in px, 0 when it is not up. Fallback for
+     *  the bubble's own IME insets, which drive placeBubble live. */
+    private static int imeHeightPx(Context context) {
+        if (context == null || Build.VERSION.SDK_INT < 30) { return 0; }
+        try {
+            WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+            android.view.WindowInsets insets = wm.getCurrentWindowMetrics().getWindowInsets();
+            if (insets == null || !insets.isVisible(android.view.WindowInsets.Type.ime())) { return 0; }
+            return insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+        } catch (Throwable ignored) {
+            return 0;
+        }
     }
 
     private static int topInset(Context context) {
