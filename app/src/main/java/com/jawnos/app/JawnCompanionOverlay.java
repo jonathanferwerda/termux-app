@@ -101,6 +101,10 @@ public final class JawnCompanionOverlay {
      *  the keyboard closes; null when no dodge is in flight. */
     private static Integer facePreImeY;
     private static int managerImeBottom;
+    /** After a keyboard restore, automatic moves hold off briefly so the
+     *  restored spot is where he actually lands (the overlay page's avoid
+     *  pass would otherwise immediately glide him elsewhere). */
+    private static long imeRestoreHoldUntil;
 
     /** The manager activity reports the IME height here (its window gets
      *  the insets; this overlay window does not). While the keyboard is up
@@ -132,6 +136,7 @@ public final class JawnCompanionOverlay {
                     } else if (facePreImeY != null) {
                         params.y = facePreImeY;
                         facePreImeY = null;
+                        imeRestoreHoldUntil = System.currentTimeMillis() + 3000L;
                         clamp(params, app);
                         update();
                     }
@@ -252,8 +257,11 @@ public final class JawnCompanionOverlay {
     private static final Runnable imePoll = new Runnable() {
         @Override public void run() {
             if (web == null || app == null) { return; }
-            int ime = Math.max(managerImeBottom,
-                    Math.max(bubbleImeHeight, imeHeightPx(app)));
+            /* Sources only — never managerImeBottom itself: including the
+               last forwarded value would make the estimate sticky at the
+               dodged height, so closing the keyboard could never bring
+               the computed IME back to 0 and the restore would never fire. */
+            int ime = Math.max(bubbleImeHeight, imeHeightPx(app));
             /* Last resort, and the one that works under the WebView: with
                adjustResize the activity's visible display frame shrinks by
                the keyboard height even when no insets dispatch arrives. */
@@ -305,7 +313,22 @@ public final class JawnCompanionOverlay {
                                 actx.getResources().getConfiguration();
                             boolean softOnly = cfg.keyboard == android.content.res.Configuration.KEYBOARD_NOKEYS
                                 || cfg.hardKeyboardHidden == android.content.res.Configuration.HARDKEYBOARDHIDDEN_YES;
-                            if (softOnly && imm != null && imm.isActive(managerPage)) {
+                            /* A dismissed keyboard (chevron/back) leaves the
+                               IMM active for the field; the input view's
+                               own visibility is the gate when reflection
+                               can read it, else active implies shown. */
+                            boolean inputShown = true;
+                            try {
+                                java.lang.reflect.Field f =
+                                    imm.getClass().getDeclaredField("mInputView");
+                                f.setAccessible(true);
+                                Object iv = f.get(imm);
+                                if (iv instanceof View) {
+                                    inputShown = ((View) iv).isShown();
+                                }
+                            } catch (Throwable ignored) { }
+                            if (softOnly && imm != null && inputShown
+                                    && imm.isActive(managerPage)) {
                                 ime = Math.max(ime, Math.round(display(app)[1] * 0.40f));
                             }
                         } catch (Throwable ignored) { }
@@ -711,6 +734,12 @@ public final class JawnCompanionOverlay {
                     /* A drag in flight owns the placement: an automatic
                        move must not fight the person's finger. */
                     if (draggingNow) { return; }
+                    /* While the keyboard dodge is in flight he stays put
+                       (the dodge owns the Y), and just after a restore the
+                       restored spot holds briefly before the avoid pass
+                       may claim him again. */
+                    if (facePreImeY != null) { return; }
+                    if (System.currentTimeMillis() < imeRestoreHoldUntil) { return; }
                     int targetX = px;
                     int targetY = py;
                     int[] whole = display(app);

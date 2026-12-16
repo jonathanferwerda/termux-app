@@ -904,3 +904,10 @@
   the page in SOFTWARE layer after the off-screen draw could blank its
   hardware canvases (the wallpaper) until reload; the previous layer type
   is restored at once and the page is nudged to repaint its backdrop.
+- **The keyboard restore actually restores — then holds.** The IME poll no
+  longer includes its own last forwarded height in the max, so closing the
+  keyboard brings the computed height back to 0 and the face returns to
+  its pre-keyboard spot (the dodged height was sticky and never decayed).
+  Automatic avoid moves hold off while dodged and for a few seconds after
+  a restore, so the restored spot is where he lands; a manual drop while
+  the keyboard is up remains his new spot.
