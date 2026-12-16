@@ -97,6 +97,42 @@ public final class JawnCompanionOverlay {
     /** True from finger-down to finger-up while the native window owns the
      *  placement: no automatic move may fight a drag in flight. */
     private static volatile boolean draggingNow;
+    /** The face's Y before the soft keyboard pushed him up, restored when
+     *  the keyboard closes; null when no dodge is in flight. */
+    private static Integer facePreImeY;
+    private static int managerImeBottom;
+
+    /** The manager activity reports the IME height here (its window gets
+     *  the insets; this overlay window does not). While the keyboard is up
+     *  the face steps up clear of the keys — he never sits on the keyboard
+     *  — and returns to his spot when it closes. A drag in flight owns the
+     *  placement, and a drop while the keyboard is up is his new spot. */
+    public static void onManagerIme(final int imeBottomPx) {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                managerImeBottom = Math.max(0, imeBottomPx);
+                if (web == null || window == null || params == null || app == null) { return; }
+                if (draggingNow) { return; }
+                try {
+                    if (managerImeBottom > 0) {
+                        int keyboardTop = display(app)[1] - managerImeBottom;
+                        int maxY = keyboardTop - params.height - dp(app, 8);
+                        if (params.y > maxY) {
+                            if (facePreImeY == null) { facePreImeY = params.y; }
+                            params.y = Math.max(-Math.round(insetTop * params.height), maxY);
+                            clamp(params, app);
+                            update();
+                        }
+                    } else if (facePreImeY != null) {
+                        params.y = facePreImeY;
+                        facePreImeY = null;
+                        clamp(params, app);
+                        update();
+                    }
+                } catch (Throwable ignored) { }
+            }
+        });
+    }
     /** How long a manual drop (or the menu pin) holds. A deliberate drop is
      *  where the person put him, so it holds indefinitely in practice --
      *  the same span the pin already used -- not for a few seconds. */
@@ -448,7 +484,12 @@ public final class JawnCompanionOverlay {
         int minX = -Math.round(insetLeft * lp.width);
         int minY = -Math.round(insetTop * lp.height);
         lp.x = Math.max(minX, Math.min(lp.x, whole[0] - lp.width + Math.round(insetRight * lp.width)));
-        lp.y = Math.max(minY, Math.min(lp.y, whole[1] - lp.height + Math.round(insetBottom * lp.height)));
+        /* The soft keyboard owns the foot of the glass while it is up: the
+           face never clamps down onto the keys. */
+        int ime = Math.max(managerImeBottom, imeHeightPx(context));
+        int floor = whole[1] - ime - lp.height + Math.round(insetBottom * lp.height);
+        if (ime > 0) { floor = Math.min(floor, whole[1] - ime - lp.height - dp(context, 8)); }
+        lp.y = Math.max(minY, Math.min(lp.y, floor));
     }
 
     private static float insetFrac(float v) {
@@ -472,6 +513,8 @@ public final class JawnCompanionOverlay {
     }
 
     private static void remember(Context context, WindowManager.LayoutParams lp, long manual) {
+        /* A deliberate drop is his spot now, keyboard dodge or not. */
+        facePreImeY = null;
         manualUntil = manual;
         prefs(context).edit()
             .putInt("x", lp.x)
@@ -874,12 +917,29 @@ public final class JawnCompanionOverlay {
             List<float[]> trail) {
         WebView page = managerPage;
         if (page == null || page.getWidth() < 2 || page.getHeight() < 2) { return null; }
+        int prevLayer = page.getLayerType();
         try {
             noteManagerGeometry();
             page.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
             Bitmap bmp = Bitmap.createBitmap(page.getWidth(), page.getHeight(),
                 Bitmap.Config.ARGB_8888);
             page.draw(new Canvas(bmp));
+            /* Restore the page's own layer type at once: leaving it in
+               SOFTWARE after the snapshot draw blanked the page's
+               hardware canvases (the wallpaper) until reload. */
+            page.setLayerType(prevLayer, null);
+            /* Nudge the page to repaint its backdrop canvases after the
+               off-screen draw, in case any texture was lost anyway. */
+            ui.postDelayed(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (managerPage != null) {
+                            managerPage.evaluateJavascript(
+                                "window.backgroundPrinterRefresh&&window.backgroundPrinterRefresh();", null);
+                        }
+                    } catch (Throwable ignored) { }
+                }
+            }, 350);
             int x = Math.max(0, Math.min(bmp.getWidth() - 1, Math.round(minX - managerOriginX)));
             int y = Math.max(0, Math.min(bmp.getHeight() - 1, Math.round(minY - managerOriginY)));
             int w = Math.max(1, Math.min(bmp.getWidth() - x, Math.round(maxX - minX)));
@@ -1420,6 +1480,7 @@ public final class JawnCompanionOverlay {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
                 bubbleImeHeight = insets.isVisible(android.view.WindowInsets.Type.ime())
                     ? insets.getInsets(android.view.WindowInsets.Type.ime()).bottom : 0;
+                onManagerIme(bubbleImeHeight);
                 if (bubble == v) { placeBubble(); }
                 return insets;
             });

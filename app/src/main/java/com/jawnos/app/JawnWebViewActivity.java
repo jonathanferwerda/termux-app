@@ -210,6 +210,13 @@ public class JawnWebViewActivity extends Activity {
             Insets bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            // The floating face lives in its own overlay window, which gets
+            // no IME insets: tell it the keyboard height so it steps clear.
+            try {
+                int ime = insets.isVisible(WindowInsetsCompat.Type.ime())
+                    ? insets.getInsets(WindowInsetsCompat.Type.ime()).bottom : 0;
+                JawnCompanionOverlay.onManagerIme(ime);
+            } catch (Throwable ignored) { }
             return insets;
         });
 

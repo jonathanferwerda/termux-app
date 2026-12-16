@@ -890,3 +890,17 @@
   rounded-corner rectangle reads as a rectangle (and draws as one) where
   before it drew the fitted circle. Mirrored in the WebUI and GTK
   companions.
+
+## Deltas round X+34 (overlay face vs soft keyboard; snapshot layer restore)
+
+- **The floating face steps clear of the soft keyboard.** The manager
+  activity's insets listener now reports the IME height to the overlay
+  (its own window gets no IME insets, and the page's visual viewport does
+  not shrink for a native keyboard): while the keyboard is up the face
+  parks just above the keys and returns to its spot when it closes; the
+  face clamp also keeps the IME foot. A deliberate drop while the keyboard
+  is up is the new spot.
+- **The circle snapshot restores the manager page's layer type.** Leaving
+  the page in SOFTWARE layer after the off-screen draw could blank its
+  hardware canvases (the wallpaper) until reload; the previous layer type
+  is restored at once and the page is nudged to repaint its backdrop.
