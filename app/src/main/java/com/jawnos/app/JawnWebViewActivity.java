@@ -118,12 +118,16 @@ public class JawnWebViewActivity extends Activity {
 
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        // Android 15+ forces edge-to-edge. Opt in everywhere and pad the
-        // WebView by the bars it would otherwise sit under, so the page's own
-        // taskbar and bottom row are not hidden by the status/navigation bar or
-        // the cutout. While immersive() has the bars hidden the system-bar
-        // insets are zero, so full screen still fills the display.
-        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        // Android 15+ forces edge-to-edge. Edge-to-edge (decorFits=false)
+        // would be prettier still, but there the window never resizes for
+        // the soft keyboard and no IME insets are ever dispatched to it —
+        // the page and the floating face cannot see the keyboard at all.
+        // With decorFits=true the system pads the WebView by the bars (and
+        // by the keyboard while it is up, via adjustResize), so the page's
+        // own taskbar and bottom row stay clear of the status/navigation
+        // bar, the cutout and the keys. While immersive() has the bars
+        // hidden the insets are zero, so full screen still fills the display.
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
         showWhenLockedIfAsked(getIntent());
         // Deliberately no FLAG_KEEP_SCREEN_ON: this is a UI, not a kiosk.
         // Holding the screen awake while it idles was the phone's biggest heat
@@ -207,9 +211,8 @@ public class JawnWebViewActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
-            Insets bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            // decorFitsSystemWindows=true: the system pads by the bars and
+            // the keyboard itself; no manual padding here.
             // The floating face lives in its own overlay window, which gets
             // no IME insets: tell it the keyboard height so it steps clear.
             try {
