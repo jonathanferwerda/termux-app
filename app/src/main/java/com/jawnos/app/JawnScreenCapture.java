@@ -42,17 +42,12 @@ import java.util.concurrent.TimeUnit;
  * answered at once with null (posted to the main thread).
  *
  * Honest v1 limitations:
- * - Foreground-activity-driven only. There is deliberately no foreground
- *   service here: capture is meant to be requested while one of this
- *   app's activities is in the foreground (the companion overlay's look
- *   flow). From a background service or receiver, createVirtualDisplay()
- *   may fail or time out, and the callback gets null. Moving capture
- *   into a foreground service on Android 14 / API 34+ additionally
- *   requires the FOREGROUND_SERVICE_MEDIA_PROJECTION permission, a
- *   service declared with android:foregroundServiceType="mediaProjection",
- *   and startForeground() with FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
- *   as part of the grant flow - none of which this class does, so do
- *   not move the call site into a service without that missing work.
+ * - Foreground-activity-driven. On API 34+ the grant flow starts
+ *   JawnCaptureService (foregroundServiceType="mediaProjection") the
+ *   moment consent arrives and keeps it while the projection is cached;
+ *   without it, getMediaProjection throws SecurityException (verified
+ *   on the S24 FE). From a background service or receiver the consent
+ *   trampoline may still fail, and the callback gets null.
  * - Android 14 (API 34) tightened MediaProjection consent: the user now
  *   picks whole-screen / single-app / single-window, consent is expected
  *   per capture session rather than forever, and on some builds a token
@@ -240,6 +235,7 @@ public final class JawnScreenCapture {
         }
         if (task != null) { task.done.countDown(); }
         stopProjection(proj, pcb);
+        if (Build.VERSION.SDK_INT >= 34) { JawnCaptureService.stopAny(); }
         if (pending != null) { deliver(pending, null); }
         if (proj != null || task != null || pending != null) {
             JawnLog.append("screen capture: released");
@@ -296,6 +292,13 @@ public final class JawnScreenCapture {
         MediaProjection proj;
         MediaProjection.Callback pcb;
         try {
+            /* Android 14+: a mediaProjection foreground service must be
+               running before the projection is touched, or this throws
+               SecurityException (verified on the S24 FE). Consent has
+               arrived by now, which is exactly when the type may start. */
+            if (Build.VERSION.SDK_INT >= 34 && !JawnCaptureService.start(appContext)) {
+                throw new IllegalStateException("mediaProjection FGS did not start");
+            }
             MediaProjectionManager manager = (MediaProjectionManager)
                 appContext.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             if (manager == null) { throw new IllegalStateException("no projection manager"); }
@@ -366,6 +369,7 @@ public final class JawnScreenCapture {
         }
         JawnLog.append("screen capture: projection stopped by the system");
         if (task != null) { task.done.countDown(); }
+        if (Build.VERSION.SDK_INT >= 34) { JawnCaptureService.stopAny(); }
     }
 
     private static void stopProjection(MediaProjection proj, MediaProjection.Callback pcb) {
@@ -502,7 +506,10 @@ public final class JawnScreenCapture {
                     projectionCallback = null;
                 }
             }
-            if (deadProjection != null) { stopProjection(deadProjection, deadCallback); }
+            if (deadProjection != null) {
+                stopProjection(deadProjection, deadCallback);
+                if (Build.VERSION.SDK_INT >= 34) { JawnCaptureService.stopAny(); }
+            }
 
             Bitmap result;
             synchronized (task) {
