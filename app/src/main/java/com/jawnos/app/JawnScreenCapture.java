@@ -473,6 +473,11 @@ public final class JawnScreenCapture {
             task.reader = reader;
             reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
                 @Override public void onImageAvailable(ImageReader imageReader) {
+                    /* A late callback after the frame is already in hand
+                       (the reader is being closed by runCapture) must not
+                       touch the dead reader — that only logged a noisy
+                       "Image is already closed". */
+                    if (task.done.getCount() == 0) { return; }
                     Image image = null;
                     Bitmap bmp = null;
                     boolean acquired = false;
@@ -482,7 +487,9 @@ public final class JawnScreenCapture {
                         acquired = true;
                         bmp = imageToBitmap(image);
                     } catch (Throwable t) {
-                        JawnLog.append("screen capture: frame failed: " + t);
+                        if (task.done.getCount() > 0 && !task.cancelled) {
+                            JawnLog.append("screen capture: frame failed: " + t);
+                        }
                     } finally {
                         if (image != null) {
                             try { image.close(); } catch (Throwable ignored) { }
