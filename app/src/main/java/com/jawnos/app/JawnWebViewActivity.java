@@ -58,6 +58,8 @@ public class JawnWebViewActivity extends Activity {
     private JawnContactsBridge contacts;
     private JawnSpeech speech;
     private JawnRecorder recorder;
+    private JawnSensors sensors;
+    private boolean sensorsWanted;
     private JawnAudioOboe audio;
     public static final String EXTRA_URL = "com.jawnos.app.EXTRA_URL";
     public static final String EXTRA_SHOW_WHEN_LOCKED = "com.jawnos.app.EXTRA_SHOW_WHEN_LOCKED";
@@ -184,6 +186,10 @@ public class JawnWebViewActivity extends Activity {
         web.addJavascriptInterface(new JawnAppStorage(this), "JawnAppStorage");
         // the manager's only source of place: a GPS-provider foreground service
         web.addJavascriptInterface(new JawnLocationBridge(this), "JawnLocation");
+        // the phone's own compass: the Travel rose reads it at 50 Hz, with no
+        // manager socket between the sensor and the page
+        sensors = new JawnSensors(this);
+        web.addJavascriptInterface(sensors, "JawnSensors");
         web.addJavascriptInterface(new JawnBrowseBridge(this), "JawnBrowse");
         // Studio's native audio path: a WebView's getUserMedia cannot ask for
         // an exclusive stream or read back the granted buffer, so the page
@@ -1277,6 +1283,7 @@ public class JawnWebViewActivity extends Activity {
         immersive();
         if (nfc != null) nfc.onResume();
         if (contacts != null) contacts.onResume();
+        if (sensorsWanted && sensors != null) sensors.start();
         if (web != null) {
             // Resume the WebView's own timers. The page reconnects its own
             // sockets when it becomes visible again (websocket.js wakes on
@@ -1297,6 +1304,10 @@ public class JawnWebViewActivity extends Activity {
         isResumed = false;
         if (nfc != null) nfc.onPause();
         if (contacts != null) contacts.onPause();
+        if (sensors != null) {
+            sensorsWanted = sensors.running();
+            sensors.stop();
+        }
         if (web != null) {
             // A playing track owns the WebView. Pausing it here (the screen
             // turning off, the app switched away from) stopped the music and
@@ -1452,6 +1463,7 @@ public class JawnWebViewActivity extends Activity {
         loadGeneration++;
         if (speech != null) { speech.destroy(); speech = null; }
         if (audio != null) { audio.stop(); audio = null; }
+        if (sensors != null) { sensors.destroy(); sensors = null; }
         JawnPhoneState.poster = null;
         super.onDestroy();
     }
