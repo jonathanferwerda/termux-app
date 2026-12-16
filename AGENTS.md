@@ -13,11 +13,12 @@ first edit:
     git -C ~/jawnos-app/termux-app worktree add ~/jawnos-app/worktrees/<task> -b agent/<task> jawnos
 
 (there is no `~/worktrees/jawnos-app` and no `.worktrees/` here — app
-worktrees live in `~/jawnos-app/worktrees/`, currently the one linked worktree
-is `daemon-pacing`). Work in it, commit on `agent/<task>`, then land the
-branch onto `jawnos` in the primary checkout before building: `app_build.pl`
-builds from `~/jawnos-app/termux-app`, so an unlanded worktree change never
-reaches an APK. The same rule applies in the sibling forks (`termux-api`,
+worktrees live in `~/jawnos-app/worktrees/`; `git worktree list` shows the
+current ones). Work in it, commit on `agent/<task>`, then land the branch onto
+`jawnos` in the primary checkout before building: `app_build.pl` builds from
+`~/jawnos-app/termux-app`, so an unlanded worktree change never reaches an APK.
+After landing onto `jawnos`, refresh the semantic index before the next task:
+`perl scripts/code_index.pl --build --if-due --quiet`. The same rule applies in the sibling forks (`termux-api`,
 `termux-am-library`), which carry stub `AGENTS.md`s saying so.
 
 ## Look it up — do not grep for it
@@ -29,14 +30,17 @@ The Android counterpart of `~/jawnos/scripts/where.pl` + `code_index.pl`
   type (`JawnTailnetService`), method (`nextDelay`), fully-qualified name
   (`com.jawnos.app.JawnTailnetService`), manifest component, file path or bare
   filename, across all three forks under `~/jawnos-app`. `--outline FILE`,
-  `--repos`, `--terse`, `--context N`, `--body`. A miss prints `near` lines
-  and the semantic pointer.
+  `--repos`, `--terse`, `--context N`, `--body`, `--no-log`. A miss prints
+  `near` lines and the semantic pointer. Lookups are logged to the house
+  `where_calls` ledger (`~/jawnos/database/jawnos.db`).
 - `perl scripts/code_index.pl --query "<words>"` — ranks symbols by meaning
   with the same local model the house index uses (`granite-embedding:278m`
-  via Ollama). Index at `run/code_index.db` beside this checkout (machine-
-  local, gitignored, never commit it) or `~/jawnos-app/run/code_index.db` from
-  a worktree: `--build` (incremental, re-embeds only changed chunks),
-  `--if-due` (rebuild only when a fork's HEAD moved or a checkout is dirty), `--report`, `--json`.
+  via Ollama). One canonical index at `~/jawnos-app/run/code_index.db` for
+  every checkout and worktree (machine-local, gitignored, never commit it):
+  `--build` (incremental, re-embeds only changed chunks), `--if-due` (rebuild
+  only when a fork's HEAD moved or a checkout is dirty), `--report`, `--json`.
+  After landing onto `jawnos`, run `--build --if-due --quiet`; a query against
+  a stale index warns on stderr.
   `--fake-embed` builds deterministic offline vectors for tests
   (`scripts/t/app-locators.t`) — never query a fake index as if semantic.
 

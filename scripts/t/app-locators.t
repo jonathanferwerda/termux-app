@@ -112,7 +112,7 @@ like($out, qr/function\tJava_com_example_WidgetService_nativeStart\t/, 'split-si
 like($out, qr{widget_jni\.cpp:}, 'JNI short name aliases to the same declaration');
 
 ($out, $rc) = run($^X, $where, '--root', $root, '--outline', 'app/src/main/cpp/widget_jni.cpp');
-like($out, qr/define\tWIDGET_MAX_RETRIES/, 'outline includes #define names');
+like($out, qr/define\t\d+-\d+\tWIDGET_MAX_RETRIES/, 'outline includes #define names');
 
 ($out, $rc) = run($^X, $where, '--root', $root, '--repos');
 unlike($out, qr/\.\./, '--repos prints canonical paths (no /../)');
@@ -133,6 +133,29 @@ like($out, qr/near\tWidgetService\t/, 'a typo prints a near line');
 ($out, $rc) = run($^X, $where, '--root', $root, 'NoSuchSymbolAnywhere');
 is($rc, 1, 'a pure miss exits 1');
 like($out, qr/semantic\t/, 'a pure miss points at the semantic index');
+
+# --- the where_calls ledger ---------------------------------------------------
+{
+	my $logdb = "$tmp/where.db";
+	local $ENV{'JAWNOS_WHERE_DB'} = $logdb;
+	require DBI;
+	my $dbh = DBI->connect("dbi:SQLite:dbname=$logdb", '', '', { RaiseError => 1, AutoCommit => 1 });
+	$dbh->do('create table where_calls (uuid text, machine text, minute text, name text, hit int, hits int, ost int, server_time int, context text)');
+	$dbh->disconnect;
+
+	($out, $rc) = run($^X, $where, '--root', $root, '--terse', 'WidgetService');
+	is($rc, 0, 'logged lookup still exits 0');
+	$dbh = DBI->connect("dbi:SQLite:dbname=$logdb", '', '', { RaiseError => 1, AutoCommit => 1 });
+	my $row = $dbh->selectrow_hashref('select name, hit, hits, context from where_calls order by server_time desc limit 1');
+	ok($row && $row->{'name'} eq 'WidgetService' && $row->{'hit'} == 1 && $row->{'hits'} >= 1,
+		'a hit is recorded in where_calls');
+	like($row->{'context'}, qr/"mode":"name"/, 'ledger context records the lookup mode');
+
+	($out, $rc) = run($^X, $where, '--root', $root, '--no-log', 'WidgetService');
+	my ($n) = $dbh->selectrow_array('select count(*) from where_calls');
+	is($n, 1, '--no-log skips the ledger row');
+	$dbh->disconnect;
+}
 
 # --- code_index.pl with the fake embedder -------------------------------------
 
@@ -180,6 +203,12 @@ is($again && $again->{'embedded'}, 0, 'an unchanged rebuild embeds nothing');
 	ok($dirty && !$dirty->{'skipped'}, 'a dirty tree is not skipped by --if-due');
 	ok($dirty && ($dirty->{'embedded'} // 0) >= 1, 'the dirty chunk is re-embedded');
 }
+
+# A primary termux-app checkout beside termux-api shares the container index.
+make_path("$tmp/termux-api");
+($out, $rc) = run($^X, $index, '--root', $root, '--report');
+$report = eval { $json->decode($out) };
+is($report && $report->{'path'}, $db, 'primary checkout uses the container-wide index path');
 
 SKIP: {
 	skip 'real embedding model (set APP_LOCATORS_REAL_EMBED=1)', 1

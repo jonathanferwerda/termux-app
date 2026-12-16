@@ -25,18 +25,27 @@
 # Output is `kind<TAB>name<TAB>repo/path:line` (or just `repo/path:line`
 # with --terse), so several names can be asked at once and parsed by eye.
 # Exits 0 if anything was found, 1 on a pure miss.
+#
+# Every lookup is recorded in the house where_calls table (the same ledger
+# ~/jawnos/scripts/where.pl writes), so Configure -> System shows the Android
+# locator's hit rate beside the cost ledger. --no-log skips the row.
 
 use strict;
 use warnings;
 
-use Cwd qw(abs_path);
+use Cwd qw(abs_path getcwd);
 use FindBin ();
 use Getopt::Long qw(GetOptions);
+use JSON::PP ();
+use POSIX qw(strftime);
+use Sys::Hostname qw(hostname);
 
 use lib $FindBin::Bin;
 use AppLocators qw(find_repos source_files slurp file_symbols manifest_components edit_distance words);
 
-my $root   = abs_path("$FindBin::Bin/..");
+my @raw_argv = @ARGV;
+my $real_root = abs_path("$FindBin::Bin/..");
+my $root   = $real_root;
 my $context = 0;
 my $limit   = 12;
 my $terse   = 0;
@@ -44,7 +53,9 @@ my $body_flag;
 my $body_lines = 16;
 my $outline = 0;
 my $list_repos = 0;
+my $no_log = 0;
 my $help    = 0;
+my @near_offered;
 
 GetOptions(
 	'context=i'    => \$context,
@@ -55,11 +66,17 @@ GetOptions(
 	'outline'      => \$outline,
 	'repos'        => \$list_repos,
 	'root=s'       => \$root,
+	'no-log'       => \$no_log,
 	'help|h'       => \$help,
 ) or usage(2);
 
 usage(0) if $help;
 usage(2) unless defined $root && length $root && -d $root;
+
+# A fixture tree never writes to the real ledger; an explicit JAWNOS_WHERE_DB
+# opts in (the locator test uses that).
+my $log_enabled = !$no_log && !$ENV{'JAWNOS_WHERE_LOG_OFF'}
+	&& ($root eq $real_root || defined $ENV{'JAWNOS_WHERE_DB'});
 
 my @repos = find_repos($root);
 
@@ -351,6 +368,7 @@ sub print_near {
 		}
 	}
 	print "  near\t$_->[0]\t$_->[1]\n" for @picked;
+	push @near_offered, map { $_->[0] } @picked;
 }
 
 sub typo_near {
@@ -389,9 +407,115 @@ sub word_near {
 
 my $found = 0;
 for my $raw (@ARGV) {
-	$found += lookup($raw);
+	@near_offered = ();
+	my ($text, $hits) = capture_stdout(sub { lookup($raw) });
+	print $text;
+	where_log(normalize($raw), $hits, 'name', length $text);
+	$found += $hits;
 }
 exit($found ? 0 : 1);
+
+# Run a block with the default output captured, so the ledger can record what
+# it printed. Warnings still go to STDERR.
+sub capture_stdout {
+	my ($code) = @_;
+	my $text = '';
+	open my $capture, '>', \$text or die "where: cannot capture output: $!\n";
+	my $selected = select($capture);
+	my @result = eval { $code->() };
+	my $error  = $@;
+	select($selected);
+	close $capture;
+	die $error if $error;
+	return ($text, @result);
+}
+
+# One row per name the locator was asked about, matching the jawnos ledger's
+# shape. Guarded end to end: a missing DB or pre-migration install must never
+# take a lookup down.
+sub where_log {
+	my ($name, $hits, $mode, $out_bytes) = @_;
+	return 0 unless $log_enabled && defined $name && length $name;
+	my $home = $ENV{'HOME'} // '';
+	my $db = $ENV{'JAWNOS_WHERE_DB'} || "$home/jawnos/database/jawnos.db";
+	return 0 unless -f $db;
+	my $ok = eval {
+		require DBI;
+		my $dbh = DBI->connect("dbi:SQLite:dbname=$db", '', '', {
+			RaiseError => 0, PrintError => 0, AutoCommit => 1,
+			sqlite_busy_timeout => 2000,
+		}) or die "connect\n";
+		my $now    = time() * 1000;
+		my $minute = strftime('%Y-%m-%d %H:%M', localtime);
+		my $uuid   = sprintf('%d-%d-%d', time, $$, int(rand(1_000_000)));
+		my $safe   = text_utf8($name);
+		$safe =~ s/[\x00-\x1f]+/ /g;
+		$safe = substr($safe, 0, 200);
+		$dbh->do(
+			'insert into where_calls (uuid, machine, minute, name, hit, hits, context, ost, server_time) values (?,?,?,?,?,?,?,?,?)',
+			undef, $uuid, hostname(), $minute, $safe, ($hits ? 1 : 0), ($hits || 0),
+			where_context($mode, $out_bytes, \@near_offered), $now, $now,
+		);
+		$dbh->disconnect;
+		1;
+	};
+	return $ok ? 1 : 0;
+}
+
+sub text_utf8 {
+	my ($text) = @_;
+	return '' unless defined $text;
+	return $text if utf8::is_utf8($text);
+	require Encode;
+	my $copy = $text;
+	return $text if eval { Encode::decode('UTF-8', $copy, Encode::FB_CROAK()); 1 };
+	my $decoded = Encode::decode('UTF-8', $text, Encode::FB_DEFAULT());
+	return Encode::encode('UTF-8', $decoded);
+}
+
+sub where_context {
+	my ($mode, $out_bytes, $near) = @_;
+	my $cwd = eval { getcwd() } // ($ENV{'PWD'} // '');
+	my $parent = getppid();
+	my $parent_cmd = '';
+	if ($parent && open(my $fh, '<', "/proc/$parent/cmdline")) {
+		local $/;
+		$parent_cmd = <$fh> // '';
+		close $fh;
+		$parent_cmd =~ s/\0/ /g;
+		$parent_cmd =~ s/\s+/ /g;
+		$parent_cmd =~ s/^\s+|\s+$//g;
+	}
+	my $grandparent_cmd = '';
+	if ($parent && open(my $sf, '<', "/proc/$parent/stat")) {
+		local $/;
+		my $stat = <$sf> // '';
+		close $sf;
+		if ($stat =~ /^\d+\s+\(.*\)\s+\S+\s+(\d+)/) {
+			my $gp = $1;
+			if ($gp && open(my $gf, '<', "/proc/$gp/cmdline")) {
+				local $/;
+				$grandparent_cmd = <$gf> // '';
+				close $gf;
+				$grandparent_cmd =~ s/\0/ /g;
+				$grandparent_cmd =~ s/\s+/ /g;
+				$grandparent_cmd =~ s/^\s+|\s+$//g;
+			}
+		}
+	}
+	my $context = {
+		cwd         => substr(text_utf8($cwd), 0, 300),
+		args        => substr(text_utf8(join(' ', @raw_argv)), 0, 300),
+		parent      => substr(text_utf8($parent_cmd), 0, 300),
+		grandparent => substr(text_utf8($grandparent_cmd), 0, 300),
+		term        => substr(text_utf8($ENV{'TERM_PROGRAM'} // $ENV{'TERM'} // ''), 0, 80),
+		agent       => substr(text_utf8($ENV{'JAWNOS_AGENT'} // ''), 0, 80),
+		mode        => $mode // 'name',
+		out_bytes   => defined $out_bytes ? int($out_bytes) : 0,
+	};
+	$context->{'near'} = [ map { substr($_, 0, 60) } @$near ] if $near && @$near;
+	return JSON::PP->new->canonical->encode($context);
+}
 
 sub usage {
 	my ($code) = @_;
@@ -415,6 +539,7 @@ semantic index (scripts/code_index.pl --query). Exits 0 if anything was found.
   --terse          print only repo/path:line
   --limit N        cap hits per name (default 12)
   --root DIR       tree to search instead of this checkout's forks
+  --no-log         do not record this lookup in ~/jawnos/database/jawnos.db
 USAGE
 	exit $code;
 }

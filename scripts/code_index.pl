@@ -93,22 +93,23 @@ if (defined $repos_only && length $repos_only) {
 	@repos = grep { $want{ $_->{'name'} } } @repos;
 }
 
-# A worktree's run/ would be per-task noise; the index belongs beside the
-# primary checkout, machine-local either way. From a termux-app checkout it is
-# <checkout>/run/code_index.db (as in ~/jawnos); from a worktree under
-# ~/jawnos-app/worktrees/<task> it is ~/jawnos-app/run/code_index.db, shared by
-# every task worktree. $JAWNOS_APP_CODE_INDEX_DB overrides both.
+# One canonical index for every checkout and worktree of the app container:
+# ~/jawnos-app/run/code_index.db. A per-checkout run/ split the cache into two
+# files that drift stale separately. A standalone checkout keeps run/
+# code_index.db beside itself; $JAWNOS_APP_CODE_INDEX_DB overrides both.
 if (!defined $db_path) {
 	if ($ENV{'JAWNOS_APP_CODE_INDEX_DB'}) {
 		$db_path = $ENV{'JAWNOS_APP_CODE_INDEX_DB'};
 	}
-	elsif ($root =~ m{/worktrees/[^/]+$}) {
-		my $container = $root;
-		$container =~ s{/worktrees/[^/]+$}{};
-		$db_path = "$container/run/code_index.db";
-	}
 	else {
-		$db_path = "$root/run/code_index.db";
+		my $container = $root;
+		if ($container =~ m{/worktrees/[^/]+$}) {
+			$container =~ s{/worktrees/[^/]+$}{};
+		}
+		elsif ($container =~ m{/termux-app$} && -d "$container/../termux-api") {
+			$container =~ s{/termux-app$}{};
+		}
+		$db_path = "$container/run/code_index.db";
 	}
 }
 
@@ -542,6 +543,8 @@ sub do_query {
 		ok => 1, model => $index_model, dim => scalar @qvec,
 		fake => (($m{'fake'} // 0) ? 1 : 0), matches => \@kept,
 	};
+	warn "code_index: index is stale (run perl scripts/code_index.pl --build --if-due)\n"
+		if (($m{'fingerprint'} // '') ne fingerprint());
 	if ($json_out) {
 		print $json->encode($result), "\n";
 	}
