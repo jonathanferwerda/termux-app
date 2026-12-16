@@ -47,9 +47,13 @@
   controls, person/reply chat bubbles, full-width composer and Ask / More like
   this / Less often pills. The listening view is the WebUI's top-right dot and
   pulsing ellipse ring with the orange, faster hearing state, no text badge.
-  Opening the bubble brings the face and bubble to the top of the glass (the
-  bubble beside him, tail at his mouth) so neither sits under the soft
-  keyboard; closing the bubble puts him back where he was. Build 1432.
+  Opening the bubble leaves the face where he was left (build 1432 briefly
+  brought face and bubble to the top of the glass for the keyboard).
+  placeBubble hangs the bubble beside him, tail at his mouth; while the soft
+  keyboard is up, IME window insets clamp the usable bottom to the keyboard's
+  top, re-placing live on open/close, so the bubble rests just above the keys
+  with the Ask entry tappable. Closing the bubble keeps the last exchange;
+  reopening shows it again. Build 1447 / 0.118.449.
 
 ## The launcher mark is the cleaned flat J (build 1397, 2026-12-11)
 
