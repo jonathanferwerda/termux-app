@@ -1,5 +1,6 @@
 package com.jawnos.app;
 
+import android.app.Activity;
 import android.content.Context;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
@@ -7,6 +8,8 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Surface;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 
 /**
@@ -15,7 +18,9 @@ import android.webkit.JavascriptInterface;
  * The Travel compass used to poll the manager for a heading the manager had to
  * ask this device for. The rotation vector is already sampled here at 20 ms, so
  * the page reads the last value straight out of the WebView instead.
- * TYPE_ROTATION_VECTOR is a virtual sensor: no permission is needed.
+ * TYPE_ROTATION_VECTOR is a virtual sensor: no permission is needed. The
+ * heading is remapped to the display's current rotation, so the page's rose
+ * points along the top of the screen in landscape as well as portrait.
  */
 public class JawnSensors {
     /** SENSOR_DELAY_GAME: 50 Hz, the rate the compass needs. */
@@ -24,7 +29,9 @@ public class JawnSensors {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final SensorManager sensors;
     private final Sensor rotation;
+    private final WindowManager windows;
     private final float[] matrix = new float[9];
+    private final float[] remapped = new float[9];
     private final float[] orientation = new float[3];
 
     private SensorEventListener listener;
@@ -43,6 +50,7 @@ public class JawnSensors {
         }
         sensors = service;
         rotation = sensor;
+        windows = (context instanceof Activity) ? ((Activity) context).getWindowManager() : null;
     }
 
     @JavascriptInterface
@@ -118,10 +126,37 @@ public class JawnSensors {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void read(SensorEvent event) {
         try {
             SensorManager.getRotationMatrixFromVector(matrix, event.values);
-            SensorManager.getOrientation(matrix, orientation);
+            // The rotation vector is in the device's natural frame. A compass
+            // drawn on the screen wants the top of the screen, so remap the
+            // axes by the display's rotation before reading the azimuth.
+            int turn = 0;
+            if (windows != null) {
+                try { turn = windows.getDefaultDisplay().getRotation(); } catch (Throwable ignored) {}
+            }
+            float[] axes = matrix;
+            if (turn == Surface.ROTATION_90 || turn == Surface.ROTATION_180 || turn == Surface.ROTATION_270) {
+                int axisX = SensorManager.AXIS_X;
+                int axisY = SensorManager.AXIS_Y;
+                if (turn == Surface.ROTATION_90) {
+                    axisX = SensorManager.AXIS_Y;
+                    axisY = SensorManager.AXIS_MINUS_X;
+                }
+                else if (turn == Surface.ROTATION_180) {
+                    axisX = SensorManager.AXIS_MINUS_X;
+                    axisY = SensorManager.AXIS_MINUS_Y;
+                }
+                else {
+                    axisX = SensorManager.AXIS_MINUS_Y;
+                    axisY = SensorManager.AXIS_X;
+                }
+                SensorManager.remapCoordinateSystem(matrix, axisX, axisY, remapped);
+                axes = remapped;
+            }
+            SensorManager.getOrientation(axes, orientation);
         } catch (Throwable t) {
             return; // a malformed vector is not a heading
         }

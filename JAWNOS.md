@@ -8,6 +8,10 @@
   bridge's `destroy()` is called from `onDestroy`. The Travel compass reads it
   once a frame, so the manager's device socket is no longer polled for a live
   heading.
+- **The screen's rotation is remapped.** The rotation vector is in the
+  device's natural frame; `read()` remaps its axes with
+  `SensorManager.remapCoordinateSystem` from `Display.getRotation()`, so the
+  azimuth is the top of the screen in landscape and portrait alike.
 - **The manager view registers it too.** The full-screen manager is
   `JawnWebViewActivity` (the `.JawnUiLauncher` alias), not `JawnAppActivity`;
   `JawnSensors` is registered beside `JawnLocation` in both activities, under
