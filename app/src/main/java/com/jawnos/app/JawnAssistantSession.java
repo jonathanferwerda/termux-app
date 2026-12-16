@@ -112,9 +112,10 @@ public class JawnAssistantSession extends VoiceInteractionSession {
         Intent intent = new Intent(getContext(), JawnAssistantActivity.class);
         intent.setAction(Intent.ACTION_ASSIST);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        if (screenshot != null) {
-            intent.putExtra(JawnAssistantActivity.EXTRA_SCREENSHOT, screenshot);
-        }
+        /* No screenshot extra on the intent: a full-screen bitmap is
+           ~10 MB raw and the activity-launch binder transaction caps at
+           ~1 MB (TransactionTooLargeException would lose the launch).
+           The static pending-screenshot holder above carries it instead. */
         try {
             getContext().startActivity(intent);
             JawnLog.append("assistant session: launched JawnAssistantActivity"

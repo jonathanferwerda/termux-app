@@ -21,6 +21,17 @@
   "Circle to search" launches the new full-screen `JawnCircleActivity`,
   which captures the app underneath on completion and looks at the
   circled crop. Secure/DRM surfaces capture black, as everywhere.
+  On-device fixes (S24 FE, Android 16): capture now runs the
+  `JawnCaptureService` mediaProjection foreground service Android 14+
+  requires before `getMediaProjection` (without it the grant throws
+  SecurityException); the session's screenshot no longer rides the
+  launch intent (binder size cap — the static holder carries it); the
+  assistant settings gear lands on the dashboard via
+  `JawnAssistantSettingsActivity`; and a "Jawn circle" Quick Settings
+  tile (`JawnCircleTileService`, added by the user to the QS panel)
+  opens the circle surface over any app. The assist chain itself
+  (KEYCODE_ASSIST → session → activity → Guide conversation) verified
+  working on the S24 FE; Samsung supplies no screenshot to the session.
 
 ## A superseded answer cannot land twice (build 1465, 2026-12-16)
 

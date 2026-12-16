@@ -3,4 +3,4 @@
 	android:sessionService="com.jawnos.app.JawnAssistantSessionService"
 	android:recognitionService="com.jawnos.app.JawnAssistantRecognitionService"
 	android:supportsAssist="true"
-	android:settingsActivity="com.jawnos.app.JawnAssistantActivity" />
+	android:settingsActivity="com.jawnos.app.JawnAssistantSettingsActivity" />

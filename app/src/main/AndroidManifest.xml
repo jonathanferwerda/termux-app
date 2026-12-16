@@ -43,6 +43,10 @@
     <!-- targetSdk 34+: a specialUse foreground service needs its own grant. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Android 14+: a MediaProjection may only be used while a
+         foreground service of type mediaProjection runs (the screen
+         capture behind circle-to-see; JawnCaptureService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -248,7 +252,40 @@
 
         <service
             android:name=".app.JawnAssistantSessionService"
+            android:exported="true"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
+        <!-- The assistant settings gear's landing (voice_interaction
+             service xml's settingsActivity): opened by the system
+             settings app, so exported, and it lands on the dashboard. -->
+        <activity
+            android:name=".app.JawnAssistantSettingsActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- The mediaProjection foreground service behind screen capture
+             (Android 14+ requirement; started only after consent). -->
+        <service
+            android:name=".app.JawnCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!-- Quick Settings tile: circle-to-search over whatever app is
+             underneath. The user adds it to the QS panel once. -->
+        <service
+            android:name=".app.JawnCircleTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_service_notification"
+            android:label="Jawn circle"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
 
         <service
             android:name=".app.JawnAssistantRecognitionService"
