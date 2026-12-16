@@ -1,3 +1,41 @@
+## Sensor, Wi-Fi, device-state and audio-level bridge (build 1483, 2026-12-16)
+
+- **The phone's public sensors speak over the device bridge.** `DeviceService`
+  adds `sensor.list` (`{sensors:[{type, type_name, name, vendor, version,
+  handle, max_range, resolution, power, min_delay_us, max_delay_us,
+  permission, wakeup}]}`, all `SensorManager` sensors sorted by type then name,
+  no permission needed), `sensor.read` (`{type:int|string, name?, timeout_ms?}`
+  resolved by numeric type, Android/friendly type name or name substring;
+  returns `{ok, type, type_name, name, values, accuracy, timestamp_ns,
+  elapsed_ms, wall_ms}` or `{error:"timeout"|"sensor_unavailable"|
+  "permission_denied", ...}`), and `sensor.snapshot` (simultaneous listeners for
+  light, proximity, pressure, accelerometer, linear acceleration, gravity,
+  gyroscope, rotation vector, game rotation vector, magnetic field, step
+  counter, device orientation, tilt detector, pick-up gesture and significant
+  motion; `{captured_at, readings:{key:reading}, missing:[key]}` with
+  `permission_denied`/`sensor_unavailable`/`timeout` entries per key; every
+  listener unregistered in finally). Vendor Samsung `SSENSOR` sensors are not
+  depended on.
+- **Wi-Fi, device state and one-shot microphone level.** `wifi.info` answers
+  `{available, ssid, bssid, rssi, link_speed_mbps, frequency_mhz, ip}` (empty
+  strings/zeroes when the permission is absent), `wifi.scan` (optional `limit`)
+  answers `{networks:[{ssid, bssid, rssi, capabilities, frequency}], error?}`
+  best effort without sleeping, `device.state` answers `{screen_on, locked,
+  orientation, battery_saver, thermal_status, ringer_mode, audio_route:[{type,
+  name, type_name, connected}], headphones, bluetooth_audio, usb_audio}` from
+  the standard Power/Keyguard/Display/Audio managers, and `audio.level`
+  (optional `duration_ms`, default 250, clamped 100..1000) records 16 kHz mono
+  PCM16 on demand and returns `{rms_dbfs, peak_dbfs, duration_ms, permission}`
+  or `{error:"permission_denied", permission:"android.permission.RECORD_AUDIO"}`,
+  releasing the `AudioRecord` in finally.
+- **Permissions and location delta.** Manifest gains
+  `android.permission.ACTIVITY_RECOGNITION` (step counter/detector, API 29+),
+  and `JawnPermissionsActivity.runtimePermissions()` requests it for API 29+
+  (its status list shows it); `NEARBY_WIFI_DEVICES` was already declared.
+  `location.current` keeps its existing fields and adds `altitude`,
+  `has_altitude`, `speed`, `bearing` and `vertical_accuracy` when the fix
+  carries them.
+
 ## Realtime phone notification filing, native call records, Budget share target (unreleased, 2026-12-16)
 
 - **Notifications ask the house immediately.** `JawnNotificationListener`

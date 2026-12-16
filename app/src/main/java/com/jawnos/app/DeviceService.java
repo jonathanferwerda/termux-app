@@ -3,11 +3,13 @@ package com.jawnos.app;
 import android.Manifest;
 import android.bluetooth.BluetoothA2dp;
 import android.bluetooth.BluetoothDevice;
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.res.Configuration;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.Context;
@@ -17,7 +19,14 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
 import android.media.Image;
 import android.media.ImageReader;
 import android.media.ExifInterface;
@@ -48,12 +57,17 @@ import android.os.Build;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
 import android.net.Uri;
+import android.net.wifi.ScanResult;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.database.Cursor;
 import android.os.Bundle;
 import android.os.PowerManager;
@@ -72,6 +86,9 @@ import android.telephony.SmsManager;
 import android.media.AudioManager;
 import android.util.Base64;
 import android.util.Log;
+import android.view.Display;
+import android.view.Surface;
+import android.view.WindowManager;
 import android.widget.Toast;
 
 import org.json.JSONArray;
@@ -95,8 +112,14 @@ import java.security.SecureRandom;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
@@ -684,6 +707,39 @@ public class DeviceService extends Service {
                 reply.put("ok", true);
                 reply.put("result", accessibilitySettings());
             }
+            // Sensor bridge: list/read/snapshot, plus wifi and device state.
+            else if ("sensor.list".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", sensorList());
+            }
+            else if ("sensor.read".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", sensorRead(args == null ? new JSONObject() : args));
+            }
+            else if ("sensor.snapshot".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", sensorSnapshot(args == null ? new JSONObject() : args));
+            }
+            else if ("wifi.info".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", wifiInfo());
+            }
+            else if ("wifi.scan".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", wifiScan(args == null ? new JSONObject() : args));
+            }
+            else if ("device.state".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", deviceState());
+            }
+            else if ("audio.level".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", audioLevel(args == null ? new JSONObject() : args));
+            }
             else {
                 reply.put("ok", false);
                 reply.put("error", "unknown method");
@@ -730,6 +786,759 @@ public class DeviceService extends Service {
             } catch (Throwable ignored) {}
         }
         return result;
+    }
+
+    // --- sensor bridge / wifi / device state / audio level ----------------
+
+    // Public SDK stubs omit these Sensor type constants (the platform still
+    // reports the sensors); keep their documented numeric ids here.
+    private static final int JAWN_TYPE_TILT_DETECTOR = 22;
+    private static final int JAWN_TYPE_WAKE_GESTURE = 23;
+    private static final int JAWN_TYPE_GLANCE_GESTURE = 24;
+    private static final int JAWN_TYPE_PICK_UP_GESTURE = 25;
+    private static final int JAWN_TYPE_WRIST_TILT_GESTURE = 26;
+    private static final int JAWN_TYPE_DEVICE_ORIENTATION = 27;
+
+    private static String sensorRequiredPermission(int type) {
+        if (type == Sensor.TYPE_STEP_COUNTER || type == Sensor.TYPE_STEP_DETECTOR) {
+            return Manifest.permission.ACTIVITY_RECOGNITION;
+        }
+        if (type == Sensor.TYPE_HEART_RATE) return Manifest.permission.BODY_SENSORS;
+        return "";
+    }
+
+    private static String sensorTypeName(int type) {
+        switch (type) {
+            case Sensor.TYPE_ACCELEROMETER: return "accelerometer";
+            case Sensor.TYPE_MAGNETIC_FIELD: return "magnetic_field";
+            case Sensor.TYPE_ORIENTATION: return "orientation";
+            case Sensor.TYPE_GYROSCOPE: return "gyroscope";
+            case Sensor.TYPE_LIGHT: return "light";
+            case Sensor.TYPE_PRESSURE: return "pressure";
+            case Sensor.TYPE_TEMPERATURE: return "temperature";
+            case Sensor.TYPE_PROXIMITY: return "proximity";
+            case Sensor.TYPE_GRAVITY: return "gravity";
+            case Sensor.TYPE_LINEAR_ACCELERATION: return "linear_acceleration";
+            case Sensor.TYPE_ROTATION_VECTOR: return "rotation_vector";
+            case Sensor.TYPE_RELATIVE_HUMIDITY: return "relative_humidity";
+            case Sensor.TYPE_AMBIENT_TEMPERATURE: return "ambient_temperature";
+            case Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED: return "magnetic_field_uncalibrated";
+            case Sensor.TYPE_GAME_ROTATION_VECTOR: return "game_rotation_vector";
+            case Sensor.TYPE_GYROSCOPE_UNCALIBRATED: return "gyroscope_uncalibrated";
+            case Sensor.TYPE_SIGNIFICANT_MOTION: return "significant_motion";
+            case Sensor.TYPE_STEP_DETECTOR: return "step_detector";
+            case Sensor.TYPE_STEP_COUNTER: return "step_counter";
+            case Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR: return "geomagnetic_rotation_vector";
+            case Sensor.TYPE_HEART_RATE: return "heart_rate";
+            case JAWN_TYPE_TILT_DETECTOR: return "tilt_detector";
+            case JAWN_TYPE_WAKE_GESTURE: return "wake_gesture";
+            case JAWN_TYPE_GLANCE_GESTURE: return "glance_gesture";
+            case JAWN_TYPE_PICK_UP_GESTURE: return "pick_up_gesture";
+            case JAWN_TYPE_WRIST_TILT_GESTURE: return "wrist_tilt_gesture";
+            case JAWN_TYPE_DEVICE_ORIENTATION: return "device_orientation";
+            case Sensor.TYPE_POSE_6DOF: return "pose_6dof";
+            case Sensor.TYPE_STATIONARY_DETECT: return "stationary_detect";
+            case Sensor.TYPE_MOTION_DETECT: return "motion_detect";
+            case Sensor.TYPE_HEART_BEAT: return "heart_beat";
+            case Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT: return "low_latency_offbody_detect";
+            case Sensor.TYPE_ACCELEROMETER_UNCALIBRATED: return "accelerometer_uncalibrated";
+            case Sensor.TYPE_HINGE_ANGLE: return "hinge_angle";
+            case Sensor.TYPE_HEAD_TRACKER: return "head_tracker";
+            case Sensor.TYPE_HEADING: return "heading";
+            default: return "type_" + type;
+        }
+    }
+
+    private static String sensorTypeName(Sensor sensor) {
+        if (sensor == null) return "";
+        String friendly = sensorTypeName(sensor.getType());
+        if (!friendly.startsWith("type_")) return friendly;
+        try {
+            String s = sensor.getStringType();
+            if (s != null && !s.isEmpty()) return s;
+        } catch (Throwable ignored) { }
+        return friendly;
+    }
+
+    private JSONObject sensorList() {
+        JSONObject result = new JSONObject();
+        JSONArray sensors = new JSONArray();
+        try {
+            SensorManager manager = (SensorManager) getSystemService(SENSOR_SERVICE);
+            List<Sensor> all = manager == null
+                ? Collections.<Sensor>emptyList()
+                : new ArrayList<Sensor>(manager.getSensorList(Sensor.TYPE_ALL));
+            Collections.sort(all, new Comparator<Sensor>() {
+                @Override public int compare(Sensor a, Sensor b) {
+                    int byType = Integer.compare(a.getType(), b.getType());
+                    if (byType != 0) return byType;
+                    return String.valueOf(a.getName()).compareTo(String.valueOf(b.getName()));
+                }
+            });
+            for (Sensor s : all) {
+                if (s == null) continue;
+                JSONObject o = new JSONObject();
+                o.put("type", s.getType());
+                o.put("type_name", sensorTypeName(s));
+                o.put("name", String.valueOf(s.getName()));
+                o.put("vendor", String.valueOf(s.getVendor()));
+                o.put("version", s.getVersion());
+                o.put("handle", s.getId());
+                o.put("max_range", safeDouble(s.getMaximumRange()));
+                o.put("resolution", safeDouble(s.getResolution()));
+                o.put("power", safeDouble(s.getPower()));
+                o.put("min_delay_us", s.getMinDelay());
+                o.put("max_delay_us", s.getMaxDelay());
+                o.put("permission", sensorRequiredPermission(s.getType()));
+                o.put("wakeup", s.isWakeUpSensor());
+                sensors.put(o);
+            }
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "sensor.list failed", t);
+        }
+        try { result.put("sensors", sensors); } catch (Throwable ignored) { }
+        return result;
+    }
+
+    private static double safeDouble(float value) {
+        if (Float.isNaN(value) || Float.isInfinite(value)) return 0.0;
+        return value;
+    }
+
+    private static double rounded(double value) {
+        if (Double.isNaN(value) || Double.isInfinite(value)) return -120.0;
+        return Math.round(value * 1000.0) / 1000.0;
+    }
+
+    private static String normSensorType(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        if (s.startsWith("android.sensor.")) s = s.substring("android.sensor.".length());
+        if (s.startsWith("type_")) s = s.substring("type_".length());
+        s = s.replace(' ', '_').replace('-', '_');
+        return s;
+    }
+
+    private static JSONArray sensorValues(float[] values) {
+        JSONArray out = new JSONArray();
+        if (values == null) return out;
+        for (float v : values) {
+            try { out.put(safeDouble(v)); } catch (Throwable ignored) { }
+        }
+        return out;
+    }
+
+    private static JSONObject readingJson(Sensor sensor, float[] values, int accuracy,
+                                           long timestampNs, long wallMs) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("ok", true);
+            out.put("type", sensor.getType());
+            out.put("type_name", sensorTypeName(sensor));
+            out.put("name", String.valueOf(sensor.getName()));
+            out.put("values", sensorValues(values));
+            out.put("accuracy", accuracy);
+            out.put("timestamp_ns", timestampNs);
+            long elapsed = Math.max(0, (SystemClock.elapsedRealtimeNanos() - timestampNs) / 1000000L);
+            out.put("elapsed_ms", elapsed);
+            out.put("wall_ms", wallMs > 0 ? wallMs : System.currentTimeMillis() - elapsed);
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    private static JSONObject sensorError(String error, Integer type, String typeName, String name) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("error", error);
+            if (type != null) out.put("type", type);
+            if (typeName != null) out.put("type_name", typeName);
+            if (name != null) out.put("name", name);
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    private boolean hasStepPermission() {
+        if (Build.VERSION.SDK_INT < 29) return true;
+        return checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION)
+            == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private static boolean needsStepPermission(Sensor sensor) {
+        int type = sensor.getType();
+        return type == Sensor.TYPE_STEP_COUNTER || type == Sensor.TYPE_STEP_DETECTOR;
+    }
+
+    /** Resolve one sensor from {type:int|string, name?:string}. */
+    private static Sensor resolveSensor(SensorManager manager, JSONObject args) {
+        if (manager == null) return null;
+        List<Sensor> all = manager.getSensorList(Sensor.TYPE_ALL);
+        if (all == null || all.isEmpty()) return null;
+
+        Object rawType = args == null ? null : args.opt("type");
+        String name = args == null ? "" : args.optString("name", "").trim().toLowerCase(Locale.ROOT);
+        Integer wantedInt = null;
+        String wantedType = null;
+        if (rawType != null && rawType != JSONObject.NULL) {
+            if (rawType instanceof Number) {
+                wantedInt = ((Number) rawType).intValue();
+            }
+            else {
+                String text = String.valueOf(rawType).trim();
+                try {
+                    wantedInt = Integer.parseInt(text);
+                } catch (NumberFormatException e) {
+                    wantedType = normSensorType(text);
+                }
+            }
+        }
+
+        for (Sensor s : all) {
+            if (s == null) continue;
+            if (wantedInt != null && s.getType() != wantedInt.intValue()) continue;
+            if (wantedType != null && !wantedType.isEmpty()) {
+                String st = normSensorType(sensorTypeName(s));
+                String friendly = normSensorType(sensorTypeName(s.getType()));
+                if (!wantedType.equals(st) && !wantedType.equals(friendly)) continue;
+            }
+            if (!name.isEmpty()
+                    && !String.valueOf(s.getName()).toLowerCase(Locale.ROOT).contains(name)) continue;
+            return s;
+        }
+        // A bare string that did not match a type name can still be a sensor name.
+        if (wantedInt == null && wantedType != null && !wantedType.isEmpty()) {
+            String needle = wantedType.replace('_', ' ');
+            for (Sensor s : all) {
+                if (s == null) continue;
+                String n = String.valueOf(s.getName()).toLowerCase(Locale.ROOT);
+                if (n.contains(wantedType) || n.contains(needle)) return s;
+            }
+        }
+        if (wantedInt == null && wantedType == null && !name.isEmpty()) {
+            for (Sensor s : all) {
+                if (s == null) continue;
+                if (String.valueOf(s.getName()).toLowerCase(Locale.ROOT).contains(name)) return s;
+            }
+        }
+        return null;
+    }
+
+    private static int sensorRequestedType(JSONObject args) {
+        Object raw = args == null ? null : args.opt("type");
+        if (raw instanceof Number) return ((Number) raw).intValue();
+        if (raw != null && raw != JSONObject.NULL) {
+            try { return Integer.parseInt(String.valueOf(raw).trim()); } catch (Throwable ignored) { }
+        }
+        return Sensor.TYPE_ALL;
+    }
+
+    private static String sensorRequestedTypeName(JSONObject args) {
+        Object raw = args == null ? null : args.opt("type");
+        if (raw == null || raw == JSONObject.NULL) return "";
+        if (raw instanceof Number) return sensorTypeName(((Number) raw).intValue());
+        String text = String.valueOf(raw).trim();
+        try { return sensorTypeName(Integer.parseInt(text)); } catch (Throwable ignored) { }
+        return text;
+    }
+
+    private JSONObject sensorRead(JSONObject args) {
+        int timeout = Math.max(300, Math.min(10000, args.optInt("timeout_ms", 1500)));
+        SensorManager manager = (SensorManager) getSystemService(SENSOR_SERVICE);
+        Sensor sensor = resolveSensor(manager, args);
+        if (sensor == null) {
+            JSONObject miss = sensorError("sensor_unavailable", sensorRequestedType(args),
+                sensorRequestedTypeName(args), args.optString("name", ""));
+            if (sensorRequestedType(args) == Sensor.TYPE_ALL) {
+                try { miss.remove("type"); } catch (Throwable ignored) { }
+            }
+            return miss;
+        }
+        if (needsStepPermission(sensor) && !hasStepPermission()) {
+            JSONObject denied = sensorError("permission_denied", sensor.getType(),
+                sensorTypeName(sensor), String.valueOf(sensor.getName()));
+            try { denied.put("permission", Manifest.permission.ACTIVITY_RECOGNITION); }
+            catch (Throwable ignored) { }
+            return denied;
+        }
+
+        final CountDownLatch latch = new CountDownLatch(1);
+        final float[][] values = new float[1][];
+        final int[] accuracy = new int[1];
+        final long[] timestamp = new long[1];
+        final long[] wall = new long[1];
+        SensorEventListener listener = new SensorEventListener() {
+            @Override public void onSensorChanged(SensorEvent event) {
+                synchronized (values) {
+                    if (values[0] != null) return;
+                    values[0] = event.values == null ? new float[0] : event.values.clone();
+                    accuracy[0] = event.accuracy;
+                    timestamp[0] = event.timestamp;
+                    wall[0] = System.currentTimeMillis();
+                }
+                latch.countDown();
+            }
+            @Override public void onAccuracyChanged(Sensor s, int a) { }
+        };
+        Handler handler = new Handler(Looper.getMainLooper());
+        try {
+            int rateUs = 20000;
+            manager.registerListener(listener, sensor, rateUs, handler);
+            latch.await(timeout, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "sensor.read register failed", t);
+        } finally {
+            try { manager.unregisterListener(listener); } catch (Throwable ignored) { }
+        }
+        synchronized (values) {
+            if (values[0] == null) {
+                return sensorError("timeout", sensor.getType(), sensorTypeName(sensor),
+                    String.valueOf(sensor.getName()));
+            }
+            return readingJson(sensor, values[0], accuracy[0], timestamp[0], wall[0]);
+        }
+    }
+
+    private JSONObject sensorSnapshot(JSONObject args) {
+        int timeout = Math.max(500, Math.min(8000, args.optInt("timeout_ms", 2000)));
+        String[] keys = {
+            "light", "proximity", "pressure", "accelerometer", "linear_acceleration",
+            "gravity", "gyroscope", "rotation_vector", "game_rotation_vector",
+            "magnetic_field", "step_counter", "device_orientation", "tilt_detector",
+            "pick_up_gesture", "significant_motion"
+        };
+        int[] types = {
+            Sensor.TYPE_LIGHT, Sensor.TYPE_PROXIMITY, Sensor.TYPE_PRESSURE,
+            Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_LINEAR_ACCELERATION, Sensor.TYPE_GRAVITY,
+            Sensor.TYPE_GYROSCOPE, Sensor.TYPE_ROTATION_VECTOR, Sensor.TYPE_GAME_ROTATION_VECTOR,
+            Sensor.TYPE_MAGNETIC_FIELD, Sensor.TYPE_STEP_COUNTER, JAWN_TYPE_DEVICE_ORIENTATION,
+            JAWN_TYPE_TILT_DETECTOR, JAWN_TYPE_PICK_UP_GESTURE, Sensor.TYPE_SIGNIFICANT_MOTION
+        };
+
+        JSONObject result = new JSONObject();
+        JSONObject readings = new JSONObject();
+        JSONArray missing = new JSONArray();
+        SensorManager manager = (SensorManager) getSystemService(SENSOR_SERVICE);
+        final Map<Integer, String> handleToKey = new HashMap<Integer, String>();
+        final Map<String, Sensor> keySensor = new HashMap<String, Sensor>();
+        final Map<String, JSONObject> captured = new HashMap<String, JSONObject>();
+        final Set<String> pending = new HashSet<String>();
+        int registered = 0;
+
+        final CountDownLatch[] latchRef = new CountDownLatch[1];
+        final SensorEventListener realListener = new SensorEventListener() {
+            @Override public void onSensorChanged(SensorEvent event) {
+                String key = handleToKey.get(event.sensor.getId());
+                if (key == null) return;
+                JSONObject reading = readingJson(event.sensor,
+                    event.values == null ? new float[0] : event.values.clone(),
+                    event.accuracy, event.timestamp, System.currentTimeMillis());
+                boolean first = false;
+                synchronized (captured) {
+                    if (!captured.containsKey(key)) {
+                        captured.put(key, reading);
+                        pending.remove(key);
+                        first = true;
+                    }
+                }
+                if (first && latchRef[0] != null) latchRef[0].countDown();
+            }
+            @Override public void onAccuracyChanged(Sensor s, int a) { }
+        };
+        Handler handler = new Handler(Looper.getMainLooper());
+
+        try {
+            if (manager == null) {
+                for (String key : keys) {
+                    readings.put(key, sensorError("sensor_unavailable", null, null, ""));
+                    missing.put(key);
+                }
+            }
+            else {
+                for (int i = 0; i < keys.length; i++) {
+                    String key = keys[i];
+                    List<Sensor> list = manager.getSensorList(types[i]);
+                    Sensor sensor = list == null || list.isEmpty() ? null : list.get(0);
+                    if (sensor == null) {
+                        readings.put(key, sensorError("sensor_unavailable", types[i],
+                            sensorTypeName(types[i]), ""));
+                        missing.put(key);
+                        continue;
+                    }
+                    keySensor.put(key, sensor);
+                    if (needsStepPermission(sensor) && !hasStepPermission()) {
+                        JSONObject denied = sensorError("permission_denied", sensor.getType(),
+                            sensorTypeName(sensor), String.valueOf(sensor.getName()));
+                        denied.put("permission", Manifest.permission.ACTIVITY_RECOGNITION);
+                        readings.put(key, denied);
+                        missing.put(key);
+                        continue;
+                    }
+                    handleToKey.put(sensor.getId(), key);
+                    pending.add(key);
+                    registered++;
+                }
+                CountDownLatch latch = new CountDownLatch(registered);
+                latchRef[0] = latch;
+                for (int i = 0; i < keys.length; i++) {
+                    String key = keys[i];
+                    Sensor sensor = keySensor.get(key);
+                    if (sensor == null || !pending.contains(key)) continue;
+                    try {
+                        boolean ok = manager.registerListener(realListener, sensor, 20000, handler);
+                        if (!ok) throw new IllegalStateException("registerListener returned false");
+                    } catch (Throwable t) {
+                        Log.w(LOG_TAG, "sensor.snapshot register failed for " + key, t);
+                        synchronized (captured) { pending.remove(key); }
+                        latch.countDown();
+                    }
+                }
+                try {
+                    latchRef[0].await(timeout, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                synchronized (captured) {
+                    for (String key : keys) {
+                        if (readings.has(key)) continue;
+                        Sensor sensor = keySensor.get(key);
+                        if (captured.containsKey(key)) {
+                            readings.put(key, captured.get(key));
+                        }
+                        else {
+                            int type = sensor == null ? Sensor.TYPE_ALL : sensor.getType();
+                            String name = sensor == null ? "" : String.valueOf(sensor.getName());
+                            readings.put(key, sensorError("timeout", type,
+                                sensorTypeName(type), name));
+                            missing.put(key);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "sensor.snapshot failed", t);
+        } finally {
+            if (manager != null) {
+                try { manager.unregisterListener(realListener); } catch (Throwable ignored) { }
+            }
+        }
+        try {
+            result.put("captured_at", System.currentTimeMillis());
+            result.put("readings", readings);
+            result.put("missing", missing);
+        } catch (Throwable ignored) { }
+        return result;
+    }
+
+    private static String cleanWifiSsid(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+            s = s.substring(1, s.length() - 1);
+        }
+        if ("<unknown ssid>".equalsIgnoreCase(s) || "0x".equalsIgnoreCase(s)) return "";
+        return s;
+    }
+
+    private JSONObject wifiInfo() {
+        JSONObject out = new JSONObject();
+        boolean available = false;
+        String ssid = "";
+        String bssid = "";
+        int rssi = 0;
+        int linkSpeed = 0;
+        int frequency = 0;
+        String ip = "";
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                Network active = cm.getActiveNetwork();
+                NetworkCapabilities caps = active == null ? null : cm.getNetworkCapabilities(active);
+                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                    available = true;
+                    LinkProperties lp = cm.getLinkProperties(active);
+                    if (lp != null) {
+                        for (android.net.LinkAddress la : lp.getLinkAddresses()) {
+                            InetAddress a = la.getAddress();
+                            if (a instanceof Inet4Address) { ip = a.getHostAddress(); break; }
+                        }
+                    }
+                }
+            }
+            WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (wifi != null) {
+                try {
+                    if (wifi.isWifiEnabled()) {
+                        WifiInfo info = wifi.getConnectionInfo();
+                        if (info != null && info.getNetworkId() != -1) {
+                            available = true;
+                            ssid = cleanWifiSsid(info.getSSID());
+                            String b = info.getBSSID();
+                            if (b != null && !"02:00:00:00:00:00".equals(b)) bssid = b;
+                            rssi = info.getRssi();
+                            linkSpeed = info.getLinkSpeed();
+                            frequency = info.getFrequency();
+                        }
+                    }
+                } catch (SecurityException ignored) {
+                    // permission missing: keep the available flag and empty details
+                } catch (Throwable ignored) { }
+            }
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "wifi.info failed", t);
+        }
+        try {
+            out.put("available", available);
+            out.put("ssid", ssid);
+            out.put("bssid", bssid);
+            out.put("rssi", rssi);
+            out.put("link_speed_mbps", linkSpeed);
+            out.put("frequency_mhz", frequency);
+            out.put("ip", ip);
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    private JSONObject wifiScan(JSONObject args) {
+        int max = Math.max(1, Math.min(128, args.optInt("limit", 32)));
+        JSONObject out = new JSONObject();
+        JSONArray networks = new JSONArray();
+        String error = null;
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                if (checkSelfPermission("android.permission.NEARBY_WIFI_DEVICES")
+                        != PackageManager.PERMISSION_GRANTED) {
+                    error = "permission_denied";
+                }
+            } else if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                    != PackageManager.PERMISSION_GRANTED) {
+                error = "permission_denied";
+            }
+            WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (error == null && wifi == null) error = "wifi_unavailable";
+            if (error == null) {
+                try {
+                    if (!wifi.isWifiEnabled()) error = "wifi_disabled";
+                } catch (Throwable ignored) { }
+            }
+            if (error == null) {
+                try { wifi.startScan(); } catch (Throwable ignored) { }
+                List<ScanResult> results = null;
+                try {
+                    results = wifi.getScanResults();
+                } catch (SecurityException se) {
+                    error = "permission_denied";
+                } catch (Throwable t) {
+                    error = "scan_failed: " + t.getMessage();
+                }
+                if (error == null && results != null) {
+                    List<ScanResult> sorted = new ArrayList<ScanResult>();
+                    for (ScanResult r : results) if (r != null) sorted.add(r);
+                    Collections.sort(sorted, new Comparator<ScanResult>() {
+                        @Override public int compare(ScanResult a, ScanResult b) {
+                            return Integer.compare(b.level, a.level);
+                        }
+                    });
+                    for (int i = 0; i < sorted.size() && i < max; i++) {
+                        ScanResult r = sorted.get(i);
+                        JSONObject o = new JSONObject();
+                        o.put("ssid", cleanWifiSsid(r.SSID));
+                        o.put("bssid", r.BSSID == null ? "" : r.BSSID);
+                        o.put("rssi", r.level);
+                        o.put("capabilities", r.capabilities == null ? "" : r.capabilities);
+                        o.put("frequency", r.frequency);
+                        networks.put(o);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            error = String.valueOf(t.getMessage());
+        }
+        try {
+            out.put("networks", networks);
+            if (error != null) out.put("error", error);
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    private String displayOrientation() {
+        try {
+            Configuration config = getResources().getConfiguration();
+            String base = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+                ? "landscape" : (config.orientation == Configuration.ORIENTATION_PORTRAIT
+                    ? "portrait" : "undefined");
+            WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            Display display = wm == null ? null : wm.getDefaultDisplay();
+            int rotation = display == null ? Surface.ROTATION_0 : display.getRotation();
+            if (rotation == Surface.ROTATION_180) return base + "_reverse";
+            return base;
+        } catch (Throwable ignored) {
+            return "undefined";
+        }
+    }
+
+    private static String audioDeviceTypeName(int type) {
+        switch (type) {
+            case AudioDeviceInfo.TYPE_BUILTIN_EARPIECE: return "earpiece";
+            case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER: return "speaker";
+            case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE: return "speaker_safe";
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET: return "wired_headset";
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES: return "wired_headphones";
+            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO: return "bluetooth_sco";
+            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP: return "bluetooth_a2dp";
+            case AudioDeviceInfo.TYPE_USB_DEVICE: return "usb_device";
+            case AudioDeviceInfo.TYPE_USB_HEADSET: return "usb_headset";
+            case AudioDeviceInfo.TYPE_BLE_HEADSET: return "ble_headset";
+            case AudioDeviceInfo.TYPE_BLE_SPEAKER: return "ble_speaker";
+            case AudioDeviceInfo.TYPE_HDMI: return "hdmi";
+            case AudioDeviceInfo.TYPE_LINE_ANALOG: return "line_analog";
+            case AudioDeviceInfo.TYPE_LINE_DIGITAL: return "line_digital";
+            case AudioDeviceInfo.TYPE_FM: return "fm";
+            case AudioDeviceInfo.TYPE_AUX_LINE: return "aux_line";
+            default: return "type_" + type;
+        }
+    }
+
+    private JSONObject deviceState() {
+        JSONObject out = new JSONObject();
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+            out.put("screen_on", pm != null && pm.isInteractive());
+            out.put("locked", km != null && km.isKeyguardLocked());
+            out.put("orientation", displayOrientation());
+            out.put("battery_saver", pm != null && pm.isPowerSaveMode());
+            int thermal = -1;
+            if (Build.VERSION.SDK_INT >= 29 && pm != null) {
+                try { thermal = pm.getCurrentThermalStatus(); } catch (Throwable ignored) { }
+            }
+            out.put("thermal_status", thermal);
+
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            String ringer = "normal";
+            if (am != null) {
+                int mode = am.getRingerMode();
+                if (mode == AudioManager.RINGER_MODE_SILENT) ringer = "silent";
+                else if (mode == AudioManager.RINGER_MODE_VIBRATE) ringer = "vibrate";
+            }
+            out.put("ringer_mode", ringer);
+
+            JSONArray route = new JSONArray();
+            boolean headphones = false;
+            boolean bluetooth = false;
+            boolean usb = false;
+            if (am != null) {
+                AudioDeviceInfo[] devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+                if (devices != null) {
+                    for (AudioDeviceInfo d : devices) {
+                        if (d == null) continue;
+                        int type = d.getType();
+                        String name = "";
+                        try {
+                            CharSequence product = d.getProductName();
+                            if (product != null) name = product.toString();
+                        } catch (Throwable ignored) { }
+                        if (name.isEmpty()) name = audioDeviceTypeName(type);
+                        JSONObject entry = new JSONObject();
+                        entry.put("type", type);
+                        entry.put("name", name);
+                        entry.put("type_name", audioDeviceTypeName(type));
+                        entry.put("connected", true);
+                        route.put(entry);
+                        if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                                || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                                || type == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                            headphones = true;
+                        }
+                        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                                || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                                || type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                                || type == AudioDeviceInfo.TYPE_BLE_SPEAKER) {
+                            bluetooth = true;
+                        }
+                        if (type == AudioDeviceInfo.TYPE_USB_HEADSET
+                                || type == AudioDeviceInfo.TYPE_USB_DEVICE) {
+                            usb = true;
+                        }
+                    }
+                }
+            }
+            out.put("audio_route", route);
+            out.put("headphones", headphones);
+            out.put("bluetooth_audio", bluetooth);
+            out.put("usb_audio", usb);
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "device.state failed", t);
+        }
+        return out;
+    }
+
+    private JSONObject audioLevel(JSONObject args) {
+        JSONObject out = new JSONObject();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            try {
+                out.put("error", "permission_denied");
+                out.put("permission", Manifest.permission.RECORD_AUDIO);
+            } catch (Throwable ignored) { }
+            return out;
+        }
+        int duration = Math.max(100, Math.min(1000, args.optInt("duration_ms", 250)));
+        int sampleRate = 16000;
+        AudioRecord recorder = null;
+        try {
+            int minBuffer = AudioRecord.getMinBufferSize(sampleRate,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuffer <= 0) {
+                out.put("error", "audio_unavailable");
+                return out;
+            }
+            int bufferBytes = Math.max(minBuffer, sampleRate * 2 * duration / 1000);
+            recorder = new AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufferBytes);
+            if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
+                out.put("error", "audio_init_failed");
+                return out;
+            }
+            recorder.startRecording();
+            short[] buffer = new short[1024];
+            long endAt = SystemClock.elapsedRealtime() + duration;
+            double sumSquares = 0;
+            long samples = 0;
+            int peak = 0;
+            while (SystemClock.elapsedRealtime() < endAt) {
+                int n = recorder.read(buffer, 0, buffer.length);
+                if (n <= 0) break;
+                for (int i = 0; i < n; i++) {
+                    int v = buffer[i];
+                    sumSquares += (double) v * (double) v;
+                    int abs = v < 0 ? -v : v;
+                    if (abs > peak) peak = abs;
+                }
+                samples += n;
+            }
+            if (samples <= 0) {
+                out.put("error", "no_audio");
+                return out;
+            }
+            double rms = Math.sqrt(sumSquares / samples);
+            double rmsDbfs = rms <= 1.0 ? -120.0 : 20.0 * Math.log10(rms / 32768.0);
+            double peakDbfs = peak <= 0 ? -120.0 : 20.0 * Math.log10(peak / 32768.0);
+            out.put("rms_dbfs", rounded(Math.max(-120.0, Math.min(0.0, rmsDbfs))));
+            out.put("peak_dbfs", rounded(Math.max(-120.0, Math.min(0.0, peakDbfs))));
+            out.put("duration_ms", duration);
+            out.put("permission", Manifest.permission.RECORD_AUDIO);
+        } catch (Throwable t) {
+            try {
+                out.put("error", "audio_error");
+                out.put("message", String.valueOf(t.getMessage()));
+            } catch (Throwable ignored) { }
+        } finally {
+            if (recorder != null) {
+                try { recorder.stop(); } catch (Throwable ignored) { }
+                try { recorder.release(); } catch (Throwable ignored) { }
+            }
+        }
+        return out;
     }
 
     /** The termux-battery-status shape, so a caller's parsing does not change. */
@@ -1482,6 +2291,13 @@ public class DeviceService extends Service {
         result.put("latitude", found.getLatitude());
         result.put("longitude", found.getLongitude());
         result.put("accuracy", found.hasAccuracy() ? found.getAccuracy() : 0);
+        result.put("has_altitude", found.hasAltitude());
+        if (found.hasAltitude()) result.put("altitude", found.getAltitude());
+        if (found.hasSpeed()) result.put("speed", found.getSpeed());
+        if (found.hasBearing()) result.put("bearing", found.getBearing());
+        if (found.hasVerticalAccuracy()) {
+            result.put("vertical_accuracy", found.getVerticalAccuracyMeters());
+        }
         result.put("time", found.getTime());
         result.put("elapsedMs", Math.max(0, System.currentTimeMillis() - found.getTime()));
         return result;

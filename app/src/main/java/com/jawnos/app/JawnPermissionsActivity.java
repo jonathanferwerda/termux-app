@@ -138,6 +138,12 @@ public class JawnPermissionsActivity extends Activity {
         // jawn posts its own notifications (JawnNotifyReceiver), so from Android 13
         // the badge on the app icon needs this; without it NotificationService drops
         // every post as "by user request".
+        // Android 10 gates the step counter/detector sensors behind the
+        // activity-recognition runtime grant; the sensor bridge reports the
+        // step sensors only when this is held.
+        if (Build.VERSION.SDK_INT >= 29) {
+            l.add(android.Manifest.permission.ACTIVITY_RECOGNITION);
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             l.add("android.permission.POST_NOTIFICATIONS");
             // Android 13 also gates Wi-Fi scan results and the current SSID
