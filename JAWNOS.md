@@ -911,3 +911,18 @@
   Automatic avoid moves hold off while dodged and for a few seconds after
   a restore, so the restored spot is where he lands; a manual drop while
   the keyboard is up remains his new spot.
+
+## Deltas round X+35 (companion menu: Activity/Size on the phone; menu presses are not taps)
+
+- **The overlay's long-press menu gains the Size rows.** The shared spec's
+  Activity (was Status) and Size (the Intelligence Guide pill's six sizes)
+  groups render here as headed sections; the Size tick comes from the
+  companion reading, and choosing one posts
+  `health/thejawn_companion_size`, resizes the window immediately at
+  the phone's size for the name, and reloads the overlay page only
+  once the post has landed (a timed reload raced the post and re-read
+  the old size). The fallback spec carries the same groups.
+- **Menu presses are not taps on him.** Opening the menu cancels a tap
+  still waiting out its double-tap beat, and a tap while the menu stands
+  open only puts the menu away, so neither opens the speech bubble.
+  Mirrored in the WebUI companion and the GTK widget.

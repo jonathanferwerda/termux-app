@@ -228,13 +228,21 @@ public final class JawnCompanionOverlay {
     private static WindowManager.LayoutParams contextMenuParams;
     private static boolean contextMenuListening;
     private static String contextMenuStatus = "active";
+    private static String contextMenuSize = "medium";
     private static String contextMenuSurface = "webui";
     private static final String FALLBACK_MENU =
         "{\"ok\":1,\"listening\":0,\"surface\":\"webui\",\"groups\":["
-        + "{\"head\":\"Status\",\"items\":["
+        + "{\"head\":\"Activity\",\"items\":["
         + "{\"id\":\"status:active\",\"label\":\"Active\",\"kind\":\"radio\"},"
         + "{\"id\":\"status:calm\",\"label\":\"Calm\",\"kind\":\"radio\"},"
         + "{\"id\":\"status:idle\",\"label\":\"Idle\",\"kind\":\"radio\"}]},"
+        + "{\"head\":\"Size\",\"items\":["
+        + "{\"id\":\"size:small\",\"label\":\"Small\",\"kind\":\"radio\"},"
+        + "{\"id\":\"size:medium\",\"label\":\"Medium\",\"kind\":\"radio\"},"
+        + "{\"id\":\"size:large\",\"label\":\"Large\",\"kind\":\"radio\"},"
+        + "{\"id\":\"size:xl\",\"label\":\"Extra large\",\"kind\":\"radio\"},"
+        + "{\"id\":\"size:gigantic\",\"label\":\"Gigantic\",\"kind\":\"radio\"},"
+        + "{\"id\":\"size:humungous\",\"label\":\"Humungous\",\"kind\":\"radio\"}]},"
         + "{\"head\":\"Jawn\",\"items\":["
         + "{\"id\":\"surface:webui\",\"label\":\"WebUI Jawn\",\"kind\":\"radio\"},"
         + "{\"id\":\"surface:desktop\",\"label\":\"Desktop overlay\",\"kind\":\"radio\"}]},"
@@ -2678,6 +2686,13 @@ public final class JawnCompanionOverlay {
 
     private static void showContextMenu() {
         if (app == null || window == null) { return; }
+        /* Opening the menu is not a tap on him: a tap still waiting out its
+           double-tap beat must not pop the bubble under the menu. */
+        if (tapPending != null) {
+            ui.removeCallbacks(tapPending);
+            tapPending = null;
+        }
+        lastTapAt = 0;
         hideBubble();
         hideContextMenu();
         final Context context = app;
@@ -2716,6 +2731,11 @@ public final class JawnCompanionOverlay {
         try {
             JSONObject state = new JSONObject(stateRaw == null ? "{}" : stateRaw);
             contextMenuStatus = state.optString("status", "active");
+            String size = state.optString("size", "");
+            if (size.equals("small") || size.equals("medium") || size.equals("large")
+                    || size.equals("xl") || size.equals("gigantic") || size.equals("humungous")) {
+                contextMenuSize = size;
+            }
         } catch (Throwable ignored) { }
 
         LinearLayout root = new LinearLayout(app);
@@ -2817,6 +2837,7 @@ public final class JawnCompanionOverlay {
 
     private static boolean contextMenuChecked(String id) {
         if (id.startsWith("status:")) { return id.substring(7).equals(contextMenuStatus); }
+        if (id.startsWith("size:")) { return id.substring(5).equals(contextMenuSize); }
         if ("position:pin".equals(id)) { return System.currentTimeMillis() < manualUntil; }
         if ("surface:webui".equals(id)) { return !"desktop".equals(contextMenuSurface); }
         if ("surface:desktop".equals(id)) { return "desktop".equals(contextMenuSurface); }
@@ -2847,6 +2868,35 @@ public final class JawnCompanionOverlay {
             if (web != null) {
                 web.postDelayed(() -> { if (web != null) web.reload(); }, 500);
             }
+            return;
+        }
+        if (id.startsWith("size:")) {
+            final String next = id.substring(5);
+            contextMenuSize = next;
+            /* Immediate: resize the window now at the phone's size for the
+               name (the reading's mobile table), clamped like ready(). */
+            int[] dims = null;
+            if (next.equals("small")) { dims = new int[] {44, 53}; }
+            else if (next.equals("large")) { dims = new int[] {72, 86}; }
+            else if (next.equals("xl")) { dims = new int[] {96, 115}; }
+            else if (next.equals("gigantic")) { dims = new int[] {128, 154}; }
+            else if (next.equals("humungous")) { dims = new int[] {160, 192}; }
+            else { dims = new int[] {56, 67}; }
+            if (params != null && context != null) {
+                params.width = Math.max(1, dp(context, dims[0]));
+                params.height = Math.max(1, dp(context, dims[1]));
+                clamp(params, context);
+                update();
+            }
+            /* Then persist, and reload only once the post has landed: a
+               timed reload raced the post and re-read the old size. */
+            new Thread(() -> {
+                managerPost(context, "/manager/setting_setter",
+                    "app=health&setting=thejawn_companion_size&value=" + urlEncode(next));
+                if (web != null) {
+                    ui.post(() -> { if (web != null) web.reload(); });
+                }
+            }).start();
             return;
         }
         if ("position:pin".equals(id)) {
@@ -2923,6 +2973,12 @@ public final class JawnCompanionOverlay {
     // ---- the Guide conversation (a double tap) -----------------------------
 
     private static void tapFace() {
+        /* A tap while his menu stands open only puts the menu away; it is
+           not a tap on him and must not open the bubble. */
+        if (contextMenu != null) {
+            hideContextMenu();
+            return;
+        }
         long now = System.currentTimeMillis();
         if (now - lastTapAt < 320) {
             lastTapAt = 0;
