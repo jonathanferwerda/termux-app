@@ -1740,8 +1740,9 @@ public final class JawnCompanionOverlay {
             if (actionId == EditorInfo.IME_ACTION_SEND
                     || actionId == EditorInfo.IME_ACTION_DONE
                     || actionId == EditorInfo.IME_NULL) {
-                sendBubble();
-                return true;
+                // Only consume the IME action when a question really went
+                // out; an empty entry must not swallow the key.
+                return sendBubble();
             }
             return false;
         });
@@ -1854,6 +1855,7 @@ public final class JawnCompanionOverlay {
     }
 
     private static void hideBubble() {
+        bubbleGuideGeneration++;
         stopGuidePoll();
         if (bubble != null) {
             hideKeyboard(bubble);
@@ -1918,7 +1920,10 @@ public final class JawnCompanionOverlay {
         if (bubbleLess != null) { bubbleLess.setVisibility(View.GONE); }
         if (bubbleUp != null) { bubbleUp.setVisibility(View.GONE); }
         if (bubbleDown != null) { bubbleDown.setVisibility(View.GONE); }
-        if (bubbleAsk != null) { bubbleAsk.setEnabled(!bubbleBusy); }
+        // Ask is never disabled: while a turn is thinking, tapping it (or
+        // the IME send key) sends the new question and supersedes the old
+        // one, so a slow Guide can never lock the composer.
+        if (bubbleAsk != null) { bubbleAsk.setEnabled(true); }
         if (bubbleChatScroll != null) {
             bubbleChatScroll.post(() -> {
                 if (bubbleChatScroll != null) { bubbleChatScroll.fullScroll(View.FOCUS_DOWN); }
@@ -2028,14 +2033,29 @@ public final class JawnCompanionOverlay {
     }
 
     private static Runnable bubbleGuidePoll;
+    private static Runnable bubbleGuideWatchdog;
+    private static Runnable bubbleGuideHint;
     private static String bubbleGuideSaid = "";
     private static WebView bubbleGuidePage;
     private static long bubbleGuideDeadline;
+    // Every send (and hide) bumps this. Polls, watchdogs and native replies
+    // carry the generation they started with and are dropped when it no
+    // longer matches, so a superseded turn can never paint over a newer one
+    // or leave the bubble stuck in Thinking.
+    private static int bubbleGuideGeneration;
 
-    private static void sendBubble() {
-        if (bubbleInput == null || bubbleBusy) { return; }
+    /** Send the typed question. True when one went out. A send while a turn
+     *  is still thinking supersedes it: the page's own sequence discards the
+     *  old turn, and the generation discards any native reply still in flight. */
+    private static boolean sendBubble() {
+        if (bubbleInput == null) { return false; }
         String said = bubbleInput.getText().toString().trim();
-        if (said.isEmpty()) { return; }
+        if (said.isEmpty()) { return false; }
+        final int generation = ++bubbleGuideGeneration;
+        if (bubbleBusy) {
+            JawnLog.append("companion guide: new question supersedes the thinking turn");
+        }
+        stopGuidePoll();
         bubbleInput.setText("");
         // Shift the showing exchange up: the bubble keeps the pair before last.
         if (!bubbleYouValue.trim().isEmpty()) {
@@ -2046,15 +2066,34 @@ public final class JawnCompanionOverlay {
         bubbleReplyValue = "Thinking\u2026";
         bubbleChatOpen = true;
         bubbleBusy = true;
-        if (bubbleAsk != null) { bubbleAsk.setEnabled(false); }
         paintBubble();
         final Context context = app;
         final WebView page = managerPage;
+        // The still-thinking hint and the hard watchdog are posted before any
+        // page or network work, so they fire even when a callback never does.
+        bubbleGuideHint = () -> {
+            if (generation != bubbleGuideGeneration || bubble == null || !bubbleBusy) { return; }
+            if (bubbleReplyValue.startsWith("Thinking")) {
+                bubbleReplyValue = "Still thinking\u2026 You can type a new "
+                    + "question and tap Ask \u2014 it replaces this one.";
+                paintBubble();
+            }
+        };
+        bubbleGuideWatchdog = () -> {
+            if (generation != bubbleGuideGeneration) { return; }
+            JawnLog.append("companion guide: watchdog ended a stranded turn");
+            cancelPageBubbleTurn();
+            finishGuide("The Guide is taking too long. Type a new question, "
+                + "or tap \u2922 to open the conversation.", generation);
+        };
+        ui.postDelayed(bubbleGuideHint, 15000L);
+        ui.postDelayed(bubbleGuideWatchdog, 60000L);
         new Thread(() -> {
             String model = managerGuideModel(context);
             ui.post(() -> {
+                if (generation != bubbleGuideGeneration || bubble == null) { return; }
                 if (page == null) {
-                    askGuideNative(context, said, model);
+                    startAskGuideNative(context, said, model, generation);
                     return;
                 }
                 String js = "(function(){try{"
@@ -2063,47 +2102,78 @@ public final class JawnCompanionOverlay {
                     + "if(typeof thejawnBubbleChatClear==='function'){thejawnBubbleChatClear();}"
                     + "thejawnBubbleSend(" + JSONObject.quote(said) + ");"
                     + "return 'ok';}catch(e){return 'err';}})()";
-                page.evaluateJavascript(js, value -> {
-                    if (value != null && value.contains("ok")) {
-                        startGuidePoll(page, said);
-                    }
-                    else {
-                        askGuideNative(context, said, model);
-                    }
-                });
+                try {
+                    page.evaluateJavascript(js, value -> {
+                        if (generation != bubbleGuideGeneration || bubble == null) { return; }
+                        if (value != null && value.contains("ok")) {
+                            startGuidePoll(page, said, generation);
+                        }
+                        else {
+                            startAskGuideNative(context, said, model, generation);
+                        }
+                    });
+                } catch (Throwable t) {
+                    startAskGuideNative(context, said, model, generation);
+                }
             });
         }, "jawn-companion-guide").start();
+        return true;
+    }
+
+    /** Ends the page bubble turn this overlay started, by moving its
+     *  sequence past the in-flight turn: late replies check the sequence
+     *  and discard themselves. */
+    private static void cancelPageBubbleTurn() {
+        WebView page = bubbleGuidePage != null ? bubbleGuidePage : managerPage;
+        if (page == null) { return; }
+        try {
+            page.evaluateJavascript(
+                "(function(){try{thejawnBubbleChatSeq++;}catch(e){}})()", null);
+        } catch (Throwable ignored) { }
     }
 
     /** The page's own bubble turn has the full Guide: model, context, actions
      *  and the in-place chat. The native bubble only reads the reply it writes. */
-    private static void startGuidePoll(WebView page, String said) {
-        stopGuidePoll();
+    private static void startGuidePoll(WebView page, String said, int generation) {
         bubbleGuideSaid = said;
         bubbleGuidePage = page;
         bubbleGuideDeadline = System.currentTimeMillis() + 90000L;
         bubbleGuidePoll = new Runnable() {
             @Override public void run() {
+                if (generation != bubbleGuideGeneration) { return; }
                 if (bubble == null || bubbleGuidePage == null) {
                     bubbleGuidePoll = null;
                     return;
                 }
                 if (System.currentTimeMillis() > bubbleGuideDeadline) {
-                    finishGuide("The Guide did not answer. Double-tap to open the conversation.");
+                    cancelPageBubbleTurn();
+                    finishGuide("The Guide did not answer. Type a new question, "
+                        + "or tap \u2922 to open the conversation.", generation);
                     return;
                 }
-                bubbleGuidePage.evaluateJavascript(
-                    "(function(){var el=document.querySelector('#thejawn_companion .thejawn_bubble_chat .thejawn_bubble_reply');"
-                        + "return el?el.textContent:'';})()",
-                    value -> {
-                        String text = decodeJsString(value);
-                        if (!text.isEmpty() && !text.contains("Thinking")) {
-                            finishGuide(text);
-                        }
-                        else {
-                            ui.postDelayed(bubbleGuidePoll, 600);
-                        }
-                    });
+                try {
+                    bubbleGuidePage.evaluateJavascript(
+                        "(function(){var el=document.querySelector('#thejawn_companion .thejawn_bubble_chat .thejawn_bubble_reply');"
+                            + "return el?el.textContent:'';})()",
+                        value -> {
+                            if (generation != bubbleGuideGeneration || bubble == null) { return; }
+                            if (System.currentTimeMillis() > bubbleGuideDeadline) {
+                                cancelPageBubbleTurn();
+                                finishGuide("The Guide did not answer. Type a new "
+                                    + "question, or tap \u2922 to open the conversation.", generation);
+                                return;
+                            }
+                            String text = decodeJsString(value);
+                            if (!text.isEmpty() && !text.contains("Thinking")) {
+                                finishGuide(text, generation);
+                            }
+                            else {
+                                ui.postDelayed(bubbleGuidePoll, 600);
+                            }
+                        });
+                } catch (Throwable t) {
+                    ui.postDelayed(bubbleGuidePoll, 600);
+                }
             }
         };
         ui.postDelayed(bubbleGuidePoll, 600);
@@ -2114,17 +2184,25 @@ public final class JawnCompanionOverlay {
             ui.removeCallbacks(bubbleGuidePoll);
             bubbleGuidePoll = null;
         }
+        if (bubbleGuideWatchdog != null) {
+            ui.removeCallbacks(bubbleGuideWatchdog);
+            bubbleGuideWatchdog = null;
+        }
+        if (bubbleGuideHint != null) {
+            ui.removeCallbacks(bubbleGuideHint);
+            bubbleGuideHint = null;
+        }
         bubbleGuidePage = null;
         bubbleGuideSaid = "";
     }
 
-    private static void finishGuide(String reply) {
+    private static void finishGuide(String reply, int generation) {
+        if (generation != bubbleGuideGeneration) { return; }
         stopGuidePoll();
         if (bubble == null) { return; }
         bubbleReplyValue = reply == null ? "" : reply;
         bubbleChatOpen = true;
         bubbleBusy = false;
-        if (bubbleAsk != null) { bubbleAsk.setEnabled(true); }
         paintBubble();
         if (bubbleInput != null) { bubbleInput.requestFocus(); }
     }
@@ -2140,11 +2218,29 @@ public final class JawnCompanionOverlay {
 
     /** Fallback when the manager page is not up: the same acting turn over
      *  HTTP, with the selected model. It can say, but only the page can run
-     *  the browser actions. */
-    private static void askGuideNative(Context context, String said, String model) {
+     *  the browser actions. Runs on its own thread: the HTTP calls block for
+     *  up to 30s, and on the UI thread that froze the IME and the Ask button
+     *  solid. Callers must not invoke it on the main thread. */
+    private static void askGuideNative(Context context, String said, String model,
+                                       int generation) {
         String thread = "";
         try {
             JSONArray messages = new JSONArray();
+            // The exchange before this one rides along, so a follow-up asked
+            // on the fallback path still has its context.
+            if (!bubbleYouPrevValue.trim().isEmpty()) {
+                JSONObject prevYou = new JSONObject();
+                prevYou.put("role", "user");
+                prevYou.put("content", bubbleYouPrevValue);
+                messages.put(prevYou);
+                if (!bubbleReplyPrevValue.trim().isEmpty()
+                        && !bubbleReplyPrevValue.startsWith("Thinking")) {
+                    JSONObject prevReply = new JSONObject();
+                    prevReply.put("role", "assistant");
+                    prevReply.put("content", bubbleReplyPrevValue);
+                    messages.put(prevReply);
+                }
+            }
             JSONObject line = new JSONObject();
             line.put("role", "user");
             line.put("content", said);
@@ -2184,15 +2280,23 @@ public final class JawnCompanionOverlay {
         final String reply = answer;
         final String asked = said;
         ui.post(() -> {
-            if (bubble == null) { return; }
+            if (generation != bubbleGuideGeneration || bubble == null) { return; }
             bubbleYouValue = asked;
             bubbleReplyValue = reply;
             bubbleChatOpen = true;
             bubbleBusy = false;
-            if (bubbleAsk != null) { bubbleAsk.setEnabled(true); }
+            stopGuidePoll();
             paintBubble();
             if (bubbleInput != null) { bubbleInput.requestFocus(); }
         });
+    }
+
+    /** Off-thread entry to the native fallback, safe to call from the UI
+     *  thread (the page-null and evaluate-failure paths do). */
+    private static void startAskGuideNative(Context context, String said, String model,
+                                            int generation) {
+        new Thread(() -> askGuideNative(context, said, model, generation),
+            "jawn-companion-guide-native").start();
     }
 
     // ---- the listening view ------------------------------------------------

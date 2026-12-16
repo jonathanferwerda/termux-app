@@ -1,3 +1,20 @@
+## A thinking bubble can no longer lock its own composer (build 1460, 2026-12-16)
+
+- **Ask and the IME send key stay live while the Guide thinks.** The native
+  bubble used to set a busy flag, disable Ask and swallow the IME action
+  until the reply poll finished — and that poll only advanced while its
+  `evaluateJavascript` callbacks kept firing, so a slow or stranded turn
+  (a multi-step money lookup, a page reload) left "Thinking…" on screen
+  with every way to ask again dead. Each send now carries a generation:
+  a new question supersedes the thinking one (the page's chat sequence
+  discards the old turn; the generation discards late native replies). A
+  15s hint says the question can be replaced, and a 60s watchdog posted
+  before any page work ends the turn gracefully and cancels the page
+  turn's sequence, whatever callbacks never arrive. The native HTTP
+  fallback also moved off the UI thread — it used to block there for up
+  to 30s, freezing keyboard taps outright — and carries the previous
+  exchange so follow-ups keep their context on that path.
+
 ## The overlay comes home and opens with a canned greeting (build 1433, 2026-12-15)
 
 - **A displaced overlay returns to its ranked spots.** When an in-app window
