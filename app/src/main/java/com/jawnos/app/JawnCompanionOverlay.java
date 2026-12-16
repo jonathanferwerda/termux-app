@@ -136,18 +136,24 @@ public final class JawnCompanionOverlay {
     private static LinearLayout bubbleChat;
     private static TextView bubbleYou;
     private static TextView bubbleReply;
+    private static TextView bubbleYouPrev;
+    private static TextView bubbleReplyPrev;
     private static TextView bubbleOpen;
     private static TextView bubbleClose;
     private static LinearLayout bubbleActions;
     private static TextView bubbleAsk;
     private static TextView bubbleMore;
     private static TextView bubbleLess;
+    private static TextView bubbleUp;
+    private static TextView bubbleDown;
     private static EditText bubbleInput;
     private static WindowManager.LayoutParams bubbleParams;
     private static String bubbleSide = "above";
     private static String bubbleTextValue = "";
     private static String bubbleYouValue = "";
     private static String bubbleReplyValue = "";
+    private static String bubbleYouPrevValue = "";
+    private static String bubbleReplyPrevValue = "";
     private static boolean bubbleChatOpen;
     private static boolean bubbleBusy;
     private static int bubbleCardWidth;
@@ -1293,6 +1299,21 @@ public final class JawnCompanionOverlay {
         int maxBubble = Math.max(dp(app, 48), Math.round((cardW - dp(app, 26)) * 0.86f));
         bubbleChat = new LinearLayout(app);
         bubbleChat.setOrientation(LinearLayout.VERTICAL);
+        // The exchange before the last pair, above it (like the WebUI).
+        bubbleYouPrev = bubbleLine(COL_YOU);
+        bubbleYouPrev.setMaxWidth(maxBubble);
+        bubbleYouPrev.setGravity(Gravity.END);
+        LinearLayout.LayoutParams youPrevLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        youPrevLp.gravity = Gravity.END;
+        bubbleChat.addView(bubbleYouPrev, youPrevLp);
+        bubbleReplyPrev = bubbleLine(COL_THEM);
+        bubbleReplyPrev.setMaxWidth(maxBubble);
+        LinearLayout.LayoutParams replyPrevLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        replyPrevLp.gravity = Gravity.START;
+        replyPrevLp.topMargin = dp(app, 4);
+        bubbleChat.addView(bubbleReplyPrev, replyPrevLp);
         bubbleYou = bubbleLine(COL_YOU);
         bubbleYou.setMaxWidth(maxBubble);
         bubbleYou.setGravity(Gravity.END);
@@ -1370,6 +1391,19 @@ public final class JawnCompanionOverlay {
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lessLp.leftMargin = dp(app, 4);
         bubbleActions.addView(bubbleLess, lessLp);
+        // Thumbs mirror More/Less like the WebUI (hidden with them here).
+        bubbleUp = bubbleAction("👍");
+        bubbleUp.setVisibility(View.GONE);
+        LinearLayout.LayoutParams upLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        upLp.leftMargin = dp(app, 4);
+        bubbleActions.addView(bubbleUp, upLp);
+        bubbleDown = bubbleAction("👎");
+        bubbleDown.setVisibility(View.GONE);
+        LinearLayout.LayoutParams downLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        downLp.leftMargin = dp(app, 4);
+        bubbleActions.addView(bubbleDown, downLp);
         LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         actionsLp.topMargin = dp(app, 6);
@@ -1442,12 +1476,16 @@ public final class JawnCompanionOverlay {
         bubbleChat = null;
         bubbleYou = null;
         bubbleReply = null;
+        bubbleYouPrev = null;
+        bubbleReplyPrev = null;
         bubbleOpen = null;
         bubbleClose = null;
         bubbleActions = null;
         bubbleAsk = null;
         bubbleMore = null;
         bubbleLess = null;
+        bubbleUp = null;
+        bubbleDown = null;
         bubbleInput = null;
         bubbleParams = null;
         bubbleTextValue = "";
@@ -1474,10 +1512,20 @@ public final class JawnCompanionOverlay {
             bubbleReply.setText(bubbleReplyValue);
             bubbleReply.setVisibility(bubbleReplyValue.trim().isEmpty() ? View.GONE : View.VISIBLE);
         }
+        if (bubbleYouPrev != null) {
+            bubbleYouPrev.setText(bubbleYouPrevValue);
+            bubbleYouPrev.setVisibility(bubbleYouPrevValue.trim().isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (bubbleReplyPrev != null) {
+            bubbleReplyPrev.setText(bubbleReplyPrevValue);
+            bubbleReplyPrev.setVisibility(bubbleReplyPrevValue.trim().isEmpty() ? View.GONE : View.VISIBLE);
+        }
         if (bubbleInput != null) { bubbleInput.setVisibility(View.VISIBLE); }
         if (bubbleActions != null) { bubbleActions.setVisibility(View.VISIBLE); }
         if (bubbleMore != null) { bubbleMore.setVisibility(View.GONE); }
         if (bubbleLess != null) { bubbleLess.setVisibility(View.GONE); }
+        if (bubbleUp != null) { bubbleUp.setVisibility(View.GONE); }
+        if (bubbleDown != null) { bubbleDown.setVisibility(View.GONE); }
         if (bubbleAsk != null) { bubbleAsk.setEnabled(!bubbleBusy); }
         if (bubbleChatScroll != null) {
             bubbleChatScroll.post(() -> {
@@ -1597,6 +1645,11 @@ public final class JawnCompanionOverlay {
         String said = bubbleInput.getText().toString().trim();
         if (said.isEmpty()) { return; }
         bubbleInput.setText("");
+        // Shift the showing exchange up: the bubble keeps the pair before last.
+        if (!bubbleYouValue.trim().isEmpty()) {
+            bubbleYouPrevValue = bubbleYouValue;
+            bubbleReplyPrevValue = bubbleReplyValue;
+        }
         bubbleYouValue = said;
         bubbleReplyValue = "Thinking\u2026";
         bubbleChatOpen = true;
