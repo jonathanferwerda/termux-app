@@ -376,10 +376,7 @@ public final class JawnCompanionOverlay {
                                can read it, else active implies shown. */
                             boolean inputShown = true;
                             try {
-                                java.lang.reflect.Field f =
-                                    imm.getClass().getDeclaredField("mInputView");
-                                f.setAccessible(true);
-                                Object iv = f.get(imm);
+                                Object iv = inputViewOf(imm);
                                 if (iv instanceof View) {
                                     inputShown = ((View) iv).isShown();
                                 }
@@ -406,9 +403,31 @@ public final class JawnCompanionOverlay {
                 lastPolledIme = ime;
                 onManagerIme(ime);
             }
-            ui.postDelayed(this, 800);
+            /* Idle beats back off: while no keyboard is up there is nothing
+               to react to quickly, and an 800ms forever-poll is heat for
+               no benefit. A believed-open keyboard keeps the fast cadence
+               so the restore lands promptly. */
+            ui.postDelayed(this, ime > 0 ? 800L : 2500L);
         }
     };
+
+    private static java.lang.reflect.Field inputViewField;
+    private static boolean inputViewFieldTried;
+
+    private static Object inputViewOf(Object imm) {
+        try {
+            if (!inputViewFieldTried) {
+                inputViewFieldTried = true;
+                try {
+                    inputViewField = imm.getClass().getDeclaredField("mInputView");
+                    inputViewField.setAccessible(true);
+                } catch (Throwable ignored) { inputViewField = null; }
+            }
+            return inputViewField != null ? inputViewField.get(imm) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
 
     private static void startImePoll() {
         lastPolledIme = -1;
