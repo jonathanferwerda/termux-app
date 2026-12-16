@@ -1,3 +1,40 @@
+## Accessibility service groundwork and device bridge (build 1470, 2026-12-16)
+
+- **A configurable accessibility service, no ingestion yet.**
+  `JawnAccessibilityService` (`res/xml/jawn_accessibility.xml`, manifest entry
+  `.app.JawnAccessibilityService`) listens to window state/content changes,
+  ignores its own package (`com.jawnos`) and only captures apps named in its
+  config unless an explicit probe asks. Config lives in SharedPreferences
+  `jawn_accessibility` key `config`:
+  `{enabled, capture_text, screenshot_fallback, debounce_ms (default 600,
+  clamped 100..10000), max_nodes (default 400, clamped 50..2000),
+  keep_snapshots (default 10), apps:[{package, label, mode:
+  "ledger"|"transcript"|"selection"|"probe"}]}`. Events debounce per package
+  on the main looper, then a worker traverses the active window into bounded
+  nodes `{text, description, view_id, class, bounds, clickable, editable,
+  password}` (password nodes skipped, empty nodes omitted) and compact
+  deduplicated text capped ~12000 chars. Snapshots go to key `snapshots`
+  (text capped 8000) and status to key `status` (`last_at`, `last_package`,
+  `last_label`, `last_mode`, `event_count`, `last_error`). Screen text is
+  never logged. This only captures - no ingestion or readers are wired yet.
+- **DeviceService exposes the config and a probe.**
+  `accessibility.get` / `accessibility.status` return
+  `{service_connected, service_enabled, config, status, snapshots}` where
+  snapshots are summaries without full text (`at`, `package`, `label`,
+  `mode`, `window_title`, `line_count`, `preview` first 300 chars);
+  `accessibility.set` accepts `args.config` as a JSON object or JSON string,
+  normalizes/saves it and returns the same shape (live service refreshes its
+  info); `accessibility.open_settings` opens
+  `Settings.ACTION_ACCESSIBILITY_SETTINGS` and answers `{opened:true}`.
+  `accessibility.probe` dumps the active window regardless of the configured
+  app list as `{captured_at, service_connected, package, window_title,
+  line_count, text, nodes}`; when the service is off it answers `ok:true` with
+  `result:{service_connected:false, error:"service_not_enabled", ...}`, and a
+  window error is `result.error` (`no_active_window`). Optional args
+  `screenshot:true` (API 30+) adds `screenshot_b64` (JPEG) or
+  `screenshot_error` without dropping the node dump. The permissions screen
+  gains an "Accessibility service (read screens)" button.
+
 ## JawnOS can be the default assistant, and circle-to-see works anywhere (agent/assistant-circle)
 
 - **The assistant role.** `JawnAssistantService` (+ session/recognition

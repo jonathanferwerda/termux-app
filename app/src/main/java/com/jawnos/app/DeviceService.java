@@ -66,6 +66,7 @@ import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.provider.CallLog;
 import android.provider.ContactsContract;
+import android.provider.Settings;
 import android.provider.Telephony;
 import android.telephony.SmsManager;
 import android.media.AudioManager;
@@ -624,6 +625,43 @@ public class DeviceService extends Service {
                 reply.put("ok", true);
                 reply.put("result", fingerprint(request.optJSONObject("args")));
             }
+            // Screen-reading groundwork: configure and probe the accessibility
+            // service. No ingestion/readers are wired yet.
+            else if ("accessibility.get".equals(method) || "accessibility.status".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", accessibilityState());
+            }
+            else if ("accessibility.set".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                Object raw = args == null ? null : args.opt("config");
+                JSONObject config;
+                if (raw == null) {
+                    config = new JSONObject();
+                }
+                else if (raw instanceof JSONObject) {
+                    config = (JSONObject) raw;
+                }
+                else if (raw instanceof String) {
+                    String text = ((String) raw).trim();
+                    config = text.isEmpty() ? new JSONObject() : new JSONObject(text);
+                }
+                else {
+                    throw new IllegalArgumentException("config must be a JSON object or JSON string");
+                }
+                JawnAccessibilityService.setConfig(this, config);
+                reply.put("ok", true);
+                reply.put("result", accessibilityState());
+            }
+            else if ("accessibility.probe".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnAccessibilityService.probe(
+                    this, args == null ? new JSONObject() : args));
+            }
+            else if ("accessibility.open_settings".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", accessibilitySettings());
+            }
             else {
                 reply.put("ok", false);
                 reply.put("error", "unknown method");
@@ -638,6 +676,37 @@ public class DeviceService extends Service {
             } catch (Throwable ignored) {}
             return reply;
         }
+    }
+
+    /** Shared shape for accessibility.get / accessibility.set / accessibility.status. */
+    private JSONObject accessibilityState() {
+        JSONObject result = new JSONObject();
+        try {
+            result.put("service_connected", JawnAccessibilityService.isConnected());
+            result.put("service_enabled", JawnAccessibilityService.isEnabled(this));
+            result.put("config", JawnAccessibilityService.getConfig(this));
+            result.put("status", JawnAccessibilityService.status(this));
+            result.put("snapshots", JawnAccessibilityService.snapshotSummaries(this));
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "accessibility state failed", t);
+        }
+        return result;
+    }
+
+    private JSONObject accessibilitySettings() {
+        JSONObject result = new JSONObject();
+        try {
+            Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            result.put("opened", true);
+        } catch (Throwable t) {
+            try {
+                result.put("opened", false);
+                result.put("error", String.valueOf(t.getMessage()));
+            } catch (Throwable ignored) {}
+        }
+        return result;
     }
 
     /** The termux-battery-status shape, so a caller's parsing does not change. */

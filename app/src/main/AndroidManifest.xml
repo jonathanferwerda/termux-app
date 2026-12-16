@@ -725,6 +725,18 @@
             android:foregroundServiceType="microphone|connectedDevice"
             android:stopWithTask="false" />
 
+        <!-- Screen-reading groundwork: captures the active window's node tree
+             for apps the Configure pill lists, keeps a short snapshot ring and
+             serves DeviceService accessibility.* probes. No ingestion/readers
+             are wired yet. -->
+        <service android:name=".app.JawnAccessibilityService"
+            android:label="JawnOS accessibility"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/jawn_accessibility" />
+        </service>
+
         <!-- Reads the shade for termux-notification-list; connects only after
              the person grants Notification access. -->
         <service

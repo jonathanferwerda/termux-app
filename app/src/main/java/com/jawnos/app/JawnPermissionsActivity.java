@@ -90,6 +90,11 @@ public class JawnPermissionsActivity extends Activity {
                 open(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS, null);
             }
         });
+        add(ll, "Accessibility service (read screens)", new Runnable() {
+            public void run() {
+                open(Settings.ACTION_ACCESSIBILITY_SETTINGS, null);
+            }
+        });
         add(ll, "Location: allow all the time", new Runnable() {
             public void run() { requestBackgroundLocation(); }
         });
@@ -244,7 +249,9 @@ public class JawnPermissionsActivity extends Activity {
               .append('\n');
         }
         String flat = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
-        sb.append("notification access: ").append(flat != null && flat.contains(getPackageName()) ? "granted" : "missing");
+        sb.append("notification access: ").append(flat != null && flat.contains(getPackageName()) ? "granted" : "missing").append('\n');
+        sb.append("accessibility service: ")
+          .append(JawnAccessibilityService.isEnabled(this) ? "granted" : "missing");
         status.setText(sb.toString());
     }
 

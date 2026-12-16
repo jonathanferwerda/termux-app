@@ -44,6 +44,10 @@
     <string name="clock_alarm_fullscreen_permission">Allow over lock screen</string>
     <string name="clock_alarm_overlay_permission">Allow the alarm screen</string>
 
+    <!-- JawnOS accessibility service (screen reading groundwork) -->
+    <string name="jawn_accessibility_label">JawnOS accessibility</string>
+    <string name="jawn_accessibility_description">JawnOS reads the text of apps you configure for the Configure pill and on-device probes. Screen text is kept in a short local ring buffer and never logged.</string>
+
     <!-- Termux RUN_COMMAND permission -->
     <string name="permission_run_command_label">Run commands in &TERMUX_APP_NAME; environment</string>
     <string name="permission_run_command_description">execute arbitrary commands within &TERMUX_APP_NAME;
