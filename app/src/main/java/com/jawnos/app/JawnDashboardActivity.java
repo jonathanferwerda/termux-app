@@ -74,6 +74,9 @@ public class JawnDashboardActivity extends Activity {
     // not read as a person turning auto-connect on (which would start the tunnel).
     private boolean tailnetSwitchSyncing = false;
     private static final int REQ_VPN = 0x4A41;
+    private static final int REQ_ASSISTANT = 0x4A42;
+    private static final int REQ_CIRCLE = 0x4A43;
+    private TextView assistantState;
     /** The version whose permission audit has already run (see onResume). */
     private static final String KEY_AUDITED_VERSION = "audited_version_code";
     private long startRequestedAt = 0;
@@ -150,6 +153,30 @@ public class JawnDashboardActivity extends Activity {
             }
         });
         fullButton(keyboard, "Choose JawnOS autofill", false, () -> openAutofillSettings());
+
+        // ---- assistant ----
+        // JawnOS as the default digital assistant (replacing e.g. Firefox/
+        // Google as the long-press-home app) plus the circle-to-search
+        // surface. The role dialog is the system's; nothing is taken silently.
+        LinearLayout assistant = card(root, "Assistant");
+        assistantState = new TextView(this);
+        assistantState.setTextColor(DIM);
+        assistantState.setTextSize(13);
+        assistantState.setPadding(dp(2), dp(2), 0, dp(8));
+        assistant.addView(assistantState);
+        fullButton(assistant, "Set JawnOS as assistant", true, () -> {
+            String st = JawnAssistantRole.status(this);
+            if ("yes".equals(st)) { toast("JawnOS is already the assistant"); }
+            else if ("unavailable".equals(st)) { JawnAssistantRole.openSettings(this); }
+            else { JawnAssistantRole.request(this, REQ_ASSISTANT); }
+        });
+        fullButton(assistant, "Circle to search", false, () -> {
+            try {
+                startActivityForResult(new Intent(self, JawnCircleActivity.class), REQ_CIRCLE);
+            } catch (Throwable t) {
+                toast("Circle surface unavailable: " + t);
+            }
+        });
 
         // ---- bluetooth ----
         LinearLayout ble = card(root, "Bluetooth");
@@ -407,6 +434,15 @@ public class JawnDashboardActivity extends Activity {
             if (resultCode == RESULT_OK) startTailnet();
             else toast("Tailnet permission was not granted");
         }
+        if (requestCode == REQ_ASSISTANT) {
+            refreshAssistantState();
+            toast("JawnOS assistant: " + JawnAssistantRole.status(this));
+        }
+        if (requestCode == REQ_CIRCLE && resultCode == RESULT_OK && data != null) {
+            // The circle activity captures and looks itself (it is the
+            // foreground surface); this result is its account of the box.
+            toast("Circled: " + data.getStringExtra(JawnCircleActivity.EXTRA_SHAPE));
+        }
     }
 
     // ---- the look ----
@@ -543,6 +579,7 @@ public class JawnDashboardActivity extends Activity {
         super.onResume();
         syncTailnetSwitch();
         refreshTailnetStatus();
+        refreshAssistantState();
         resumed = true;
         updateEnvStatus();
         auditPermissionsAfterUpdate();
@@ -552,6 +589,15 @@ public class JawnDashboardActivity extends Activity {
         // back when the user wants it running, so "not running" never waits on
         // a manual Start.
         JawnLauncher.selfTest(this);
+    }
+
+    private void refreshAssistantState() {
+        if (assistantState == null) { return; }
+        String st = JawnAssistantRole.status(this);
+        assistantState.setText("Assistant role: " + st
+            + ("yes".equals(st) ? " — long-press Home speaks to Jawn"
+               : "unavailable".equals(st) ? " — this device does not offer the role"
+               : " — set JawnOS to replace the current default (e.g. Firefox)"));
     }
 
     protected void onPause() {

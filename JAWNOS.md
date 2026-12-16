@@ -1,3 +1,27 @@
+## JawnOS can be the default assistant, and circle-to-see works anywhere (agent/assistant-circle)
+
+- **The assistant role.** `JawnAssistantService` (+ session/recognition
+  services, `res/xml/voice_interaction_service.xml`) makes JawnOS listable
+  as Android's digital assistant app, beside the incumbent (e.g. Firefox
+  on the S24 FE). The dashboard's new Assistant card shows the role state
+  (`JawnAssistantRole`) and asks through the system role dialog — nothing
+  is taken silently. Invocation (`ACTION_ASSIST`, the session's
+  `onShow`, or the recognition stub) lands in `JawnAssistantActivity`,
+  which shows the companion overlay and opens its conversation via the
+  new public `JawnCompanionOverlay.converseFromAssistant()`; a screenshot
+  the system hands the session is looked at via `lookAtAssistScreenshot`.
+  Listening itself stays in the overlay/WebUI recorder — the recognition
+  service only routes there.
+- **Circle anywhere, not just in the WebUI.** The face-drag circle used to
+  snapshot only the manager WebView (`page.draw()`), so circled from
+  another app it looked at our hidden page. It now checks the page is
+  actually on screen and otherwise falls back to `JawnScreenCapture`
+  (MediaProjection, consent hosted by `JawnCapturePermissionActivity`),
+  cropping/masking the frame in `lookAtScreenCrop`. The dashboard's
+  "Circle to search" launches the new full-screen `JawnCircleActivity`,
+  which captures the app underneath on completion and looks at the
+  circled crop. Secure/DRM surfaces capture black, as everywhere.
+
 ## A superseded answer cannot land twice (build 1465, 2026-12-16)
 
 - **The mirror paints only fresh replies.** Its pair-change test fired the
