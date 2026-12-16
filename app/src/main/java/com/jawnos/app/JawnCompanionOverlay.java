@@ -261,38 +261,45 @@ public final class JawnCompanionOverlay {
                     managerPage.getRootView().getWindowVisibleDisplayFrame(vr);
                     int fromFrame = display(app)[1] - vr.bottom;
                     if (fromFrame > dp(app, 50)) { ime = Math.max(ime, fromFrame); }
-                    if (android.os.Build.VERSION.SDK_INT >= 30) {
-                        android.view.WindowInsets ri =
-                            managerPage.getRootView().getRootWindowInsets();
-                        if (ri != null && ri.isVisible(android.view.WindowInsets.Type.ime())) {
-                            ime = Math.max(ime,
-                                ri.getInsets(android.view.WindowInsets.Type.ime()).bottom);
-                        }
-                        /* From the activity's own context the current
-                           window metrics carry the IME insets; from this
-                           service context they do not. */
-                        try {
-                            Context actx = managerPage.getContext();
-                            WindowManager awm = (WindowManager) actx.getSystemService(
-                                Context.WINDOW_SERVICE);
-                            android.view.WindowInsets ai =
-                                awm.getCurrentWindowMetrics().getWindowInsets();
-                            if (ai != null) {
-                                if (ai.isVisible(android.view.WindowInsets.Type.ime())) {
-                                    ime = Math.max(ime,
-                                        ai.getInsets(android.view.WindowInsets.Type.ime()).bottom);
-                                }
-                                JawnLog.append("companion ime-poll: actVis="
-                                    + ai.isVisible(android.view.WindowInsets.Type.ime())
-                                    + " actRaw=" + ai.getInsets(android.view.WindowInsets.Type.ime()).bottom
-                                    + " actIgn=" + ai.getInsetsIgnoringVisibility(
-                                        android.view.WindowInsets.Type.ime()).bottom
-                                    + " chosen=" + ime);
-                            }
-                        } catch (Throwable ignored) { }
+                }
+            } catch (Throwable ignored) { }
+            try {
+                if (managerPage != null && managerPage.getRootView() != null
+                        && android.os.Build.VERSION.SDK_INT >= 30) {
+                    android.view.WindowInsets ri =
+                        managerPage.getRootView().getRootWindowInsets();
+                    if (ri != null && ri.isVisible(android.view.WindowInsets.Type.ime())) {
+                        ime = Math.max(ime,
+                            ri.getInsets(android.view.WindowInsets.Type.ime()).bottom);
                     }
                 }
             } catch (Throwable ignored) { }
+            /* From the activity's own context the current window metrics
+               carry the IME insets; from this service context they do not. */
+            try {
+                if (managerPage != null && android.os.Build.VERSION.SDK_INT >= 30) {
+                    Context actx = managerPage.getContext();
+                    WindowManager awm = (WindowManager) actx.getSystemService(
+                        Context.WINDOW_SERVICE);
+                    android.view.WindowInsets ai =
+                        awm.getCurrentWindowMetrics().getWindowInsets();
+                    if (ai != null) {
+                        if (ai.isVisible(android.view.WindowInsets.Type.ime())) {
+                            ime = Math.max(ime,
+                                ai.getInsets(android.view.WindowInsets.Type.ime()).bottom);
+                        }
+                        JawnLog.append("companion ime-poll: actVis="
+                            + ai.isVisible(android.view.WindowInsets.Type.ime())
+                            + " actRaw=" + ai.getInsets(android.view.WindowInsets.Type.ime()).bottom
+                            + " actIgn=" + ai.getInsetsIgnoringVisibility(
+                                android.view.WindowInsets.Type.ime()).bottom
+                            + " mgrPage=" + (managerPage != null)
+                            + " chosen=" + ime);
+                    }
+                }
+            } catch (Throwable t) {
+                try { JawnLog.append("companion ime-poll: err " + t); } catch (Throwable ignored) { }
+            }
             if (ime != lastPolledIme) {
                 lastPolledIme = ime;
                 onManagerIme(ime);
