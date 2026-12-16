@@ -213,9 +213,20 @@ public final class JawnCompanionOverlay {
      *  blurred): mark the estimate dismissed and forward 0 so the
      *  restore to his pre-keyboard spot actually fires and sticks. */
     private static void probeFocusedFieldGone() {
+        probeFocusedField(false);
+    }
+
+    /** Rearm form of the probe: while an estimate dismissal stands that a
+     *  focus-gone probe caused, ask again — a visible field focused ('1')
+     *  is a new keyboard episode, so the dismissal clears and the estimate
+     *  may dodge again. Without this a dismissal learned in one episode
+     *  (search cancelled) suppresses every later dodge on devices where
+     *  the estimate is the only reporting source. */
+    private static void probeFocusedField(final boolean rearm) {
         final WebView page = managerPage;
         if (page == null) { return; }
         pollFocusQueryPending = true;
+        pollFocusQueryAt = android.os.SystemClock.uptimeMillis();
         try {
             page.evaluateJavascript(
                 "(function(){var a=document.activeElement;"
@@ -236,12 +247,23 @@ public final class JawnCompanionOverlay {
                 value -> {
                     pollFocusQueryPending = false;
                     try {
+                        if (value == null) { return; }
+                        if (rearm) {
+                            if (value.trim().equals("\"1\"")
+                                    && dismissedByFocusGone && web != null) {
+                                imeDismissed = false;
+                                dismissedByFocusGone = false;
+                                lastPolledIme = -1;
+                            }
+                            return;
+                        }
                         /* Only an exact '0' undodges: a null/error reply
                            keeps the dodge (fail open to the old behaviour). */
-                        if (value == null || !value.trim().equals("\"0\"")) { return; }
+                        if (!value.trim().equals("\"0\"")) { return; }
                         if (facePreImeY == null || imeDodgeSuppressed
                                 || draggingNow || web == null) { return; }
                         imeDismissed = true;
+                        dismissedByFocusGone = true;
                         lastPolledIme = 0;
                         onManagerIme(0);
                     } catch (Throwable ignored) { }
@@ -379,11 +401,18 @@ public final class JawnCompanionOverlay {
      *  or back) while the field keeps focus, so the poll's IMM estimate
      *  must not re-dodge him until the keyboard next opens. */
     private static volatile boolean imeDismissed;
+    /** The standing dismissal was learned by a focus probe seeing no field
+     *  focused. Only such a dismissal may be rearmed by a later probe
+     *  seeing a field focused again (a new episode); a dismissal learned
+     *  with the field still focused (back/chevron, frame) must stick until
+     *  a real opening signal, or the estimate resurrects the zone. */
+    private static volatile boolean dismissedByFocusGone;
     /** The poll's visible-display-frame source has proved it can see the
      *  keyboard on this device (the frame shrank for it at least once). */
     private static boolean pollSawFrameUp;
     /** A focus-probe reply from the manager page is still in flight. */
     private static boolean pollFocusQueryPending;
+    private static long pollFocusQueryAt;
 
     /* IME animation progress on the manager decor view. Chromium claims
        this callback for itself, so the poll re-arms it every beat; the
@@ -409,14 +438,14 @@ public final class JawnCompanionOverlay {
                     } catch (Throwable ignored2) { }
                 }
                 lastAnimIme = v;
-                if (v > 50) { imeDismissed = false; }
+                if (v > 50) { imeDismissed = false; dismissedByFocusGone = false; }
                 onManagerIme(v);
                 return insets;
             }
 
             @Override
             public void onEnd(android.view.WindowInsetsAnimation animation) {
-                if (lastAnimIme < 50) { imeDismissed = true; }
+                if (lastAnimIme < 50) { imeDismissed = true; dismissedByFocusGone = false; }
                 onManagerIme(lastAnimIme < 50 ? 0 : lastAnimIme);
             }
         };
@@ -526,12 +555,14 @@ public final class JawnCompanionOverlay {
                                     if (!authoritativeUp && pollSawFrameUp
                                             && facePreImeY != null) {
                                         imeDismissed = true;
+                                        dismissedByFocusGone = false;
                                     } else {
                                         ime = Math.max(ime, Math.round(display(app)[1] * 0.40f));
                                     }
                                 }
                             } else {
                                 imeDismissed = false;
+                                dismissedByFocusGone = false;
                                 pollSawFrameUp = false;
                             }
                         } catch (Throwable ignored) { }
@@ -545,10 +576,25 @@ public final class JawnCompanionOverlay {
                While he stands dodged on the estimate alone, probe the page:
                no visible text field focused means the keyboard episode is
                over even if no seeing source ever reported it. */
+            /* A probe reply that never lands must not wedge the probe (or
+               the rearm below) for the rest of the session. */
+            if (pollFocusQueryPending
+                    && android.os.SystemClock.uptimeMillis() - pollFocusQueryAt >= 3000L) {
+                pollFocusQueryPending = false;
+            }
+            boolean probeBusy = pollFocusQueryPending;
             if (ime > 0 && !authoritativeUp && facePreImeY != null
-                    && !imeDodgeSuppressed && !pollFocusQueryPending
+                    && !imeDodgeSuppressed && !probeBusy
                     && managerPage != null) {
                 probeFocusedFieldGone();
+            }
+            /* Rearm: a focus-gone dismissal from an earlier episode must
+               not suppress every later dodge. While it stands and no dodge
+               is in flight, probe for a newly focused field. */
+            else if (imeDismissed && dismissedByFocusGone
+                    && facePreImeY == null && !probeBusy
+                    && managerPage != null) {
+                probeFocusedField(true);
             }
             /* Re-arming the decor animation callback every idle beat churns
                insets dispatches (and heat); only arm while a keyboard
@@ -624,7 +670,7 @@ public final class JawnCompanionOverlay {
                                     ign = insets.getInsetsIgnoringVisibility(
                                         android.view.WindowInsets.Type.ime()).bottom;
                                 } catch (Throwable ignored) { }
-                                if (raw > 50) { imeDismissed = false; }
+                                if (raw > 50) { imeDismissed = false; dismissedByFocusGone = false; }
                                 onManagerIme(vis ? raw : Math.max(0, ign));
                             } catch (Throwable ignored) { }
                             return insets;
@@ -644,7 +690,7 @@ public final class JawnCompanionOverlay {
                                    (chevron/back), so the poll's focused-field
                                    estimate must not resurrect the keyboard
                                    zone over a field that keeps focus. */
-                                if (ime < 50) { imeDismissed = true; }
+                                if (ime < 50) { imeDismissed = true; dismissedByFocusGone = false; }
                                 onManagerIme(ime);
                             } catch (Throwable ignored) { }
                         }
@@ -2367,8 +2413,14 @@ public final class JawnCompanionOverlay {
     // painting every change (each tool step, each streamed line, each
     // panel follow-up) until the bubble closes.
     private static Runnable bubbleMirrorPoll;
-    private static String mirrorLastPagePair = "";
-    private static String mirrorLastPanelPair = "";
+    // Last reply text/index each source showed. A source is only painted
+    // when its REPLY changes: the panel appends the person's line a beat
+    // before the guide's, so a pair-change test alone would paint the
+    // previous answer under the new question — the repeat users saw.
+    private static String mirrorLastPageReply = "";
+    private static String mirrorLastPanelReply = "";
+    private static int mirrorLastPanelGuideIdx = -1;
+    private static String mirrorLastPanelUser = "";
 
     private static void startBubbleMirror() {
         if (bubbleMirrorPoll != null) { return; }
@@ -2388,12 +2440,12 @@ public final class JawnCompanionOverlay {
                     + "out.byou=b?((b.querySelector('.thejawn_bubble_you')||{}).textContent||''):'';"
                     + "out.breply=b?((b.querySelector('.thejawn_bubble_reply')||{}).textContent||''):'';"
                     + "var ps=document.querySelectorAll('.assistant_view');var p=ps.length?ps[ps.length-1]:null;"
-                    + "out.puser='';out.pguide='';"
+                    + "out.puser='';out.pguide='';out.pguideidx=-1;"
                     + "if(p){var bs=p.querySelectorAll('.chat_bubble');"
                     + "for(var i=bs.length-1;i>=0;i--){var el=bs[i];var row=el.parentElement;"
                     + "var flex=row?(row.style.justifyContent||''):'';"
                     + "if(!out.puser&&flex==='flex-end'){out.puser=el.textContent||'';}"
-                    + "else if(!out.pguide&&flex!=='flex-end'){out.pguide=el.textContent||'';}"
+                    + "else if(!out.pguide&&flex!=='flex-end'){out.pguide=el.textContent||'';out.pguideidx=i;}"
                     + "if(out.puser&&out.pguide){break;}}}"
                     + "return JSON.stringify(out);}catch(e){return '{}';}})()";
                 try {
@@ -2424,24 +2476,36 @@ public final class JawnCompanionOverlay {
         } catch (Throwable t) {
             return;
         }
-        String byou = snap.optString("byou", "");
+        String byou = snap.optString("byou", "").trim();
         String breply = snap.optString("breply", "");
-        String puser = snap.optString("puser", "");
+        String puser = snap.optString("puser", "").trim();
         String pguide = snap.optString("pguide", "");
-        String pagePair = byou + "\u0000" + breply;
-        String panelPair = puser + "\u0000" + pguide;
-        boolean pageChanged = !pagePair.equals(mirrorLastPagePair);
-        boolean panelChanged = !panelPair.equals(mirrorLastPanelPair);
-        mirrorLastPagePair = pagePair;
-        mirrorLastPanelPair = panelPair;
-        if (pageChanged && !breply.isEmpty() && !breply.contains("Thinking")) {
+        int pguideIdx = snap.optInt("pguideidx", -1);
+        boolean pageReal = !breply.trim().isEmpty()
+            && !breply.contains("Thinking") && !breply.contains("Still thinking");
+        boolean pageNewReply = pageReal && !breply.equals(mirrorLastPageReply);
+        boolean panelReal = !pguide.trim().isEmpty();
+        // A new guide node (even with identical text) counts; a new user
+        // line above the old guide node does not.
+        boolean panelNewReply = panelReal
+            && (!pguide.equals(mirrorLastPanelReply) || pguideIdx != mirrorLastPanelGuideIdx);
+        boolean panelUserNew = !puser.isEmpty() && !puser.equals(mirrorLastPanelUser);
+        mirrorLastPageReply = breply;
+        mirrorLastPanelReply = pguide;
+        mirrorLastPanelGuideIdx = pguideIdx;
+        mirrorLastPanelUser = puser;
+        if (pageNewReply) {
             applyMirrorPair(byou, breply);
         }
-        else if (panelChanged && !pguide.isEmpty()) {
-            applyMirrorPair(puser, pguide);
+        else if (panelNewReply
+                && (!bubbleBusy || puser.equals(bubbleYouValue.trim()))) {
+            // While a native turn owns the bubble, a late panel answer to
+            // an older question must not paint over it.
+            applyMirrorPair(puser.isEmpty() ? bubbleYouValue : puser, pguide);
         }
-        else if (panelChanged && !puser.isEmpty() && !puser.equals(bubbleYouValue)) {
+        else if (!bubbleBusy && panelUserNew && !puser.equals(bubbleYouValue.trim())) {
             // The panel heard the person; its answer has not landed yet.
+            // Show thinking under the new line, never the previous answer.
             applyMirrorPair(puser, "Thinking\u2026");
         }
     }

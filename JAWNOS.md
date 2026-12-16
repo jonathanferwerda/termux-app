@@ -1020,3 +1020,17 @@
   its flag resets when the IMM goes inactive, the probe requires an exact
   `'0'` reply, and the poll re-forwards 0 to a dodge left in flight so
   automatic moves are never blocked indefinitely.
+
+## Deltas round X+40 (keyboard dodge: a dismissal cannot outlive its episode)
+
+- **Regression repair.** A dismissal learned in one keyboard episode
+  (the focus probe seeing no field focused, e.g. search cancelled) stayed
+  set and suppressed the poll estimate — on-device the only reporting
+  source — in every later episode, so he stopped dodging from the second
+  opening on. Dismissals now remember how they were learned
+  (`dismissedByFocusGone`): a focus-gone dismissal is rearmed by a later
+  probe seeing a field focused again, while a dismissal learned with the
+  field still focused (back/chevron, frame, animation end) sticks until
+  a real opening signal, so the estimate cannot resurrect the zone. A
+  probe reply that never lands times out after 3s instead of wedging the
+  probe for the session.
