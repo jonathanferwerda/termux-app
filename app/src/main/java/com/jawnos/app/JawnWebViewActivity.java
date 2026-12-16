@@ -1331,7 +1331,7 @@ public class JawnWebViewActivity extends Activity {
                 WindowCompat.getInsetsController(getWindow(), decor);
             if (JawnLauncher.areSystemBarsShown(this)) {
                 ctl.setSystemBarsBehavior(
-                    WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_BARS_BY_TOUCH);
                 ctl.show(WindowInsetsCompat.Type.systemBars());
                 decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
             } else {
