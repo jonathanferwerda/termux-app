@@ -236,7 +236,9 @@ public final class JawnCompanionOverlay {
                 value -> {
                     pollFocusQueryPending = false;
                     try {
-                        if (value == null || value.indexOf('1') >= 0) { return; }
+                        /* Only an exact '0' undodges: a null/error reply
+                           keeps the dodge (fail open to the old behaviour). */
+                        if (value == null || !value.trim().equals("\"0\"")) { return; }
                         if (facePreImeY == null || imeDodgeSuppressed
                                 || draggingNow || web == null) { return; }
                         imeDismissed = true;
@@ -264,6 +266,11 @@ public final class JawnCompanionOverlay {
     private static boolean voiceRequested;
     private static boolean voiceListening;
     private static boolean voiceFallback;
+    // Double-tap converse: unlike a one-shot Ask, the mic reopens after each
+    // answer until a second double tap, the bubble close, or "bye jawn".
+    // Kept separate from voiceRequested so it survives the thinking gap
+    // between turns.
+    private static boolean voiceConverse;
     private static Runnable voiceFallbackTimeout;
     // A person's own stop must not be reported as "I did not catch that": the
     // recogniser often answers stopListening() with a no-speech error.
@@ -507,13 +514,17 @@ public final class JawnCompanionOverlay {
                                     && imm.isActive(managerPage)) {
                                 if (!imeDismissed) {
                                     /* The frame source has seen this keyboard
-                                       up before and now reports the glass
-                                       whole while every seeing source is
-                                       clear: the keys are gone (back/chevron
-                                       dismissal leaves the field focused, so
-                                       the estimate alone would resurrect the
-                                       zone and undo the restore). */
-                                    if (!authoritativeUp && pollSawFrameUp) {
+                                       up and now reports the glass whole while
+                                       every seeing source is clear: the keys
+                                       are gone (back/chevron dismissal leaves
+                                       the field focused, so the estimate alone
+                                       would resurrect the zone and undo the
+                                       restore). Only ever an undodge: gated on
+                                       a dodge already in flight, so it can
+                                       never suppress the estimate before the
+                                       first dodge of an episode. */
+                                    if (!authoritativeUp && pollSawFrameUp
+                                            && facePreImeY != null) {
                                         imeDismissed = true;
                                     } else {
                                         ime = Math.max(ime, Math.round(display(app)[1] * 0.40f));
@@ -521,6 +532,7 @@ public final class JawnCompanionOverlay {
                                 }
                             } else {
                                 imeDismissed = false;
+                                pollSawFrameUp = false;
                             }
                         } catch (Throwable ignored) { }
                     }
@@ -545,6 +557,11 @@ public final class JawnCompanionOverlay {
             if (ime != lastPolledIme) {
                 lastPolledIme = ime;
                 onManagerIme(ime);
+            }
+            else if (ime == 0 && facePreImeY != null && !imeDodgeSuppressed) {
+                /* Belt and braces: a dodge left in flight (its restore beat
+                   raced a drag) would block automatic moves indefinitely. */
+                onManagerIme(0);
             }
             /* Idle beats back off: while no keyboard is up there is nothing
                to react to quickly, and an 800ms forever-poll is heat for
@@ -1691,6 +1708,7 @@ public final class JawnCompanionOverlay {
     private static void showBubble() {
         if (app == null || window == null) { return; }
         if (bubble != null) {
+            startBubbleMirror();
             focusBubbleInput();
             return;
         }
@@ -1829,8 +1847,26 @@ public final class JawnCompanionOverlay {
             return false;
         });
         // Ask beside the entry, not under it; verdicts stay in the row below.
+        // With words typed it sends them; empty, it is a one-shot voice
+        // listener (the ring shows while it hears, the phrase goes through
+        // the bubble's own send path, and it stops). Double-tap is the
+        // conversational form that keeps listening after each answer.
         bubbleAsk = bubbleAction("Ask");
-        bubbleAsk.setOnClickListener(v -> sendBubble());
+        bubbleAsk.setOnClickListener(v -> {
+            String typed = bubbleInput == null ? ""
+                : bubbleInput.getText().toString().trim();
+            boolean hearing = voiceRequested || voiceListening || voiceFallback;
+            if (hearing && typed.isEmpty()) {
+                stopNativeListening();
+                return;
+            }
+            if (!typed.isEmpty()) {
+                sendBubble();
+                return;
+            }
+            voiceConverse = false;
+            startNativeListening();
+        });
         LinearLayout bubbleComposer = new LinearLayout(app);
         bubbleComposer.setOrientation(LinearLayout.HORIZONTAL);
         bubbleComposer.setGravity(Gravity.CENTER_VERTICAL);
@@ -1916,6 +1952,7 @@ public final class JawnCompanionOverlay {
             root.post(() -> {
                 if (bubble != root) { return; }
                 placeBubble();
+                startBubbleMirror();
                 focusBubbleInput();
             });
         } catch (Throwable t) {
@@ -1938,7 +1975,9 @@ public final class JawnCompanionOverlay {
 
     private static void hideBubble() {
         bubbleGuideGeneration++;
+        voiceConverse = false;
         stopGuidePoll();
+        stopBubbleMirror();
         if (bubble != null) {
             hideKeyboard(bubble);
             if (window != null) {
@@ -2166,7 +2205,7 @@ public final class JawnCompanionOverlay {
             JawnLog.append("companion guide: watchdog ended a stranded turn");
             cancelPageBubbleTurn();
             finishGuide("The Guide is taking too long. Type a new question, "
-                + "or tap \u2922 to open the conversation.", generation);
+                + "or tap \u2922 to open the conversation.", generation, false);
         };
         ui.postDelayed(bubbleGuideHint, 15000L);
         ui.postDelayed(bubbleGuideWatchdog, 60000L);
@@ -2216,8 +2255,13 @@ public final class JawnCompanionOverlay {
 
     /** The page's own bubble turn has the full Guide: model, context, actions
      *  and the in-place chat. The native bubble only reads the reply it writes. */
+    private static String bubbleGuideLastText = "";
+    private static int bubbleGuideStable;
+
     private static void startGuidePoll(WebView page, String said, int generation) {
         bubbleGuideSaid = said;
+        bubbleGuideLastText = "";
+        bubbleGuideStable = 0;
         bubbleGuidePage = page;
         bubbleGuideDeadline = System.currentTimeMillis() + 90000L;
         bubbleGuidePoll = new Runnable() {
@@ -2230,7 +2274,7 @@ public final class JawnCompanionOverlay {
                 if (System.currentTimeMillis() > bubbleGuideDeadline) {
                     cancelPageBubbleTurn();
                     finishGuide("The Guide did not answer. Type a new question, "
-                        + "or tap \u2922 to open the conversation.", generation);
+                        + "or tap \u2922 to open the conversation.", generation, false);
                     return;
                 }
                 try {
@@ -2242,14 +2286,34 @@ public final class JawnCompanionOverlay {
                             if (System.currentTimeMillis() > bubbleGuideDeadline) {
                                 cancelPageBubbleTurn();
                                 finishGuide("The Guide did not answer. Type a new "
-                                    + "question, or tap \u2922 to open the conversation.", generation);
+                                    + "question, or tap \u2922 to open the conversation.", generation, false);
                                 return;
                             }
                             String text = decodeJsString(value);
+                            // A multi-step turn paints intermediate replies
+                            // (a tool's friendly line) before the next step
+                            // runs, so the first text is not the end: paint
+                            // it live and only settle once the same reply
+                            // holds across three polls.
                             if (!text.isEmpty() && !text.contains("Thinking")) {
-                                finishGuide(text, generation);
+                                if (text.equals(bubbleGuideLastText)) {
+                                    if (++bubbleGuideStable >= 2) {
+                                        finishGuide(text, generation, true);
+                                        return;
+                                    }
+                                }
+                                else {
+                                    bubbleGuideLastText = text;
+                                    bubbleGuideStable = 0;
+                                    bubbleReplyValue = text;
+                                    bubbleChatOpen = true;
+                                    paintBubble();
+                                }
+                                ui.postDelayed(bubbleGuidePoll, 600);
                             }
                             else {
+                                bubbleGuideLastText = "";
+                                bubbleGuideStable = 0;
                                 ui.postDelayed(bubbleGuidePoll, 600);
                             }
                         });
@@ -2278,7 +2342,7 @@ public final class JawnCompanionOverlay {
         bubbleGuideSaid = "";
     }
 
-    private static void finishGuide(String reply, int generation) {
+    private static void finishGuide(String reply, int generation, boolean relisten) {
         if (generation != bubbleGuideGeneration) { return; }
         stopGuidePoll();
         if (bubble == null) { return; }
@@ -2286,7 +2350,117 @@ public final class JawnCompanionOverlay {
         bubbleChatOpen = true;
         bubbleBusy = false;
         paintBubble();
+        // Converse (double tap) reopens the mic the moment its answer has
+        // settled, exactly as the panel does; one-shot turns just rest.
+        if (relisten && voiceConverse && bubble != null) {
+            startNativeListening();
+            return;
+        }
         if (bubbleInput != null) { bubbleInput.requestFocus(); }
+    }
+
+    // ---- the live bubble mirror -------------------------------------------
+    // While the bubble stands open it mirrors the conversation wherever it
+    // is actually happening: the page bubble's own pair, or the Guide
+    // panel's last user/guide lines when the panel is the one talking.
+    // The turn poll above ends a turn; the mirror does not — it keeps
+    // painting every change (each tool step, each streamed line, each
+    // panel follow-up) until the bubble closes.
+    private static Runnable bubbleMirrorPoll;
+    private static String mirrorLastPagePair = "";
+    private static String mirrorLastPanelPair = "";
+
+    private static void startBubbleMirror() {
+        if (bubbleMirrorPoll != null) { return; }
+        bubbleMirrorPoll = new Runnable() {
+            @Override public void run() {
+                if (bubble == null) {
+                    bubbleMirrorPoll = null;
+                    return;
+                }
+                WebView page = managerPage;
+                if (page == null) {
+                    ui.postDelayed(bubbleMirrorPoll, 900);
+                    return;
+                }
+                String js = "(function(){try{var out={};"
+                    + "var b=document.querySelector('#thejawn_companion .thejawn_bubble_chat');"
+                    + "out.byou=b?((b.querySelector('.thejawn_bubble_you')||{}).textContent||''):'';"
+                    + "out.breply=b?((b.querySelector('.thejawn_bubble_reply')||{}).textContent||''):'';"
+                    + "var ps=document.querySelectorAll('.assistant_view');var p=ps.length?ps[ps.length-1]:null;"
+                    + "out.puser='';out.pguide='';"
+                    + "if(p){var bs=p.querySelectorAll('.chat_bubble');"
+                    + "for(var i=bs.length-1;i>=0;i--){var el=bs[i];var row=el.parentElement;"
+                    + "var flex=row?(row.style.justifyContent||''):'';"
+                    + "if(!out.puser&&flex==='flex-end'){out.puser=el.textContent||'';}"
+                    + "else if(!out.pguide&&flex!=='flex-end'){out.pguide=el.textContent||'';}"
+                    + "if(out.puser&&out.pguide){break;}}}"
+                    + "return JSON.stringify(out);}catch(e){return '{}';}})()";
+                try {
+                    page.evaluateJavascript(js, value -> {
+                        if (bubble == null) { return; }
+                        applyMirrorSnapshot(decodeJsString(value));
+                        ui.postDelayed(bubbleMirrorPoll, 600);
+                    });
+                } catch (Throwable t) {
+                    ui.postDelayed(bubbleMirrorPoll, 900);
+                }
+            }
+        };
+        ui.postDelayed(bubbleMirrorPoll, 400);
+    }
+
+    private static void stopBubbleMirror() {
+        if (bubbleMirrorPoll != null) {
+            ui.removeCallbacks(bubbleMirrorPoll);
+            bubbleMirrorPoll = null;
+        }
+    }
+
+    private static void applyMirrorSnapshot(String json) {
+        JSONObject snap;
+        try {
+            snap = new JSONObject(json == null || json.isEmpty() ? "{}" : json);
+        } catch (Throwable t) {
+            return;
+        }
+        String byou = snap.optString("byou", "");
+        String breply = snap.optString("breply", "");
+        String puser = snap.optString("puser", "");
+        String pguide = snap.optString("pguide", "");
+        String pagePair = byou + "\u0000" + breply;
+        String panelPair = puser + "\u0000" + pguide;
+        boolean pageChanged = !pagePair.equals(mirrorLastPagePair);
+        boolean panelChanged = !panelPair.equals(mirrorLastPanelPair);
+        mirrorLastPagePair = pagePair;
+        mirrorLastPanelPair = panelPair;
+        if (pageChanged && !breply.isEmpty() && !breply.contains("Thinking")) {
+            applyMirrorPair(byou, breply);
+        }
+        else if (panelChanged && !pguide.isEmpty()) {
+            applyMirrorPair(puser, pguide);
+        }
+        else if (panelChanged && !puser.isEmpty() && !puser.equals(bubbleYouValue)) {
+            // The panel heard the person; its answer has not landed yet.
+            applyMirrorPair(puser, "Thinking\u2026");
+        }
+    }
+
+    private static void applyMirrorPair(String you, String reply) {
+        String said = you == null ? "" : you.trim();
+        String answer = reply == null ? "" : reply.trim();
+        if (said.equals(bubbleYouValue.trim()) && answer.equals(bubbleReplyValue.trim())) {
+            return;
+        }
+        if (!said.isEmpty() && !said.equals(bubbleYouValue.trim())
+                && !bubbleYouValue.trim().isEmpty()) {
+            bubbleYouPrevValue = bubbleYouValue;
+            bubbleReplyPrevValue = bubbleReplyValue;
+        }
+        if (!said.isEmpty()) { bubbleYouValue = said; }
+        bubbleReplyValue = answer;
+        bubbleChatOpen = true;
+        paintBubble();
     }
 
     private static String decodeJsString(String value) {
@@ -2369,6 +2543,10 @@ public final class JawnCompanionOverlay {
             bubbleBusy = false;
             stopGuidePoll();
             paintBubble();
+            if (voiceConverse) {
+                startNativeListening();
+                return;
+            }
             if (bubbleInput != null) { bubbleInput.requestFocus(); }
         });
     }
@@ -2683,10 +2861,18 @@ public final class JawnCompanionOverlay {
                 Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
-    /** A double tap: start the phone's own recognizer, not the house listener. */
+    /** A double tap: converse. The bubble comes up on the listening words
+     *  and stays up through the turns; the mic reopens after each answer
+     *  until the next double tap or "bye jawn". */
     private static void startListening() {
-        hideBubble();
         hideContextMenu();
+        voiceConverse = true;
+        if (bubble == null) { showBubble(); }
+        if (bubble != null) {
+            bubbleTextValue = "Listening\u2026";
+            bubbleChatOpen = false;
+            paintBubble();
+        }
         startNativeListening();
     }
 
@@ -2715,6 +2901,11 @@ public final class JawnCompanionOverlay {
         voiceStopping = false;
         voiceRequested = true;
         voiceListening = false;
+        // The ring comes up with the ask, not only when the recogniser
+        // answers: while a one-shot or converse listen is in flight the
+        // person must see he is being heard. Error/stop paths hide it.
+        showListeningRing(true);
+        setListeningHearing(false);
         updateMicLabel();
         speech.start("en-US");
     }
@@ -2727,7 +2918,7 @@ public final class JawnCompanionOverlay {
         voiceRequested = true;
         voiceListening = false;
         voiceFallback = false;
-        hideListeningRing();
+        showListeningRing(true);
         updateMicLabel();
         WebView page = web;
         if (page == null || recorder == null) {
@@ -2755,6 +2946,7 @@ public final class JawnCompanionOverlay {
 
     /** A second double tap (or the bubble's Stop) stops at once. */
     private static void stopNativeListening() {
+        voiceConverse = false;
         voiceStopping = true;
         cancelVoiceFallbackTimeout();
         voiceRequested = false;
@@ -2869,10 +3061,21 @@ public final class JawnCompanionOverlay {
         voiceFallback = false;
         voiceRequested = false;
         voiceListening = false;
+        // voiceConverse deliberately survives: finishGuide reopens the mic
+        // when this turn settles, unless the phrase itself ends it.
         hideListeningRing();
         updateMicLabel();
         String said = text == null ? "" : text.trim();
-        if (said.isEmpty()) { return; }
+        if (said.isEmpty()) {
+            if (voiceConverse) { startNativeListening(); }
+            return;
+        }
+        if (voiceConverse && said.matches("(?i)^(?:bye|goodbye|good ?night|"
+                + "that's all|that is all|we're done)[,!\\. ]+jawn\\b.*")) {
+            voiceConverse = false;
+            voiceNotice("Alright \u2014 I'll be here.");
+            return;
+        }
         if (bubble == null) { showBubble(); }
         if (bubble == null || bubbleInput == null) { return; }
         bubbleInput.setText(said);
@@ -2889,10 +3092,14 @@ public final class JawnCompanionOverlay {
     }
 
     private static void updateMicLabel() {
+        boolean hearing = voiceRequested || voiceListening || voiceFallback;
         if (bubbleClose != null) {
-            bubbleClose.setContentDescription(
-                (voiceRequested || voiceListening || voiceFallback)
-                    ? "Stop listening" : "Dismiss");
+            bubbleClose.setContentDescription(hearing ? "Stop listening" : "Dismiss");
+        }
+        if (bubbleAsk != null) {
+            bubbleAsk.setContentDescription(hearing
+                ? "Stop listening"
+                : "Ask by voice, or send what is typed");
         }
     }
 
@@ -3270,7 +3477,9 @@ public final class JawnCompanionOverlay {
                 ui.removeCallbacks(tapPending);
                 tapPending = null;
             }
-            if (voiceRequested || voiceListening || voiceFallback) { stopNativeListening(); }
+            if (voiceConverse || voiceRequested || voiceListening || voiceFallback) {
+                stopNativeListening();
+            }
             else { startListening(); }
             return;
         }

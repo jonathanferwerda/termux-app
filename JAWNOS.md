@@ -1,3 +1,20 @@
+## The bubble watches the conversation live, and Ask hears (build 1462, 2026-12-16)
+
+- **The bubble mirrors wherever the conversation is.** A mirror poll runs
+  for as long as the bubble stands open, reading one page snapshot: the
+  page bubble's pair and the Guide panel's last user/guide lines. Every
+  change paints into the native bubble at once — intermediate tool-step
+  replies, streamed panel answers, follow-ups asked in the panel — instead
+  of ending the watch at the first reply text. A turn now settles when its
+  reply holds stable across polls, not at its first line.
+- **Ask hears in one shot; double tap converses.** With the entry empty,
+  Ask starts a one-shot listen (typed words still send, and tapping Ask
+  while hearing stops it). The listening ring comes up with the ask, on
+  the recogniser and recorder paths alike. Double tap is the panel's
+  Converse: the bubble stays up saying "Listening…", each settled answer
+  reopens the mic, and a second double tap, the bubble close, or
+  "bye jawn" ends it. The panel (⤢) converse is mirrored the same way.
+
 ## A thinking bubble can no longer lock its own composer (build 1460, 2026-12-16)
 
 - **Ask and the IME send key stay live while the Guide thinks.** The native
@@ -991,3 +1008,15 @@
   the manager page finding no visible text field focused while he stands
   dodged on the estimate alone. Either way the restore to his
   pre-keyboard spot fires and sticks.
+
+## Deltas round X+39 (keyboard dodge: X+38 mechanisms can only undodge)
+
+- **Regression repair.** X+38's frame dismissal could suppress the poll
+  estimate before the first dodge of an episode (the frame flag was never
+  reset, and on-device the estimate is the source that actually dodges),
+  leaving him parked on the keys; and the focus probe treated any
+  non-`'1'` reply, null included, as "field gone". Both mechanisms now
+  only ever undodge: the frame dismissal requires a dodge in flight and
+  its flag resets when the IMM goes inactive, the probe requires an exact
+  `'0'` reply, and the poll re-forwards 0 to a dodge left in flight so
+  automatic moves are never blocked indefinitely.
