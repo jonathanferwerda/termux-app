@@ -1,3 +1,19 @@
+## Circle-to-look prefers accessibility text (build 1480, 2026-12-16)
+
+- **Circled regions read the accessibility tree first.** When
+  `JawnAccessibilityService` is connected with config `enabled` and not
+  `paused` and the active package is not in `blocked_packages`, the new
+  `regionText(Context, minX, minY, maxX, maxY)` walks the active window's
+  nodes, collects text/contentDescription from nodes whose screen bounds
+  intersect the drawn box (deduped, capped 6000 chars, `redact_fields`
+  withholding password/editable node text, never logged) and returns empty
+  when the tree is unavailable/empty/blocked/redacted so callers fall back.
+  Both `JawnCircleActivity` and `JawnCompanionOverlay.circleLook` POST it to
+  `/manager/sound/wake/look` as `text` plus `shape` (same route contract as
+  the image path) and fall back to the existing WebView/MediaProjection
+  screenshot path if the text POST fails or yields no text. The assistant
+  screenshot path is unchanged.
+
 ## Accessibility context, actions, privacy gates and audit (build 1478, 2026-12-16)
 
 - **On-demand context and actions over the device bridge.** `DeviceService`

@@ -50,8 +50,9 @@ import java.util.concurrent.TimeUnit;
  *
  * Config supports paused, blocked_packages (never captured/probed/read),
  * redact_fields (password/editable field text withheld), retention_minutes
- * (snapshot age cap) and audit_keep. Screen text is never logged, and the
- * audit ring never carries it.
+ * (snapshot age cap) and audit_keep. regionText() extracts deduped text from
+ * nodes intersecting a screen box for circle-to-look's accessibility
+ * preference. Screen text is never logged, and the audit ring never carries it.
  */
 public class JawnAccessibilityService extends AccessibilityService {
 
@@ -80,6 +81,7 @@ public class JawnAccessibilityService extends AccessibilityService {
     private static final int MAX_RETENTION_MINUTES = 10080;
     private static final int MAX_BLOCKED_PACKAGES = 100;
     private static final int MAX_PACKAGE_LEN = 200;
+    private static final int REGION_TEXT_CAP = 6000;
 
     private static final Object LOCK = new Object();
     private static volatile JawnAccessibilityService instance;
@@ -946,6 +948,111 @@ public class JawnAccessibilityService extends AccessibilityService {
             }
         }
         return null;
+    }
+
+    /**
+     * Text in nodes whose screen bounds intersect the given raw screen box.
+     * Returns "" when the service is disconnected, config disabled/paused,
+     * the active package is blocked, the tree is unavailable, or nothing
+     * survives redaction (so callers fall back to their screenshot path).
+     * Never logs text; respects redact_fields for password/editable nodes.
+     */
+    public static String regionText(Context context, float minX, float minY,
+            float maxX, float maxY) {
+        if (context == null) return "";
+        try {
+            JawnAccessibilityService svc = instance;
+            if (svc == null || !svc.connected) return "";
+            JSONObject cfg = getConfig(context);
+            if (!cfg.optBoolean("enabled", true)) return "";
+            if (cfg.optBoolean("paused", false)) return "";
+            boolean redactFields = cfg.optBoolean("redact_fields", true);
+            float x1 = Math.min(minX, maxX);
+            float x2 = Math.max(minX, maxX);
+            float y1 = Math.min(minY, maxY);
+            float y2 = Math.max(minY, maxY);
+            AccessibilityNodeInfo root = null;
+            try {
+                root = svc.getRootInActiveWindow();
+                if (root == null) return "";
+                String rootPkg = str(root.getPackageName());
+                if (isBlockedPackage(cfg, rootPkg)) return "";
+                LinkedHashSet<String> lines = new LinkedHashSet<>();
+                collectRegionText(root, 0, x1, y1, x2, y2, redactFields, lines,
+                    new int[]{0});
+                if (lines.isEmpty()) return "";
+                StringBuilder sb = new StringBuilder();
+                for (String line : lines) {
+                    if (line == null || line.isEmpty()) continue;
+                    if (sb.length() >= REGION_TEXT_CAP) break;
+                    int sep = sb.length() > 0 ? 1 : 0;
+                    int room = REGION_TEXT_CAP - sb.length() - sep;
+                    if (room <= 0) break;
+                    if (sep == 1) sb.append('\n');
+                    if (line.length() > room) {
+                        sb.append(line, 0, room);
+                        break;
+                    }
+                    sb.append(line);
+                }
+                return sb.toString().trim();
+            } finally {
+                if (root != null) {
+                    try { root.recycle(); } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void collectRegionText(AccessibilityNodeInfo node, int depth,
+            float minX, float minY, float maxX, float maxY, boolean redactFields,
+            LinkedHashSet<String> lines, int[] visited) {
+        if (node == null || depth > MAX_DEPTH) return;
+        if (visited[0] >= 8000) return;
+        visited[0]++;
+        try {
+            if (node.isPassword()) return;
+            Rect rect = new Rect();
+            boolean haveRect = false;
+            try {
+                node.getBoundsInScreen(rect);
+                haveRect = true;
+            } catch (Throwable ignored) {}
+            boolean intersects = haveRect
+                && rect.right > minX && rect.left < maxX
+                && rect.bottom > minY && rect.top < maxY;
+            if (intersects) {
+                boolean editable = false;
+                try { editable = node.isEditable(); } catch (Throwable ignored) {}
+                boolean redacted = redactFields && editable;
+                if (!redacted) {
+                    String text = str(node.getText());
+                    String desc = str(node.getContentDescription());
+                    if (!text.isEmpty()) lines.add(text);
+                    if (!desc.isEmpty()) lines.add(desc);
+                }
+            }
+        } catch (Throwable ignored) {}
+        int count = 0;
+        try { count = node.getChildCount(); } catch (Throwable ignored) {}
+        for (int i = 0; i < count; i++) {
+            if (visited[0] >= 8000) return;
+            AccessibilityNodeInfo child = null;
+            try {
+                child = node.getChild(i);
+                if (child != null) {
+                    collectRegionText(child, depth + 1, minX, minY, maxX, maxY,
+                        redactFields, lines, visited);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (child != null) {
+                    try { child.recycle(); } catch (Throwable ignored) {}
+                }
+            }
+        }
     }
 
     // --- config normalization ------------------------------------------------

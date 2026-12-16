@@ -1490,6 +1490,37 @@ public final class JawnCompanionOverlay {
         }).start();
     }
 
+    /** POST circled-region text to the same look route the image path uses.
+     *  Returns the spoken answer text, or null when the request or reply fails
+     *  so callers can fall back to the screenshot/WebView path. */
+    public static String postLookText(Context context, String text, String shape) {
+        if (context == null || text == null || text.trim().isEmpty()) { return null; }
+        try {
+            String body = "text=" + URLEncoder.encode(text, "UTF-8");
+            if (shape != null) {
+                body += "&shape=" + URLEncoder.encode(shape, "UTF-8");
+            }
+            String answer = managerRequest(context,
+                "/manager/sound/wake/look", body, 120000);
+            if (answer == null) { return null; }
+            JSONObject json = new JSONObject(answer);
+            return json.optString("text", json.optString("error", null));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Show the bubble and speak an already-parsed look answer. */
+    public static void showLookAnswer(Context context, String answer) {
+        if (context == null || answer == null) { return; }
+        app = context.getApplicationContext();
+        show(context);
+        final String said = answer;
+        ui.post(new Runnable() {
+            @Override public void run() { voiceNotice(said); }
+        });
+    }
+
     /** A screenshot handed over by the system assistant (ACTION_ASSIST /
      *  VoiceInteractionSession): look at the whole frame. Takes ownership
      *  of the bitmap (recycled after posting). */
@@ -1556,6 +1587,21 @@ public final class JawnCompanionOverlay {
             @Override public void run() {
                 String text = "I could not look at that just now.";
                 try {
+                    // Accessibility mode is preferred when it is enabled and
+                    // can read text from the circled region; otherwise fall
+                    // through to the existing WebView/screenshot path.
+                    String region = JawnAccessibilityService.regionText(app,
+                        minX, minY, maxX, maxY);
+                    if (region != null && !region.isEmpty()) {
+                        String looked = postLookText(app, region, shape);
+                        if (looked != null) {
+                            final String said = looked;
+                            ui.post(new Runnable() {
+                                @Override public void run() { voiceNotice(said); }
+                            });
+                            return;
+                        }
+                    }
                     // The WebView snapshot is only honest while the manager
                     // page is actually on screen. Circled from another app
                     // (the overlay floats there too), page.draw() would

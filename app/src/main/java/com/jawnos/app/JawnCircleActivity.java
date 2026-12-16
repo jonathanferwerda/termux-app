@@ -87,39 +87,74 @@ public class JawnCircleActivity extends Activity {
     private Intent pendingResult;
     private final Runnable completeRunnable = new Runnable() {
         @Override public void run() {
-            // Capture the real screen (whatever app is underneath this
-            // translucent surface) and hand the circled crop to the
-            // companion's vision look, then finish. The trail view hides
-            // first so the frame is the app underneath, not our drawing;
-            // capture may raise the system consent dialog, after which the
-            // underlying app is back on screen for the frame.
+            // Hide the trail first so any fallback frame is the app
+            // underneath, not our drawing. Prefer accessibility text from the
+            // circled region when enabled; otherwise fall back to the existing
+            // MediaProjection capture and crop path.
             if (circleView != null) { circleView.setVisibility(View.INVISIBLE); }
-            handler.postDelayed(new Runnable() {
+            final Intent result = pendingResult;
+            if (result == null) {
+                finished = true;
+                finish();
+                return;
+            }
+            final float minX = result.getFloatExtra(EXTRA_MIN_X, 0);
+            final float minY = result.getFloatExtra(EXTRA_MIN_Y, 0);
+            final float maxX = result.getFloatExtra(EXTRA_MAX_X, 0);
+            final float maxY = result.getFloatExtra(EXTRA_MAX_Y, 0);
+            final float[] trail = result.getFloatArrayExtra(EXTRA_TRAIL);
+            final String shape = result.getStringExtra(EXTRA_SHAPE);
+            new Thread(new Runnable() {
                 @Override public void run() {
-                    JawnScreenCapture.capture(JawnCircleActivity.this, new JawnScreenCapture.Callback() {
-                        @Override public void onBitmap(android.graphics.Bitmap bitmap) {
-                            if (bitmap != null && pendingResult != null) {
-                                float[] trail = pendingResult.getFloatArrayExtra(EXTRA_TRAIL);
-                                JawnCompanionOverlay.lookAtScreenCrop(
-                                    JawnCircleActivity.this, bitmap,
-                                    pendingResult.getFloatExtra(EXTRA_MIN_X, 0),
-                                    pendingResult.getFloatExtra(EXTRA_MIN_Y, 0),
-                                    pendingResult.getFloatExtra(EXTRA_MAX_X, 0),
-                                    pendingResult.getFloatExtra(EXTRA_MAX_Y, 0),
-                                    trail,
-                                    pendingResult.getStringExtra(EXTRA_SHAPE));
-                            } else {
-                                JawnLog.append("circle activity: screen capture unavailable");
-                                if (bitmap != null) { bitmap.recycle(); }
-                            }
-                            finished = true;
-                            finish();
+                    String region = JawnAccessibilityService.regionText(
+                        getApplicationContext(), minX, minY, maxX, maxY);
+                    if (region != null && !region.isEmpty()) {
+                        final String answer = JawnCompanionOverlay.postLookText(
+                            getApplicationContext(), region, shape);
+                        if (answer != null) {
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    JawnCompanionOverlay.showLookAnswer(
+                                        JawnCircleActivity.this, answer);
+                                    finished = true;
+                                    finish();
+                                }
+                            });
+                            return;
+                        }
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            screenshotFallback(minX, minY, maxX, maxY, trail, shape);
                         }
                     });
                 }
-            }, 80);
+            }, "jawn-circle-look").start();
         }
     };
+
+    private void screenshotFallback(final float minX, final float minY,
+                                    final float maxX, final float maxY,
+                                    final float[] trail, final String shape) {
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                JawnScreenCapture.capture(JawnCircleActivity.this, new JawnScreenCapture.Callback() {
+                    @Override public void onBitmap(android.graphics.Bitmap bitmap) {
+                        if (bitmap != null && pendingResult != null) {
+                            JawnCompanionOverlay.lookAtScreenCrop(
+                                JawnCircleActivity.this, bitmap,
+                                minX, minY, maxX, maxY, trail, shape);
+                        } else {
+                            JawnLog.append("circle activity: screen capture unavailable");
+                            if (bitmap != null) { bitmap.recycle(); }
+                        }
+                        finished = true;
+                        finish();
+                    }
+                });
+            }
+        }, 80);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
