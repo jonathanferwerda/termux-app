@@ -1,3 +1,30 @@
+## Motion-gated GPS and early wake release (build 1484, 2026-12-16)
+
+- **Resting GPS only powers up when the phone moved or the fix is old.**
+  `JawnLocationService` watches low-power wake-up trigger sensors
+  (`TYPE_SIGNIFICANT_MOTION`, `TYPE_TILT_DETECTOR`, `TYPE_PICK_UP_GESTURE`,
+  re-armed on every trigger) plus a best-effort `TYPE_STEP_COUNTER` listener
+  (only when `ACTIVITY_RECOGNITION` is granted); any trigger marks
+  `movedSinceFix`. At the resting scheduled beat, a fresh one-shot GPS fix is
+  requested only when there is no valid GPS fix in `~/.president/location.json`,
+  motion has happened since the last fresh fix, the prior actual GPS fix is
+  older than 6 hours (`STILL_REFIX_MS` drift safety), or no motion sensor could
+  be registered (fallback to always fixing). Otherwise the beat publishes a
+  `still:true` heartbeat that reuses the last valid GPS latitude/longitude/
+  accuracy, keeps the original fix `time` and sets `fix_time`, `fix_age_ms`,
+  updated `elapsedMs` and `sampled`, and still names `provider:"gps"` /
+  `status:"fix"`. Fresh fixes still clear `movedSinceFix` only once a fix is
+  actually published; `fixPending()` exposes whether a one-shot request is in
+  flight (25 s timeout). The service never uses network or fused providers.
+- **The scheduled wake releases as soon as the manager is idle.** The fixed
+  ~43 s minimum wait is gone; `JawnScheduledWakeReceiver` still takes the
+  partial wake lock, touches `wake_ready`, re-arms, and renews while a peer
+  `sync_pull` or `wake_hold` lease is active (45 s lock timeout, 5 min hard
+  cap, music lock respected). It now releases once `utility_idle` is newer than
+  the wake and any pending fresh fix has landed or the 20 s `FIX_WAIT_MS`
+  elapsed; screen-on no longer extends the hold. Beat cadence and alarm
+  scheduling are unchanged.
+
 ## Sensor, Wi-Fi, device-state and audio-level bridge (build 1483, 2026-12-16)
 
 - **The phone's public sensors speak over the device bridge.** `DeviceService`

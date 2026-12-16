@@ -16,6 +16,12 @@ import android.location.GnssStatus;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.hardware.TriggerEvent;
+import android.hardware.TriggerEventListener;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -36,6 +42,10 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * The house's only source of place: a foreground service that reads the
@@ -55,9 +65,16 @@ import java.nio.charset.StandardCharsets;
  * process and wakes it when a fix arrives. It holds no permanent wake lock: a
  * scheduled receiver ({@link JawnScheduledWakeReceiver}) takes a short CPU-only lock once
  * per navigation interval so the Perl tree can run its due utilities, then lets
- * the device sleep again. At the resting pace that wake also asks for one
- * one-shot fix; a standing listener is held only while a running appointment
- * asks for fixes faster than {@link #FAST_PACE_MS}.
+ * the device sleep again. At the resting pace, GPS is motion-gated: low-power
+ * wake-up trigger sensors (significant motion, tilt, pick-up) and an optional
+ * step counter mark movement. When the beat arrives and no motion happened
+ * since the last fresh GPS fix, the service publishes a {@code still:true}
+ * heartbeat that reuses the last valid GPS fix instead of powering GNSS; a
+ * fresh one-shot fix is requested on motion, after {@link #STILL_REFIX_MS}
+ * without a new fix, or when there is no valid prior GPS fix (and always when
+ * no motion sensor could be registered). A standing listener is held only
+ * while a running appointment asks for fixes faster than
+ * {@link #FAST_PACE_MS}. Network/fused providers are never used.
  */
 public class JawnLocationService extends Service {
     public static final String ACTION_START = "com.jawnos.app.LOCATION_START";
@@ -80,12 +97,23 @@ public class JawnLocationService extends Service {
      *  high-accuracy mode all day for a four-minute delivery. */
     private static final long FAST_PACE_MS = 2 * 60 * 1000L;
 
+    /** A resting still heartbeat never hides an old fix forever: after this
+     *  long, the next beat asks for a fresh GPS fix even without motion. */
+    private static final long STILL_REFIX_MS = 6 * 60 * 60 * 1000L;
+    /** A one-shot fresh fix that has not landed by then is no longer waited on. */
+    private static final long FIX_TIMEOUT_MS = 25_000L;
+
     private static final String CHANNEL = "jawn_location";
     private static final int NOTIF_ID = 0x4A4C;
 
     /** The last JSON written, so the page and the file agree without a read. */
     private static volatile String latestJson = "";
     private static volatile boolean running = false;
+    /** A one-shot fresh GPS fix is in flight (used by the wake receiver). */
+    private static volatile boolean fixPending = false;
+    /** Whether motion happened since the last fresh GPS fix. Starts true so a
+     *  service start/restart always gets one fresh fix. */
+    private volatile boolean movedSinceFix = true;
 
     private LocationManager locationManager;
     private boolean updatesOn = false;
@@ -93,6 +121,26 @@ public class JawnLocationService extends Service {
     private int satellitesInView = 0;
     private long currentMinTimeMs = -1;
     private static JawnLocationService instance;
+
+    // Low-power motion watch (wake-up trigger sensors + optional step counter).
+    private SensorManager sensorManager;
+    private final List<Sensor> armedTriggers = new ArrayList<>();
+    private final Map<Sensor, TriggerEventListener> triggerListeners = new HashMap<>();
+    private SensorEventListener stepListener;
+    private boolean stepRegistered = false;
+    private boolean motionWatchStarted = false;
+    /** True when at least one motion sensor is actually armed. If false, the
+     *  resting wake falls back to requesting a fresh fix every beat. */
+    private volatile boolean motionWatchActive = false;
+
+    // One-shot fix completion watchdog.
+    private Handler mainHandler;
+    private final Runnable fixTimeout = new Runnable() {
+        @Override
+        public void run() {
+            fixPending = false;
+        }
+    };
 
     // ---------------------------------------------------------------- public
 
@@ -234,6 +282,11 @@ public class JawnLocationService extends Service {
         return pm != null && pm.isIgnoringBatteryOptimizations(context.getPackageName());
     }
 
+    /** True while a one-shot fresh GPS request has not yet landed or timed out. */
+    public static boolean fixPending() {
+        return fixPending;
+    }
+
     /** The latest fix as JSON, or "" when the service has never had one. */
     public static String latest() {
         String memory = latestJson;
@@ -275,6 +328,7 @@ public class JawnLocationService extends Service {
         instance = this;
         createChannel();
         locationManager = (LocationManager) getSystemService(LOCATION_SERVICE);
+        mainHandler = new Handler(Looper.getMainLooper());
     }
 
     @Override
@@ -284,6 +338,8 @@ public class JawnLocationService extends Service {
         if (ACTION_STOP.equals(action)) {
             prefs(this).edit().putBoolean(KEY_LOCATION_ON, false).apply();
             stopUpdates();
+            stopMotionWatch();
+            cancelFixPending();
             cancelWake(this);
             clearReady(this);
             publish("stopped", null, 0, 0);
@@ -299,6 +355,7 @@ public class JawnLocationService extends Service {
             prefs(this).edit().putBoolean(KEY_LOCATION_ON, true).apply();
             running = true;
             startForegroundCompat("GPS sample");
+            startMotionWatch();
             startUpdates();
             scheduleWake(this);
             touchReady(this);
@@ -326,6 +383,7 @@ public class JawnLocationService extends Service {
 
         running = true;
         startForegroundCompat("GPS starting");
+        startMotionWatch();
         startUpdates();
         scheduleWake(this);
         touchReady(this);
@@ -337,6 +395,8 @@ public class JawnLocationService extends Service {
         if (instance == this) instance = null;
         running = false;
         stopUpdates();
+        stopMotionWatch();
+        cancelFixPending();
         publish("stopped", null, 0, 0);
         super.onDestroy();
     }
@@ -433,6 +493,11 @@ public class JawnLocationService extends Service {
      *  fix's timestamp, so a cached answer cannot be mistaken for a fresh one. */
     private void requestFreshFix() {
         if (locationManager == null || !hasPermission(this)) return;
+        fixPending = true;
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(fixTimeout);
+            mainHandler.postDelayed(fixTimeout, FIX_TIMEOUT_MS);
+        }
         try {
             if (Build.VERSION.SDK_INT >= 30) {
                 locationManager.getCurrentLocation(LocationManager.GPS_PROVIDER, null, getMainExecutor(),
@@ -451,7 +516,13 @@ public class JawnLocationService extends Service {
             }
         } catch (Exception ignored) {
             // no fix is a normal answer indoors; the page falls back or records none
+            fixPending = false;
         }
+    }
+
+    private void cancelFixPending() {
+        fixPending = false;
+        if (mainHandler != null) mainHandler.removeCallbacks(fixTimeout);
     }
 
     private final LocationListener locationListener = new LocationListener() {
@@ -530,10 +601,176 @@ public class JawnLocationService extends Service {
         }
         write(out.toString());
         if ("fix".equals(status)) {
+            if (location != null) {
+                // A fresh GPS fix landed: movement is now accounted for and no
+                // one-shot request is still in flight.
+                movedSinceFix = false;
+                cancelFixPending();
+            }
             String accuracy = out.optDouble("accuracy", -1) >= 0
                     ? Math.round(out.optDouble("accuracy")) + " m" : "a fix";
             updateNotification("GPS " + accuracy);
         }
+    }
+
+    // ------------------------------------------------------------ still / motion
+
+    /** Read and validate the last GPS fix in ~/.president/location.json, or null. */
+    private static JSONObject readPriorFix() {
+        File file = fixFile();
+        if (file == null || !file.exists()) return null;
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] buffer = new byte[(int) Math.min(file.length(), 65536)];
+            int read = in.read(buffer);
+            if (read <= 0) return null;
+            JSONObject prior = new JSONObject(new String(buffer, 0, read, StandardCharsets.UTF_8));
+            if (!"gps".equals(prior.optString("provider"))) return null;
+            if (!"fix".equals(prior.optString("status"))) return null;
+            if (!prior.has("latitude") || !prior.has("longitude")) return null;
+            double lat = prior.optDouble("latitude", Double.NaN);
+            double lon = prior.optDouble("longitude", Double.NaN);
+            if (Double.isNaN(lat) || Double.isInfinite(lat)
+                    || Double.isNaN(lon) || Double.isInfinite(lon)) return null;
+            if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+            long fixTime = prior.optLong("fix_time", prior.optLong("time", 0L));
+            if (fixTime <= 0) return null;
+            return prior;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Should the resting beat ask for a fresh GPS fix? */
+    private boolean needsFreshFix() {
+        if (!motionWatchActive) return true; // no motion sensor: current behavior
+        if (movedSinceFix) return true;
+        JSONObject prior = readPriorFix();
+        if (prior == null) return true;
+        long fixTime = prior.optLong("fix_time", prior.optLong("time", 0L));
+        long now = System.currentTimeMillis();
+        if (fixTime <= 0) return true;
+        return now - fixTime > STILL_REFIX_MS;
+    }
+
+    /** Publish a still heartbeat that reuses the last valid GPS fix without
+     *  powering GNSS. The original fix time is kept (never falsified). */
+    private void publishStill(JSONObject prior) {
+        long now = System.currentTimeMillis();
+        long fixTime = prior.optLong("fix_time", prior.optLong("time", 0L));
+        long age = Math.max(0L, now - fixTime);
+        JSONObject out = new JSONObject();
+        try {
+            out.put("provider", "gps");
+            out.put("status", "fix");
+            out.put("sampled", now);
+            out.put("source", "jawn-location-service");
+            out.put("latitude", prior.getDouble("latitude"));
+            out.put("longitude", prior.getDouble("longitude"));
+            if (prior.has("altitude") && !prior.isNull("altitude")) out.put("altitude", prior.opt("altitude"));
+            if (prior.has("accuracy") && !prior.isNull("accuracy")) out.put("accuracy", prior.opt("accuracy"));
+            if (prior.has("speed") && !prior.isNull("speed")) out.put("speed", prior.opt("speed"));
+            if (prior.has("bearing") && !prior.isNull("bearing")) out.put("bearing", prior.opt("bearing"));
+            if (prior.has("satellites")) out.put("satellites", prior.optInt("satellites"));
+            if (prior.has("satellites_in_view")) out.put("satellites_in_view", prior.optInt("satellites_in_view"));
+            out.put("time", fixTime);
+            out.put("fix_time", fixTime);
+            out.put("fix_age_ms", age);
+            out.put("elapsedMs", age);
+            out.put("still", true);
+        } catch (Exception ignored) {
+            return;
+        }
+        write(out.toString());
+        long minutes = age / 60000L;
+        updateNotification("GPS still - fix " + minutes + " min old");
+    }
+
+    private void startMotionWatch() {
+        if (motionWatchStarted) return;
+        motionWatchStarted = true;
+        motionWatchActive = false;
+        sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
+        if (sensorManager == null) return;
+        // Wake-up trigger sensors, numeric constants: significant motion (17),
+        // tilt detector (22), pick-up gesture (25, API 21+).
+        int[] triggerTypes = {17, 22, Build.VERSION.SDK_INT >= 21 ? 25 : -1};
+        for (int type : triggerTypes) {
+            if (type < 0) continue;
+            try {
+                final Sensor sensor = sensorManager.getDefaultSensor(type);
+                if (sensor == null) continue;
+                final TriggerEventListener listener = new TriggerEventListener() {
+                    @Override
+                    public void onTrigger(TriggerEvent event) {
+                        movedSinceFix = true;
+                        // Re-arm this trigger; no wake lock or GPS power here.
+                        try {
+                            SensorManager sm = sensorManager;
+                            if (sm != null) sm.requestTriggerSensor(this, sensor);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                };
+                if (sensorManager.requestTriggerSensor(listener, sensor)) {
+                    armedTriggers.add(sensor);
+                    triggerListeners.put(sensor, listener);
+                    motionWatchActive = true;
+                }
+            } catch (Exception ignored) {
+                // Best effort: continue with whatever motion sensors work.
+            }
+        }
+        // Optional step counter (needs ACTIVITY_RECOGNITION on API 29+).
+        try {
+            Sensor step = sensorManager.getDefaultSensor(19);
+            if (step != null) {
+                boolean allowed = Build.VERSION.SDK_INT < 29
+                        || ContextCompat.checkSelfPermission(this,
+                        Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED;
+                if (allowed) {
+                    stepListener = new SensorEventListener() {
+                        @Override
+                        public void onSensorChanged(SensorEvent event) {
+                            movedSinceFix = true;
+                        }
+
+                        @Override
+                        public void onAccuracyChanged(Sensor sensor, int accuracy) {
+                        }
+                    };
+                    if (sensorManager.registerListener(stepListener, step,
+                            SensorManager.SENSOR_DELAY_NORMAL, mainHandler)) {
+                        stepRegistered = true;
+                        motionWatchActive = true;
+                    }
+                }
+            }
+        } catch (SecurityException ignored) {
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void stopMotionWatch() {
+        if (sensorManager != null) {
+            for (Map.Entry<Sensor, TriggerEventListener> entry : triggerListeners.entrySet()) {
+                try {
+                    sensorManager.cancelTriggerSensor(entry.getValue(), entry.getKey());
+                } catch (Exception ignored) {
+                }
+            }
+            if (stepRegistered && stepListener != null) {
+                try {
+                    sensorManager.unregisterListener(stepListener);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        armedTriggers.clear();
+        triggerListeners.clear();
+        stepListener = null;
+        stepRegistered = false;
+        motionWatchActive = false;
+        motionWatchStarted = false;
     }
 
     private static double round(float value, int places) {
@@ -578,10 +815,25 @@ public class JawnLocationService extends Service {
      *  receiver; if Android reclaimed it, bring it back at the stored pace. */
     public static void wakeFix(Context context) {
         JawnLocationService service = instance;
-        if (service != null) {
-            service.requestFreshFix();
-        } else {
+        if (service == null) {
             ensureStarted(context);
+            return;
+        }
+        long minTime = restingPaceMs(context);
+        boolean fast = minTime > 0 && minTime <= FAST_PACE_MS;
+        if (fast || service.updatesOn) {
+            service.requestFreshFix();
+            return;
+        }
+        if (service.needsFreshFix()) {
+            service.requestFreshFix();
+            return;
+        }
+        JSONObject prior = readPriorFix();
+        if (prior != null) {
+            service.publishStill(prior);
+        } else {
+            service.requestFreshFix();
         }
     }
 

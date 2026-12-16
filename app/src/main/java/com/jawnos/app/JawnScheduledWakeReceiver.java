@@ -37,6 +37,8 @@ public class JawnScheduledWakeReceiver extends BroadcastReceiver {
     public static final String ACTION_WAKE = "com.jawnos.app.SCHEDULED_WAKE";
     private static final long WAKE_MS = 45_000L;
     private static final long POLL_MS = 2_000L;
+    /** A fresh GPS fix requested by the beat is waited for at most this long. */
+    private static final long FIX_WAIT_MS = 20_000L;
     /** While a peer is pulling rows from this phone, the lock is renewed. */
     private static final long RENEW_MS = 15_000L;
     /** A wake_hold touch is a lease this long; the Perl tree renews it. */
@@ -99,15 +101,19 @@ public class JawnScheduledWakeReceiver extends BroadcastReceiver {
      *
      * The manager writes {@code ~/.president/utility_idle} after a tick that ran
      * no job, and removes it as soon as one starts, so a marker newer than this
-     * wake's start means every due job has finished. The screen being on means a
-     * person is using the phone; a music track keeps its own lock and must not be
-     * cut short. A pull being served, or the manager's wake_hold lease, renews
-     * the lock, with a five-minute hard cap so a runaway peer cannot hold the
-     * CPU forever.
+     * wake's start means every due job has finished. The beat also requests a
+     * fresh GPS fix; if that one-shot fix is still pending ({@link
+     * JawnLocationService#fixPending()}) the lock is held only up to
+     * {@link #FIX_WAIT_MS} from the start, then released anyway so a failed
+     * indoor fix cannot keep the CPU awake. A music track keeps its own lock and
+     * must not be cut short. The screen being on does not extend the hold (the
+     * display keeps the device awake itself). A pull being served, or the
+     * manager's wake_hold lease, renews the lock, with a five-minute hard cap so
+     * a runaway peer cannot hold the CPU forever.
      */
     private static void releaseWhenIdle(Context context, PowerManager.WakeLock lock,
                                         long started, long myGeneration) {
-        long normalDeadline = started + WAKE_MS - POLL_MS;
+        long fixDeadline = started + FIX_WAIT_MS;
         long hardDeadline = started + MAX_HOLD_MS;
         try {
             while (System.currentTimeMillis() < hardDeadline) {
@@ -121,21 +127,16 @@ public class JawnScheduledWakeReceiver extends BroadcastReceiver {
                     lock.acquire(RENEW_MS);
                     continue;
                 }
-                if (System.currentTimeMillis() < normalDeadline) continue;
-                if (screenIsOn(context)) continue;
                 if (musicWakeCount() > 0) continue;
                 if (utilityIdleAt() < started) continue;
+                if (JawnLocationService.fixPending()
+                        && System.currentTimeMillis() < fixDeadline) continue;
                 return;
             }
         } catch (InterruptedException ignored) {
         } finally {
             if (lock.isHeld()) lock.release();
         }
-    }
-
-    private static boolean screenIsOn(Context context) {
-        PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
-        return pm != null && pm.isInteractive();
     }
 
     private static File presidentFile(String name) {
