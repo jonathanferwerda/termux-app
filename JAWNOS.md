@@ -880,3 +880,13 @@
   `/manager/sound/wake/look`; the server likewise masks the WebUI grab to
   the drawn outline and errors instead of ever sending the full screen.
   Build 1448.
+
+## Deltas round X+33 (circle to look: sloppy shapes classify)
+
+- **Hand-drawn rectangles no longer need straight lines.** The shape
+  classifier now compares each trail point's mean distance to the ideal
+  rectangle perimeter against the ideal ellipse and takes the closer one,
+  instead of a strict ellipse-fit error plus corner visits: a wobbly,
+  rounded-corner rectangle reads as a rectangle (and draws as one) where
+  before it drew the fitted circle. Mirrored in the WebUI and GTK
+  companions.

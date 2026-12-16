@@ -824,33 +824,40 @@ public final class JawnCompanionOverlay {
         float w = maxX - minX, h = maxY - minY;
         if (w < 1 || h < 1) { return null; }
         float cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
-        double err = 0;
+        /* Mean distance to the ideal rectangle perimeter versus the ideal
+           ellipse, closer ideal wins: tolerant of wobble and rounded
+           corners, unlike a strict fit. Mirrors the WebUI/GTK classifiers. */
+        float[][] edges = {{minX, minY, maxX, minY}, {maxX, minY, maxX, maxY},
+            {maxX, maxY, minX, maxY}, {minX, maxY, minX, minY}};
+        double dRect = 0, dEllipse = 0;
         for (float[] pt : points) {
+            double best = Double.MAX_VALUE;
+            for (float[] e : edges) {
+                double vx = e[2] - e[0], vy = e[3] - e[1];
+                double lenSq = vx * vx + vy * vy;
+                double t = lenSq > 0
+                    ? ((pt[0] - e[0]) * vx + (pt[1] - e[1]) * vy) / lenSq : 0;
+                t = Math.max(0, Math.min(1, t));
+                double d = Math.hypot(pt[0] - (e[0] + t * vx),
+                                      pt[1] - (e[1] + t * vy));
+                if (d < best) { best = d; }
+            }
+            dRect += best;
             double nx = (pt[0] - cx) / (w / 2), ny = (pt[1] - cy) / (h / 2);
-            err += Math.abs(nx * nx + ny * ny - 1);
-        }
-        err /= points.size();
-        float tol = Math.max(15f, Math.min(w, h) * 0.16f);
-        float[][] corners = {{minX, minY}, {maxX, minY}, {minX, maxY}, {maxX, maxY}};
-        int visited = 0;
-        for (float[] corner : corners) {
-            for (float[] pt : points) {
-                if (Math.hypot(pt[0] - corner[0], pt[1] - corner[1]) <= tol) {
-                    visited++; break;
-                }
+            double s = Math.hypot(nx, ny);
+            if (s > 1e-9) {
+                dEllipse += Math.hypot(pt[0] - (cx + (pt[0] - cx) / s),
+                                       pt[1] - (cy + (pt[1] - cy) / s));
             }
         }
+        dRect /= points.size();
+        dEllipse /= points.size();
         double aspect = (double) w / h;
-        if (err <= 0.22 && visited <= 1) {
-            return (aspect >= 0.82 && aspect <= 1.22) ? "circle" : "ellipse";
+        boolean squareish = aspect >= 0.82 && aspect <= 1.22;
+        if (dRect <= dEllipse) {
+            return squareish ? "square" : "rectangle";
         }
-        if (visited >= 3) {
-            return (aspect >= 0.87 && aspect <= 1.15) ? "square" : "rectangle";
-        }
-        if (err <= 0.32) {
-            return (aspect >= 0.82 && aspect <= 1.22) ? "circle" : "ellipse";
-        }
-        return (aspect >= 0.87 && aspect <= 1.15) ? "square" : "rectangle";
+        return squareish ? "circle" : "ellipse";
     }
 
     /** Capture the manager page under the completed circle's box, as
