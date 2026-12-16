@@ -310,7 +310,7 @@ public class JawnInCallService extends InCallService {
                 JawnPhoneBridge.Gateway chosen = null;
                 String problem = "no gateway is configured for this phone";
                 for (JawnPhoneBridge.Gateway gateway
-                        : JawnPhoneBridge.ivrCandidates(JawnInCallService.this)) {
+                        : JawnPhoneBridge.ivrCandidatesByBeacon(JawnInCallService.this)) {
                     if (!gateway.enabled) continue;
                     if (ranked && (!gateway.available || !gateway.able)) {
                         problem = gateway.signatorial + " is not advertising as able";

@@ -1,6 +1,25 @@
 package com.jawnos.app;
 
 import android.content.Context;
+import android.Manifest;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanRecord;
+import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
@@ -404,6 +423,118 @@ public class JawnPhoneBridge {
                 true,
                 false,
                 1));
+        return out;
+    }
+
+    /** How long the pre-answer beacon scan may take. */
+    private static final long BEACON_SCAN_MS = 1200;
+
+    /**
+     * The candidates, ranked by the RSSI of their gateway beacon.
+     *
+     * The house's order is the fallback. When the phone can see the gateways'
+     * "jawnos-&lt;machine&gt;" advertisements, the strongest is tried first; a
+     * candidate not seen keeps its place after the seen ones. This is the
+     * advertisement RSSI, not the connected link's: the connection's channel
+     * and power control read ~20 dB differently on the same watch.
+     */
+    public static List<Gateway> ivrCandidatesByBeacon(Context context) {
+        List<Gateway> candidates = ivrCandidates(context);
+        if (!ivrHasMachines(context) || candidates.size() < 2) return candidates;
+        Map<String, Integer> rssi = beaconRssi(context, candidates);
+        return orderByRssi(candidates, rssi);
+    }
+
+    /** One short scan for the candidates' adapter names; empty on any failure. */
+    private static Map<String, Integer> beaconRssi(Context context, List<Gateway> candidates) {
+        Map<String, Integer> best = new HashMap<>();
+        Set<String> names = new HashSet<>();
+        for (Gateway gateway : candidates) {
+            String name = gateway.bluetooth == null ? "" : gateway.bluetooth.trim().toLowerCase(Locale.US);
+            if (!name.isEmpty()) names.add(name);
+        }
+        if (names.isEmpty()) return best;
+        try {
+            if (Build.VERSION.SDK_INT >= 31
+                    && context.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN)
+                        != PackageManager.PERMISSION_GRANTED) {
+                return best;
+            }
+            if (Build.VERSION.SDK_INT < 31
+                    && context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                        != PackageManager.PERMISSION_GRANTED) {
+                return best;
+            }
+            BluetoothManager bm = (BluetoothManager) context.getApplicationContext()
+                    .getSystemService(Context.BLUETOOTH_SERVICE);
+            BluetoothAdapter adapter = bm == null ? null : bm.getAdapter();
+            if (adapter == null || !adapter.isEnabled()) return best;
+            BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
+            if (scanner == null) return best;
+            final CountDownLatch done = new CountDownLatch(1);
+            ScanCallback callback = new ScanCallback() {
+                @Override public void onScanResult(int type, ScanResult result) {
+                    if (result == null) return;
+                    String name = null;
+                    ScanRecord record = result.getScanRecord();
+                    if (record != null) name = record.getDeviceName();
+                    if (name == null) {
+                        BluetoothDevice device = result.getDevice();
+                        if (device != null) {
+                            try { name = device.getName(); } catch (Throwable ignored) { }
+                        }
+                    }
+                    if (name == null) return;
+                    String key = name.trim().toLowerCase(Locale.US);
+                    if (!names.contains(key)) return;
+                    Integer old = best.get(key);
+                    if (old == null || result.getRssi() > old) best.put(key, result.getRssi());
+                }
+                @Override public void onScanFailed(int errorCode) { done.countDown(); }
+            };
+            ScanSettings settings = new ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                    .build();
+            try {
+                scanner.startScan(null, settings, callback);
+            } catch (Throwable t) {
+                return best;
+            }
+            try {
+                done.await(BEACON_SCAN_MS, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                try { scanner.stopScan(callback); } catch (Throwable ignored) { }
+            }
+        } catch (Throwable ignored) { }
+        return best;
+    }
+
+    /**
+     * Order the candidates by their beacon RSSI: the seen, strongest first,
+     * then the unseen in the house's order. Pure, so it is unit-testable.
+     */
+    public static List<Gateway> orderByRssi(List<Gateway> candidates, Map<String, Integer> rssi) {
+        List<Gateway> out = new ArrayList<>();
+        if (candidates == null) return out;
+        if (rssi == null || rssi.isEmpty()) {
+            out.addAll(candidates);
+            return out;
+        }
+        List<Gateway> seen = new ArrayList<>();
+        List<Gateway> unseen = new ArrayList<>();
+        for (Gateway gateway : candidates) {
+            String key = gateway.bluetooth == null ? "" : gateway.bluetooth.trim().toLowerCase(Locale.US);
+            if (rssi.containsKey(key)) seen.add(gateway); else unseen.add(gateway);
+        }
+        Collections.sort(seen, (a, b) -> {
+            String ak = a.bluetooth == null ? "" : a.bluetooth.trim().toLowerCase(Locale.US);
+            String bk = b.bluetooth == null ? "" : b.bluetooth.trim().toLowerCase(Locale.US);
+            return Integer.compare(rssi.get(bk), rssi.get(ak));
+        });
+        out.addAll(seen);
+        out.addAll(unseen);
         return out;
     }
 

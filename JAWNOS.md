@@ -866,6 +866,20 @@
   notification's large icon. The `.enc` stays sealed on disk: no `.thumbs`
   entry and no temporary output are written. Build 1349.
 
+## The IVR order follows the gateways' beacons (build 1489, 2026-12-16)
+
+- **`ivrCandidatesByBeacon`.** Before the answer-time loop, a screened call
+  runs one 1.2 s BLE scan for the candidates' adapter names
+  (`jawnos-table`, `jawnos-vivotop`). A candidate whose advertisement is seen
+  is tried before one that is not, strongest RSSI first; an unseen candidate
+  keeps its place in the house's order after the seen ones. This is the
+  advertisement RSSI, not the connected Hands-Free link's (the connection's
+  channel and power control read about 20 dB differently on the same watch),
+  and the scan is skipped for the older single machine. If Bluetooth or the
+  scan permission is unavailable, the house's order stands.
+  `JawnPhoneBridge.orderByRssi` is the pure ordering rule;
+  `JawnPhoneBridgeBeaconTest` covers it. Build 1489.
+
 ## Deltas round X+12 (the ranked IVR list)
 
 - **A screened call is answered on the first gateway that is ready.**
