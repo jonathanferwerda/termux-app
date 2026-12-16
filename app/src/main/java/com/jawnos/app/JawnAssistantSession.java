@@ -45,7 +45,13 @@ public class JawnAssistantSession extends VoiceInteractionSession {
     @Override
     public void onShow(Bundle args, int showFlags) {
         super.onShow(args, showFlags);
+        // The system can reuse one session object for later invocations
+        // (no new onNewSession): every show is a fresh invocation, so the
+        // one-launch guard and any stale screenshot from the last one reset.
         shown = true;
+        launched = false;
+        screenshot = null;
+        main.removeCallbacksAndMessages(null);
         JawnLog.append("assistant session: show flags=" + showFlags
             + " args=" + describeKeys(args));
         Bitmap fromArgs = bitmapFromBundle(args, "onShow args");
@@ -90,6 +96,9 @@ public class JawnAssistantSession extends VoiceInteractionSession {
     @Override
     public void onHide() {
         JawnLog.append("assistant session: hide");
+        shown = false;
+        launched = false;
+        main.removeCallbacksAndMessages(null);
         super.onHide();
     }
 
@@ -139,8 +148,6 @@ public class JawnAssistantSession extends VoiceInteractionSession {
      * Defensive scan for a Bitmap parcelable: checks every key rather than
      * trusting one name, and logs the keys seen (names only, never values).
      */
-    // Single-arg getParcelable: the typed overload is API 33+, we are min 26.
-    @SuppressWarnings("deprecation")
     private static Bitmap bitmapFromBundle(Bundle bundle, String where) {
         if (bundle == null) { return null; }
         Set<String> keys;
@@ -152,7 +159,7 @@ public class JawnAssistantSession extends VoiceInteractionSession {
         if (keys == null) { return null; }
         for (String key : keys) {
             try {
-                Object value = bundle.getParcelable(key);
+                Object value = bundle.get(key);
                 if (value instanceof Bitmap) {
                     JawnLog.append("assistant session: Bitmap in " + where
                         + " under key \"" + key + "\"");

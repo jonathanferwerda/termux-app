@@ -1,3 +1,15 @@
+## Assistant re-show launches again (build 1473, 2026-12-16)
+
+- **Every assistant show is a fresh invocation.** Android reuses one
+  `JawnAssistantSession` for later long-presses (the device logs show
+  `onShow` with no new `onNewSession`), but `launched` stayed true from the
+  first one, so every later show returned from `launchAssistant` and the
+  session sat until the system hid it — nothing appeared. `onShow` now resets
+  the launch guard and any stale screenshot (and cancels a pending
+  screenshot-grace callback); `onHide` resets them too. Reading a bitmap from
+  the args Bundle uses `Bundle.get` so non-Parcelable keys no longer log
+  wrong-type warnings.
+
 ## Assistant long-press lands in the native converse (build 1472, 2026-12-16)
 
 - **The default-assistant gesture starts the face's own converse.** The
