@@ -1520,6 +1520,11 @@ public final class JawnCompanionOverlay {
         if (bubbleInput == null) { return; }
         bubbleInput.requestFocus();
         showKeyboard(bubbleInput);
+        // The IME only comes up for a focused window; retry once posted so
+        // opening the bubble always raises the soft keyboard.
+        bubbleInput.post(() -> {
+            if (bubbleInput != null && bubbleInput.hasFocus()) { showKeyboard(bubbleInput); }
+        });
     }
 
     private static void hideBubble() {
@@ -2379,12 +2384,14 @@ public final class JawnCompanionOverlay {
         }
     }
 
+    /** Always raise the soft IME for the bubble entry (SHOW_FORCED, not the
+     *  implicit hint an overlay window often loses). */
     private static void showKeyboard(View view) {
         if (view == null) { return; }
         try {
             InputMethodManager imm = (InputMethodManager)
                 app.getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null) { imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT); }
+            if (imm != null) { imm.showSoftInput(view, InputMethodManager.SHOW_FORCED); }
         } catch (Throwable ignored) { }
     }
 
