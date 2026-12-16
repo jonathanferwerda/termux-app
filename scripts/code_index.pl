@@ -42,7 +42,7 @@ my $MODEL_DEFAULT = $ENV{'JAWNOS_CODE_INDEX_MODEL'} // 'granite-embedding:278m';
 my $FAKE_DIM = 64;
 
 my $root = abs_path("$FindBin::Bin/..");
-my ($build, $report, $query, $model, $db_path, $limit, $help, $json_out, $if_due, $batch, $fake, $repos_only);
+my ($build, $report, $query, $model, $db_path, $limit, $help, $json_out, $if_due, $batch, $fake, $repos_only, $quiet);
 GetOptions(
 	'build'        => \$build,
 	'report'       => \$report,
@@ -55,12 +55,23 @@ GetOptions(
 	'fake-embed'   => \$fake,
 	'repos=s'      => \$repos_only,
 	'json'         => \$json_out,
+	'quiet'        => \$quiet,
 	'root=s'       => \$root,
 	'help|h'       => \$help,
 ) or exit 2;
 
+# Build progress goes to stderr (stderr is unbuffered): stdout stays the one
+# JSON line callers parse, while a multi-minute embed is observable batch by
+# batch instead of silent until the transaction at the end.
+$| = 1;
+sub progress {
+	my ($msg) = @_;
+	return if $quiet;
+	print STDERR "[code_index] $msg\n";
+}
+
 if ($help || !($build || $report || (defined $query && length $query))) {
-	print "usage: $0 --build [--model M] [--db PATH] [--if-due] [--batch N] [--fake-embed]\n"
+	print "usage: $0 --build [--model M] [--db PATH] [--if-due] [--batch N] [--fake-embed] [--quiet]\n"
 		. "       [--repos termux-app,termux-api] [--root DIR]\n"
 		. "       | --report [--db PATH] [--root DIR]\n"
 		. "       | --query TEXT [--limit N] [--json] [--db PATH] [--root DIR]\n";
@@ -241,7 +252,9 @@ sub fts_present {
 
 sub do_build {
 	my $started = time;
+	progress("collecting chunks from " . join(', ', map { $_->{'name'} } @repos) . " ...");
 	my $chunks = collect_chunks();
+	progress(sprintf("collected %d chunks in %ds", scalar @$chunks, time - $started));
 	unless (@$chunks) {
 		print $json->encode({ ok => 0, error => 'no chunks to index' }), "\n";
 		exit 1;
@@ -295,6 +308,7 @@ sub do_build {
 	}
 	my ($old_dim) = $dbh->selectrow_array('select v from meta where k = ?', undef, 'dim');
 	my $dim = int($old_dim // 0);
+	progress(sprintf("embedding %d of %d chunks (%d reused, model %s)", scalar @need, scalar @$chunks, scalar @$chunks - scalar @need, $model)) if @need;
 	if (@need) {
 		# Embed the delta in batches. Reuse is only valid at the width the
 		# embedder returns: if a reused vector disagrees, discard the cache
@@ -304,6 +318,8 @@ sub do_build {
 			for (my $i = 0; $i < @texts; $i += $batch) {
 				my $last = $i + $batch - 1 < $#texts ? $i + $batch - 1 : $#texts;
 				my @slice = @texts[$i .. $last];
+				progress(sprintf("embedding %d/%d chunks (batch %d/%d, dim %s, %ds elapsed)",
+					$last + 1, scalar @texts, int($i / $batch) + 1, int((@texts + $batch - 1) / $batch), $dim || '?', time - $started));
 				my $emb = embed(\@slice);
 				unless (ref $emb eq 'HASH' && $emb->{'ok'}) {
 					$dbh->disconnect;
@@ -319,6 +335,7 @@ sub do_build {
 						last if $mismatch;
 					}
 					if ($mismatch) {
+						progress("reused-vector width mismatch (dim $dim): discarding cache, re-embedding all chunks");
 						for my $c (@$chunks) { delete $c->{'vector'}; delete $c->{'dim'}; }
 						@need = 0 .. $#$chunks;
 						@texts = map { $_->{'text'} } @$chunks;
@@ -339,6 +356,7 @@ sub do_build {
 			last EMBED;
 		}
 	}
+	progress(sprintf("writing %d chunks to %s ...", scalar @$chunks, $db_path));
 	$dbh->begin_work;
 	$dbh->do('delete from chunk');
 	my $ins = $dbh->prepare('insert or replace into chunk (id, path, name, kind, start, "end", words, text_hash, dim, vector) values (?,?,?,?,?,?,?,?,?,?)');
