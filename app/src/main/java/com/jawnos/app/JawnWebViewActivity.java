@@ -239,7 +239,6 @@ public class JawnWebViewActivity extends Activity {
                         ign = insets.getInsetsIgnoringVisibility(
                             WindowInsetsCompat.Type.ime()).bottom;
                     } catch (Throwable ignored) { }
-                    JawnLog.append("companion ime-decor: vis=" + vis + " raw=" + raw + " ign=" + ign);
                     JawnCompanionOverlay.onManagerIme(vis ? raw : 0);
                 } catch (Throwable ignored) { }
                 return insets;

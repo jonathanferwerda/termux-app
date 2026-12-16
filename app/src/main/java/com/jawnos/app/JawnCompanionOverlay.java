@@ -108,10 +108,12 @@ public final class JawnCompanionOverlay {
      *  — and returns to his spot when it closes. A drag in flight owns the
      *  placement, and a drop while the keyboard is up is his new spot. */
     public static void onManagerIme(final int imeBottomPx) {
-        try { JawnLog.append("companion ime: report " + imeBottomPx
-            + " web=" + (web != null) + " params=" + (params != null)
-            + " app=" + (app != null) + " dragging=" + draggingNow
-            + " y=" + (params != null ? params.y : -1)); } catch (Throwable ignored) { }
+        if (imeBottomPx != managerImeBottom) {
+            try { JawnLog.append("companion ime: report " + imeBottomPx
+                + " web=" + (web != null) + " params=" + (params != null)
+                + " app=" + (app != null) + " dragging=" + draggingNow
+                + " y=" + (params != null ? params.y : -1)); } catch (Throwable ignored) { }
+        }
         ui.post(new Runnable() {
             @Override public void run() {
                 managerImeBottom = Math.max(0, imeBottomPx);
@@ -288,19 +290,25 @@ public final class JawnCompanionOverlay {
                             ime = Math.max(ime,
                                 ai.getInsets(android.view.WindowInsets.Type.ime()).bottom);
                         }
-                        String immState = "?";
+                        /* No insets source reports the keyboard on this
+                           device (WebView + edge-to-edge): the one signal
+                           that works is the IMM being active for the page
+                           (a text field is focused). With no hardware
+                           keyboard that means the soft keyboard is up;
+                           dodge clear of an estimated keyboard zone (the
+                           bottom two-fifths) until focus leaves. */
                         try {
                             android.view.inputmethod.InputMethodManager imm =
                                 (android.view.inputmethod.InputMethodManager) actx.getSystemService(
                                     Context.INPUT_METHOD_SERVICE);
-                            immState = String.valueOf(imm != null && imm.isActive(managerPage));
+                            android.content.res.Configuration cfg =
+                                actx.getResources().getConfiguration();
+                            boolean softOnly = cfg.keyboard == android.content.res.Configuration.KEYBOARD_NOKEYS
+                                || cfg.hardKeyboardHidden == android.content.res.Configuration.HARDKEYBOARDHIDDEN_YES;
+                            if (softOnly && imm != null && imm.isActive(managerPage)) {
+                                ime = Math.max(ime, Math.round(display(app)[1] * 0.40f));
+                            }
                         } catch (Throwable ignored) { }
-                        JawnLog.append("companion ime-poll: actVis="
-                            + ai.isVisible(android.view.WindowInsets.Type.ime())
-                            + " actRaw=" + ai.getInsets(android.view.WindowInsets.Type.ime()).bottom
-                            + " immActive=" + immState
-                            + " mgrPage=" + (managerPage != null)
-                            + " chosen=" + ime);
                     }
                 }
             } catch (Throwable t) {
@@ -349,8 +357,6 @@ public final class JawnCompanionOverlay {
                                     ign = insets.getInsetsIgnoringVisibility(
                                         android.view.WindowInsets.Type.ime()).bottom;
                                 } catch (Throwable ignored) { }
-                                JawnLog.append("companion ime-webanim: vis=" + vis
-                                    + " raw=" + raw + " ign=" + ign);
                                 onManagerIme(vis ? raw : Math.max(0, ign));
                             } catch (Throwable ignored) { }
                             return insets;
@@ -365,7 +371,6 @@ public final class JawnCompanionOverlay {
                                         && end.isVisible(android.view.WindowInsets.Type.ime())) {
                                     ime = end.getInsets(android.view.WindowInsets.Type.ime()).bottom;
                                 }
-                                JawnLog.append("companion ime-webanim-end: ime=" + ime);
                                 onManagerIme(ime);
                             } catch (Throwable ignored) { }
                         }
