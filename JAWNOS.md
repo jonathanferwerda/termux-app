@@ -869,3 +869,14 @@
   speech bubble. The same gesture and thresholds live in the WebUI and GTK
   companions. A manual drop/pin also now holds indefinitely (the pin's
   span) instead of expiring after 30 s. Builds 1437-1438.
+
+## Deltas round X+32 (circle to look: shape-aware masking)
+
+- **The drawn shape is classified and everything outside it is blacked
+  out.** A closed drag trail is now classified as a circle, ellipse, square
+  or rectangle (ellipse fit error plus bounding-box corner visits, mirrored
+  in the WebUI and GTK companions). The Android snapshot masks outside the
+  trail polygon to black before sending, and names the shape to
+  `/manager/sound/wake/look`; the server likewise masks the WebUI grab to
+  the drawn outline and errors instead of ever sending the full screen.
+  Build 1448.

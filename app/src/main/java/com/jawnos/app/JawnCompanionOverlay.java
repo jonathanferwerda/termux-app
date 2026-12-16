@@ -715,7 +715,23 @@ public final class JawnCompanionOverlay {
                 }
                 canvas.drawPath(path, paint);
             }
-            if (fit != null) {
+            String shape = complete ? circleClassify(points) : null;
+            if (shape != null && points.size() >= 2) {
+                float mnX = Float.MAX_VALUE, mxX = -Float.MAX_VALUE;
+                float mnY = Float.MAX_VALUE, mxY = -Float.MAX_VALUE;
+                for (float[] pt : points) {
+                    mnX = Math.min(mnX, pt[0]); mxX = Math.max(mxX, pt[0]);
+                    mnY = Math.min(mnY, pt[1]); mxY = Math.max(mxY, pt[1]);
+                }
+                paint.setPathEffect(new DashPathEffect(
+                    new float[]{dp(getContext(), 10), dp(getContext(), 7)}, 0));
+                if ("square".equals(shape) || "rectangle".equals(shape)) {
+                    canvas.drawRect(mnX, mnY, mxX, mxY, paint);
+                } else {
+                    canvas.drawOval(mnX, mnY, mxX, mxY, paint);
+                }
+                paint.setPathEffect(null);
+            } else if (fit != null) {
                 paint.setPathEffect(new DashPathEffect(
                     new float[]{dp(getContext(), 10), dp(getContext(), 7)}, 0));
                 canvas.drawCircle(fit[0], fit[1], fit[2], paint);
@@ -794,11 +810,55 @@ public final class JawnCompanionOverlay {
         return new float[]{(float) cx, (float) cy, (float) Math.sqrt(radSq)};
     }
 
+    /** What closed shape the trail drew: "circle", "ellipse", "square" or
+     *  "rectangle", or null. Mirrors thejawnCompanionShapeClassify in the
+     *  WebUI companion and circle_classify in the GTK widget. */
+    private static String circleClassify(List<float[]> points) {
+        if (points == null || points.size() < 12) { return null; }
+        float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
+        float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+        for (float[] pt : points) {
+            minX = Math.min(minX, pt[0]); maxX = Math.max(maxX, pt[0]);
+            minY = Math.min(minY, pt[1]); maxY = Math.max(maxY, pt[1]);
+        }
+        float w = maxX - minX, h = maxY - minY;
+        if (w < 1 || h < 1) { return null; }
+        float cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+        double err = 0;
+        for (float[] pt : points) {
+            double nx = (pt[0] - cx) / (w / 2), ny = (pt[1] - cy) / (h / 2);
+            err += Math.abs(nx * nx + ny * ny - 1);
+        }
+        err /= points.size();
+        float tol = Math.max(15f, Math.min(w, h) * 0.16f);
+        float[][] corners = {{minX, minY}, {maxX, minY}, {minX, maxY}, {maxX, maxY}};
+        int visited = 0;
+        for (float[] corner : corners) {
+            for (float[] pt : points) {
+                if (Math.hypot(pt[0] - corner[0], pt[1] - corner[1]) <= tol) {
+                    visited++; break;
+                }
+            }
+        }
+        double aspect = (double) w / h;
+        if (err <= 0.22 && visited <= 1) {
+            return (aspect >= 0.82 && aspect <= 1.22) ? "circle" : "ellipse";
+        }
+        if (visited >= 3) {
+            return (aspect >= 0.87 && aspect <= 1.15) ? "square" : "rectangle";
+        }
+        if (err <= 0.32) {
+            return (aspect >= 0.82 && aspect <= 1.22) ? "circle" : "ellipse";
+        }
+        return (aspect >= 0.87 && aspect <= 1.15) ? "square" : "rectangle";
+    }
+
     /** Capture the manager page under the completed circle's box, as
      *  base64 PNG for the look route. The box arrives in raw screen pixels;
      *  the manager page's origin translates it into page pixels. */
     private static String circleSnapshotBase64(
-            float minX, float minY, float maxX, float maxY) {
+            float minX, float minY, float maxX, float maxY,
+            List<float[]> trail) {
         WebView page = managerPage;
         if (page == null || page.getWidth() < 2 || page.getHeight() < 2) { return null; }
         try {
@@ -812,6 +872,34 @@ public final class JawnCompanionOverlay {
             int w = Math.max(1, Math.min(bmp.getWidth() - x, Math.round(maxX - minX)));
             int h = Math.max(1, Math.min(bmp.getHeight() - y, Math.round(maxY - minY)));
             Bitmap crop = Bitmap.createBitmap(bmp, x, y, w, h);
+            /* Black out everything outside the drawn outline: the path is
+               the full crop rect plus the trail polygon, filled even-odd,
+               so only the inside of the shape the person drew survives. */
+            if (trail != null && trail.size() >= 3) {
+                Bitmap mutable = crop.copy(Bitmap.Config.ARGB_8888, true);
+                if (mutable != null && mutable != crop) {
+                    crop.recycle();
+                    crop = mutable;
+                }
+                Canvas mc = new Canvas(crop);
+                Path maskPath = new Path();
+                maskPath.setFillType(Path.FillType.EVEN_ODD);
+                maskPath.addRect(0, 0, crop.getWidth(), crop.getHeight(),
+                    Path.Direction.CW);
+                Path outline = new Path();
+                for (int i = 0; i < trail.size(); i++) {
+                    float px = trail.get(i)[0] - managerOriginX - x;
+                    float py = trail.get(i)[1] - managerOriginY - y;
+                    if (i == 0) { outline.moveTo(px, py); }
+                    else { outline.lineTo(px, py); }
+                }
+                outline.close();
+                maskPath.addPath(outline);
+                Paint black = new Paint();
+                black.setColor(Color.BLACK);
+                black.setStyle(Paint.Style.FILL);
+                mc.drawPath(maskPath, black);
+            }
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             crop.compress(Bitmap.CompressFormat.PNG, 100, out);
             if (crop != bmp) { crop.recycle(); }
@@ -826,15 +914,20 @@ public final class JawnCompanionOverlay {
     /** A completed circle: snapshot its box, ask the vision role, and put
      *  the answer in the speech bubble. Runs off the UI thread. */
     private static void circleLook(final float minX, final float minY,
-                                   final float maxX, final float maxY) {
+                                   final float maxX, final float maxY,
+                                   final List<float[]> trail,
+                                   final String shape) {
         voiceNotice("Looking\u2026");
         new Thread(new Runnable() {
             @Override public void run() {
                 String text = "I could not look at that just now.";
                 try {
-                    String image = circleSnapshotBase64(minX, minY, maxX, maxY);
+                    String image = circleSnapshotBase64(minX, minY, maxX, maxY, trail);
                     if (image != null) {
                         String body = "image=" + URLEncoder.encode(image, "UTF-8");
+                        if (shape != null) {
+                            body += "&shape=" + URLEncoder.encode(shape, "UTF-8");
+                        }
                         String answer = managerRequest(app,
                             "/manager/sound/wake/look", body, 120000);
                         if (answer != null) {
@@ -870,6 +963,7 @@ public final class JawnCompanionOverlay {
         private int circleDir;
         private double circlePeak;
         private boolean circleCancelled;
+        private String circleShape;
         /** One trail sample for the circled-area gesture (see circleLook). */
         private void circleTrack(float rawX, float rawY) {
             if (!circlePoints.isEmpty()) {
@@ -916,11 +1010,12 @@ public final class JawnCompanionOverlay {
                     && maxY - minY >= dp(app, CIRCLE_MIN_SPAN_DP)) {
                 double sweep = Math.abs(circleSweep);
                 float[] first = circlePoints.get(0);
-                boolean closed = sweep >= CIRCLE_CLOSE_DEG
+                boolean closed = sweep >= CIRCLE_CLOSE_DEG - 5
                     && Math.hypot(rawX - first[0], rawY - first[1])
                         <= Math.max(30f, Math.min(maxX - minX, maxY - minY) * 0.25f);
                 if (sweep >= CIRCLE_COMPLETE_DEG || closed) {
                     circleComplete = true;
+                    circleShape = circleClassify(circlePoints);
                 }
             }
             if (circleStarted) {
@@ -959,6 +1054,7 @@ public final class JawnCompanionOverlay {
                     circleDir = 0;
                     circlePeak = 0;
                     circleCancelled = false;
+                    circleShape = null;
                     ui.removeCallbacks(longPress);
                     ui.postDelayed(longPress, 550);
                     return false;
@@ -990,13 +1086,16 @@ public final class JawnCompanionOverlay {
                             minY = Math.min(minY, pt[1]); maxY = Math.max(maxY, pt[1]);
                         }
                         final float lx = minX, ly = minY, rx = maxX, ry = maxY;
+                        final List<float[]> trail = new ArrayList<>(circlePoints);
+                        final String shape = circleShape != null
+                            ? circleShape : circleClassify(circlePoints);
                         showCircleOverlay(circlePoints, true);
                         /* Hold the green circle a beat so the completion
                            reads, then hide it and look. */
                         ui.postDelayed(new Runnable() {
                             @Override public void run() {
                                 hideCircleOverlay();
-                                circleLook(lx, ly, rx, ry);
+                                circleLook(lx, ly, rx, ry, trail, shape);
                             }
                         }, 650);
                     }
