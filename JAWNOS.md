@@ -1,3 +1,13 @@
+## Accessibility snapshot bridge + app account (build 1474, 2026-12-16)
+
+- **Full latest snapshot for the house ledger check.** `DeviceService`
+  answers `accessibility.snapshot` with `JawnAccessibilityService.latestSnapshot`
+  (`{found, snapshot:{at, package, label, mode, window_title, line_count,
+  text}}` filtered by optional `package`/`mode`, full text from the stored
+  snapshot ring). Tracked-app config normalization now keeps an optional
+  `account` string so an app can name its ledger account (Libro's snapshot
+  maps to `libro_chequing`). No other capture change.
+
 ## Assistant re-show launches again (build 1473, 2026-12-16)
 
 - **Every assistant show is a fresh invocation.** Android reuses one

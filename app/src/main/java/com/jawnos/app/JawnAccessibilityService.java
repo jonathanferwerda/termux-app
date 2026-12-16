@@ -336,6 +336,48 @@ public class JawnAccessibilityService extends AccessibilityService {
         }
     }
 
+    /**
+     * The full latest snapshot matching args package/mode (both optional).
+     * Returns {found:true, snapshot:{at,package,label,mode,window_title,line_count,text}}
+     * or {found:false, snapshot:null}. Used by the house ledger check.
+     */
+    public static JSONObject latestSnapshot(Context context, JSONObject args) {
+        JSONObject out = new JSONObject();
+        String wantPkg = args == null ? "" : args.optString("package", "").trim();
+        String wantMode = args == null ? "" : args.optString("mode", "").trim();
+        try {
+            JSONArray arr;
+            synchronized (LOCK) {
+                arr = readSnapshotsLocked(context);
+            }
+            JSONObject best = null;
+            long bestAt = -1;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                if (!wantPkg.isEmpty() && !wantPkg.equals(item.optString("package", ""))) continue;
+                if (!wantMode.isEmpty() && !wantMode.equals(item.optString("mode", ""))) continue;
+                long at = item.optLong("at", 0);
+                if (at >= bestAt) { best = item; bestAt = at; }
+            }
+            if (best == null) {
+                out.put("found", false);
+                out.put("snapshot", JSONObject.NULL);
+            }
+            else {
+                out.put("found", true);
+                out.put("snapshot", best);
+            }
+        } catch (Throwable t) {
+            try {
+                out.put("found", false);
+                out.put("snapshot", JSONObject.NULL);
+                out.put("error", safeMessage(t));
+            } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
     /** Snapshots without their full text: summaries for the Configure pill. */
     public static JSONArray snapshotSummaries(Context context) {
         JSONArray out = new JSONArray();
@@ -474,10 +516,13 @@ public class JawnAccessibilityService extends AccessibilityService {
                         && !mode.equals("selection") && !mode.equals("probe")) {
                         mode = "ledger";
                     }
+                    String account = entry.optString("account", "").trim();
+                    if (account.length() > 200) account = account.substring(0, 200);
                     JSONObject normalized = new JSONObject();
                     normalized.put("package", pkg);
                     normalized.put("label", label);
                     normalized.put("mode", mode);
+                    normalized.put("account", account);
                     apps.put(pkg, normalized);
                 }
             }
