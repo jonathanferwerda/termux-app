@@ -364,6 +364,7 @@ public final class JawnCompanionOverlay {
     private static String contextMenuStatus = "active";
     private static String contextMenuSize = "medium";
     private static String contextMenuSurface = "webui";
+    private static String contextMenuCharacter = "jawn";
     private static final String FALLBACK_MENU =
         "{\"ok\":1,\"listening\":0,\"surface\":\"webui\",\"groups\":["
         + "{\"head\":\"Activity\",\"items\":["
@@ -3464,6 +3465,9 @@ public final class JawnCompanionOverlay {
         contextMenuListening = voiceRequested || voiceListening || voiceFallback;
         contextMenuSurface = "desktop";
         contextMenuStatus = "active";
+        String menuCharacter = spec.optString("character", "jawn");
+        contextMenuCharacter = menuCharacter.isEmpty() || "null".equals(menuCharacter)
+            ? "jawn" : menuCharacter;
         try {
             JSONObject state = new JSONObject(stateRaw == null ? "{}" : stateRaw);
             contextMenuStatus = state.optString("status", "active");
@@ -3545,18 +3549,24 @@ public final class JawnCompanionOverlay {
         contextMenuParams.x = Math.max(dp(app, 8),
             Math.min(faceX + faceW - width, screen[0] - width - dp(app, 8)));
         contextMenuParams.y = faceY + faceH + dp(app, 8);
-        root.setOnTouchListener((v, event) -> {
+        // The Character submenu lists the whole cast, so cap the sheet and
+        // scroll it instead of letting it run past the glass.
+        MaxHeightScrollView scroller = new MaxHeightScrollView(app,
+            Math.max(dp(app, 160), Math.round(screen[1] * 0.7f)));
+        scroller.addView(root, new FrameLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        scroller.setOnTouchListener((v, event) -> {
             if (event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
                 hideContextMenu();
             }
             return false;
         });
         try {
-            window.addView(root, contextMenuParams);
-            contextMenu = root;
-            root.post(() -> {
+            window.addView(scroller, contextMenuParams);
+            contextMenu = scroller;
+            scroller.post(() -> {
                 if (contextMenu == null || app == null) { return; }
-                int h = root.getHeight();
+                int h = scroller.getHeight();
                 int y = faceY + faceH + dp(app, 8);
                 if (y + h > screen(app)[1] - dp(app, 8)) {
                     y = Math.max(topInset(app) + dp(app, 8), faceY - h - dp(app, 8));
@@ -3574,6 +3584,7 @@ public final class JawnCompanionOverlay {
     private static boolean contextMenuChecked(String id) {
         if (id.startsWith("status:")) { return id.substring(7).equals(contextMenuStatus); }
         if (id.startsWith("size:")) { return id.substring(5).equals(contextMenuSize); }
+        if (id.startsWith("character:")) { return id.substring(10).equals(contextMenuCharacter); }
         if ("position:pin".equals(id)) { return System.currentTimeMillis() < manualUntil; }
         if ("surface:webui".equals(id)) { return !"desktop".equals(contextMenuSurface); }
         if ("surface:desktop".equals(id)) { return "desktop".equals(contextMenuSurface); }
@@ -3629,6 +3640,20 @@ public final class JawnCompanionOverlay {
             new Thread(() -> {
                 managerPost(context, "/manager/setting_setter",
                     "app=health&setting=thejawn_companion_size&value=" + urlEncode(next));
+                if (web != null) {
+                    ui.post(() -> { if (web != null) web.reload(); });
+                }
+            }).start();
+            return;
+        }
+        if (id.startsWith("character:")) {
+            final String next = id.substring(10);
+            contextMenuCharacter = next;
+            /* The same house-wide op the Intelligence Guide pill writes;
+               the overlay reload draws this slot's character for Shuffle. */
+            new Thread(() -> {
+                managerPost(context, "/manager/intelligence/guide",
+                    "op=guide_character&value=" + urlEncode(next));
                 if (web != null) {
                     ui.post(() -> { if (web != null) web.reload(); });
                 }
