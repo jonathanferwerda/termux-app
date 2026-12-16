@@ -223,9 +223,28 @@ public class JawnWebViewActivity extends Activity {
         // listener goes quiet under the WebView; during an IME animation
         // the keyboard is by definition appearing/disappearing, so the
         // ignoring-visibility height is the live one.
+        // Also listen on the decor view itself: under the WebView the
+        // content-root listener can go quiet, the decor always dispatches.
+        try {
+            View decor = getWindow().getDecorView();
+            ViewCompat.setOnApplyWindowInsetsListener(decor, (v, insets) -> {
+                try {
+                    boolean vis = insets.isVisible(WindowInsetsCompat.Type.ime());
+                    int raw = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+                    int ign = -1;
+                    try {
+                        ign = insets.getInsetsIgnoringVisibility(
+                            WindowInsetsCompat.Type.ime()).bottom;
+                    } catch (Throwable ignored) { }
+                    JawnLog.append("companion ime-decor: vis=" + vis + " raw=" + raw + " ign=" + ign);
+                    JawnCompanionOverlay.onManagerIme(vis ? raw : 0);
+                } catch (Throwable ignored) { }
+                return insets;
+            });
+        } catch (Throwable ignored) { }
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             try {
-                root.setWindowInsetsAnimationCallback(
+                getWindow().getDecorView().setWindowInsetsAnimationCallback(
                     new android.view.WindowInsetsAnimation.Callback(
                         android.view.WindowInsetsAnimation.Callback.DISPATCH_MODE_STOP) {
                         @Override

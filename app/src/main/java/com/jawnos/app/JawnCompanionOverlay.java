@@ -291,8 +291,6 @@ public final class JawnCompanionOverlay {
                         JawnLog.append("companion ime-poll: actVis="
                             + ai.isVisible(android.view.WindowInsets.Type.ime())
                             + " actRaw=" + ai.getInsets(android.view.WindowInsets.Type.ime()).bottom
-                            + " actIgn=" + ai.getInsetsIgnoringVisibility(
-                                android.view.WindowInsets.Type.ime()).bottom
                             + " mgrPage=" + (managerPage != null)
                             + " chosen=" + ime);
                     }
