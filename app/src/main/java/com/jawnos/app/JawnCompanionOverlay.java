@@ -242,6 +242,35 @@ public final class JawnCompanionOverlay {
 
     private JawnCompanionOverlay() {}
 
+    /* The activity's insets listener goes quiet once the WebView owns the
+       IME (on-device the reports stop at launch), so the dodge is also
+       driven by polling the metrics/bubble IME heights and forwarding
+       changes. Runs only while the face is shown. */
+    private static int lastPolledIme = -1;
+    private static final Runnable imePoll = new Runnable() {
+        @Override public void run() {
+            if (web == null || app == null) { return; }
+            int ime = Math.max(managerImeBottom,
+                    Math.max(bubbleImeHeight, imeHeightPx(app)));
+            if (ime != lastPolledIme) {
+                lastPolledIme = ime;
+                onManagerIme(ime);
+            }
+            ui.postDelayed(this, 800);
+        }
+    };
+
+    private static void startImePoll() {
+        lastPolledIme = -1;
+        ui.removeCallbacks(imePoll);
+        ui.postDelayed(imePoll, 800);
+    }
+
+    private static void stopImePoll() {
+        ui.removeCallbacks(imePoll);
+        lastPolledIme = -1;
+    }
+
     /** The manager page whose windows the overlay steps around. */
     public static void attachManager(WebView page) {
         managerPage = page;
@@ -372,6 +401,7 @@ public final class JawnCompanionOverlay {
 
                     window.addView(view, lp);
                     web = view;
+                    startImePoll();
                     startScreenReceiver(application);
                     view.loadUrl(overlayUrl(application));
                     JawnLog.append("companion overlay: shown");
@@ -413,6 +443,7 @@ public final class JawnCompanionOverlay {
                 if (web != null) {
                     try { web.destroy(); } catch (Throwable ignored) { }
                 }
+                stopImePoll();
                 web = null;
                 window = null;
                 params = null;
