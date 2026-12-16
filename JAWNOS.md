@@ -976,3 +976,18 @@
   clears it), mirroring the decor callback, so the poll's focused-field
   estimate cannot resurrect the keyboard zone over a still-focused field
   after the keys were put away with back/chevron.
+
+## Deltas round X+38 (keyboard dodge: the undodge actually lands)
+
+- **The estimate can no longer resurrect the keyboard zone.** The poll's
+  focused-field estimate re-added its 40% zone on the beat after any
+  authoritative 0 (unless an animation-end callback had set
+  `imeDismissed`), undoing the restore within a second, so the face stayed
+  parked above the keys until dragged home by hand. The poll now tracks
+  whether any seeing source (bubble/metrics IME, visible display frame,
+  root or activity window insets) reports the keyboard up: the frame
+  source having seen the keyboard before and now reporting the glass
+  whole marks the estimate dismissed, as does — WebUI-style — a probe of
+  the manager page finding no visible text field focused while he stands
+  dodged on the estimate alone. Either way the restore to his
+  pre-keyboard spot fires and sticks.

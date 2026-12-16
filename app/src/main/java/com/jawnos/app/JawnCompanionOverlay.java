@@ -205,6 +205,50 @@ public final class JawnCompanionOverlay {
         } catch (Throwable ignored) { }
     }
 
+    /** IME-poll probe, the native mirror of the WebUI's
+     *  thejawnCompanionTextInputFocused check: '1' while a visible text
+     *  field (or its search row) holds focus on the manager page, else
+     *  '0'. A '0' while a dodge is in flight is a keyboard episode the
+     *  seeing sources never reported ending (search cancelled, field
+     *  blurred): mark the estimate dismissed and forward 0 so the
+     *  restore to his pre-keyboard spot actually fires and sticks. */
+    private static void probeFocusedFieldGone() {
+        final WebView page = managerPage;
+        if (page == null) { return; }
+        pollFocusQueryPending = true;
+        try {
+            page.evaluateJavascript(
+                "(function(){var a=document.activeElement;"
+                + "if(!a||a===document.body)return '0';"
+                + "var tag=(a.tagName||'').toLowerCase();"
+                + "var text=tag==='textarea'||tag==='select'||!!a.isContentEditable;"
+                + "if(tag==='input'){var t=(a.type||'text').toLowerCase();"
+                + "text=['checkbox','radio','button','submit','reset','range','color','file'].indexOf(t)<0;}"
+                + "if(!text)return '0';"
+                + "var r=a.getBoundingClientRect();"
+                + "if(!r||r.width<2||r.height<2)return '0';"
+                + "var cs=getComputedStyle(a);"
+                + "if(cs.display==='none'||cs.visibility==='hidden')return '0';"
+                + "var row=a.closest?a.closest('#search_entanglement'):null;"
+                + "if(row){var rr=row.getBoundingClientRect();var rs=getComputedStyle(row);"
+                + "if(!rr||rr.width<2||rs.display==='none'||rs.visibility==='hidden')return '0';}"
+                + "return '1';})()",
+                value -> {
+                    pollFocusQueryPending = false;
+                    try {
+                        if (value == null || value.indexOf('1') >= 0) { return; }
+                        if (facePreImeY == null || imeDodgeSuppressed
+                                || draggingNow || web == null) { return; }
+                        imeDismissed = true;
+                        lastPolledIme = 0;
+                        onManagerIme(0);
+                    } catch (Throwable ignored) { }
+                });
+        } catch (Throwable ignored) {
+            pollFocusQueryPending = false;
+        }
+    }
+
     /** How long a manual drop (or the menu pin) holds. A deliberate drop is
      *  where the person put him, so it holds indefinitely in practice --
      *  the same span the pin already used -- not for a few seconds. */
@@ -328,6 +372,11 @@ public final class JawnCompanionOverlay {
      *  or back) while the field keeps focus, so the poll's IMM estimate
      *  must not re-dodge him until the keyboard next opens. */
     private static volatile boolean imeDismissed;
+    /** The poll's visible-display-frame source has proved it can see the
+     *  keyboard on this device (the frame shrank for it at least once). */
+    private static boolean pollSawFrameUp;
+    /** A focus-probe reply from the manager page is still in flight. */
+    private static boolean pollFocusQueryPending;
 
     /* IME animation progress on the manager decor view. Chromium claims
        this callback for itself, so the poll re-arms it every beat; the
@@ -380,6 +429,12 @@ public final class JawnCompanionOverlay {
                dodged height, so closing the keyboard could never bring
                the computed IME back to 0 and the restore would never fire. */
             int ime = Math.max(bubbleImeHeight, imeHeightPx(app));
+            /* Whether any source that can actually see the keyboard reports
+               it up. The focused-field estimate below is the only source
+               that is not authoritative, and it must never resurrect the
+               keyboard zone once the seeing sources report clear (that
+               resurrection undid every restore within a beat). */
+            boolean authoritativeUp = ime > 0;
             /* Last resort, and the one that works under the WebView: with
                adjustResize the activity's visible display frame shrinks by
                the keyboard height even when no insets dispatch arrives. */
@@ -388,7 +443,11 @@ public final class JawnCompanionOverlay {
                     android.graphics.Rect vr = new android.graphics.Rect();
                     managerPage.getRootView().getWindowVisibleDisplayFrame(vr);
                     int fromFrame = display(app)[1] - vr.bottom;
-                    if (fromFrame > dp(app, 50)) { ime = Math.max(ime, fromFrame); }
+                    if (fromFrame > dp(app, 50)) {
+                        pollSawFrameUp = true;
+                        authoritativeUp = true;
+                        ime = Math.max(ime, fromFrame);
+                    }
                 }
             } catch (Throwable ignored) { }
             try {
@@ -397,6 +456,7 @@ public final class JawnCompanionOverlay {
                     android.view.WindowInsets ri =
                         managerPage.getRootView().getRootWindowInsets();
                     if (ri != null && ri.isVisible(android.view.WindowInsets.Type.ime())) {
+                        authoritativeUp = true;
                         ime = Math.max(ime,
                             ri.getInsets(android.view.WindowInsets.Type.ime()).bottom);
                     }
@@ -413,6 +473,7 @@ public final class JawnCompanionOverlay {
                         awm.getCurrentWindowMetrics().getWindowInsets();
                     if (ai != null) {
                         if (ai.isVisible(android.view.WindowInsets.Type.ime())) {
+                            authoritativeUp = true;
                             ime = Math.max(ime,
                                 ai.getInsets(android.view.WindowInsets.Type.ime()).bottom);
                         }
@@ -445,7 +506,18 @@ public final class JawnCompanionOverlay {
                             if (softOnly && imm != null && inputShown
                                     && imm.isActive(managerPage)) {
                                 if (!imeDismissed) {
-                                    ime = Math.max(ime, Math.round(display(app)[1] * 0.40f));
+                                    /* The frame source has seen this keyboard
+                                       up before and now reports the glass
+                                       whole while every seeing source is
+                                       clear: the keys are gone (back/chevron
+                                       dismissal leaves the field focused, so
+                                       the estimate alone would resurrect the
+                                       zone and undo the restore). */
+                                    if (!authoritativeUp && pollSawFrameUp) {
+                                        imeDismissed = true;
+                                    } else {
+                                        ime = Math.max(ime, Math.round(display(app)[1] * 0.40f));
+                                    }
                                 }
                             } else {
                                 imeDismissed = false;
@@ -455,6 +527,16 @@ public final class JawnCompanionOverlay {
                 }
             } catch (Throwable t) {
                 try { JawnLog.append("companion ime-poll: err " + t); } catch (Throwable ignored) { }
+            }
+            /* WebUI parity: its undodge keys on focus leaving the field
+               (thejawnCompanionUndodgeKeyboard), not on an IME height.
+               While he stands dodged on the estimate alone, probe the page:
+               no visible text field focused means the keyboard episode is
+               over even if no seeing source ever reported it. */
+            if (ime > 0 && !authoritativeUp && facePreImeY != null
+                    && !imeDodgeSuppressed && !pollFocusQueryPending
+                    && managerPage != null) {
+                probeFocusedFieldGone();
             }
             /* Re-arming the decor animation callback every idle beat churns
                insets dispatches (and heat); only arm while a keyboard
