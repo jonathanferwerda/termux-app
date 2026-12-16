@@ -4,6 +4,46 @@ This repo (`~/jawnos-app/termux-app`, branch `jawnos`, remote `fork`) is the
 Android app that hosts and supervises jawnos on a phone/tablet. `JAWNOS.md`
 lists every fork delta. Read this first.
 
+## Worktree per task
+
+Every source write — edit, new file, delete — happens in a worktree; the
+primary checkout is read-only for agents, even a lone one (AI-1). Before the
+first edit:
+
+    git -C ~/jawnos-app/termux-app worktree add ~/jawnos-app/worktrees/<task> -b agent/<task> jawnos
+
+(there is no `~/worktrees/jawnos-app` and no `.worktrees/` here — app
+worktrees live in `~/jawnos-app/worktrees/`, currently the one linked worktree
+is `daemon-pacing`). Work in it, commit on `agent/<task>`, then land the
+branch onto `jawnos` in the primary checkout before building: `app_build.pl`
+builds from `~/jawnos-app/termux-app`, so an unlanded worktree change never
+reaches an APK. The same rule applies in the sibling forks (`termux-api`,
+`termux-am-library`), which carry stub `AGENTS.md`s saying so.
+
+## Look it up — do not grep for it
+
+The Android counterpart of `~/jawnos/scripts/where.pl` + `code_index.pl`
+(two screws AI-1, AI-2):
+
+- `perl scripts/where.pl <name>` — one `repo/path:line` for a Java/Kotlin/C++
+  type (`JawnTailnetService`), method (`nextDelay`), fully-qualified name
+  (`com.jawnos.app.JawnTailnetService`), manifest component, file path or bare
+  filename, across all three forks under `~/jawnos-app`. `--outline FILE`,
+  `--repos`, `--terse`, `--context N`, `--body`. A miss prints `near` lines
+  and the semantic pointer.
+- `perl scripts/code_index.pl --query "<words>"` — ranks symbols by meaning
+  with the same local model the house index uses (`granite-embedding:278m`
+  via Ollama). Index at `run/code_index.db` beside this checkout (machine-
+  local, gitignored, never commit it) or `~/jawnos-app/run/code_index.db` from
+  a worktree: `--build` (incremental, re-embeds only changed chunks),
+  `--if-due` (rebuild only when a fork's HEAD moved), `--report`, `--json`.
+  `--fake-embed` builds deterministic offline vectors for tests
+  (`scripts/t/app-locators.t`) — never query a fake index as if semantic.
+
+Docs-only changes (`scripts/`, this file, `JAWNOS.md`) are **not** APK
+changes: no version bump, no build/stage/publish (Rule 1 below applies only
+to what enters the APK).
+
 ## Rule 1 — every change to the APK is a version change
 
 Any change that goes into the APK — Java, `res/`, `AndroidManifest.xml`,
