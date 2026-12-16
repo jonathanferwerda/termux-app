@@ -42,10 +42,10 @@
   screen off pauses the WebView; a Health change reaches it on a slow reading
   without a reload. The face's drag range is the whole display, not the area
   left after the system bars, so it reaches every edge. The speech bubble is
-  now the WebUI's bubble natively: the same 240dp panel, line border, radius,
+  now the WebUI's bubble natively: the same 300dp panel, line border, radius,
   shadow and tail placed beside or above/below the face, top-right open/close
-  controls, person/reply chat bubbles, full-width composer and Ask / More like
-  this / Less often pills. The listening view is the WebUI's top-right dot and
+  controls, person/reply chat bubbles, composer and Ask / More like
+  this / Less often pills, with Ask beside the entry (build 1451). The listening view is the WebUI's top-right dot and
   pulsing ellipse ring with the orange, faster hearing state, no text badge.
   Opening the bubble leaves the face where he was left (build 1432 briefly
   brought face and bubble to the top of the glass for the keyboard).

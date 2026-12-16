@@ -1232,7 +1232,7 @@ public final class JawnCompanionOverlay {
         // hangs the bubble right beside him, and while the soft keyboard is
         // up it anchors the bubble just above the keyboard instead (see the
         // IME clamp there), which is where his Ask entry has to be typed.
-        int cardW = Math.min(dp(app, 240), Math.max(dp(app, 120), usable[0] - dp(app, 16)));
+        int cardW = Math.min(dp(app, 300), Math.max(dp(app, 120), usable[0] - dp(app, 16)));
         bubbleCardWidth = cardW;
 
         BubbleFrame root = new BubbleFrame(app);
@@ -1338,23 +1338,31 @@ public final class JawnCompanionOverlay {
             }
             return false;
         });
+        // Ask beside the entry, not under it; verdicts stay in the row below.
+        bubbleAsk = bubbleAction("Ask");
+        bubbleAsk.setOnClickListener(v -> sendBubble());
+        LinearLayout bubbleComposer = new LinearLayout(app);
+        bubbleComposer.setOrientation(LinearLayout.HORIZONTAL);
+        bubbleComposer.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        bubbleComposer.addView(bubbleInput, inputLp);
+        LinearLayout.LayoutParams askLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        askLp.leftMargin = dp(app, 4);
+        bubbleComposer.addView(bubbleAsk, askLp);
+        LinearLayout.LayoutParams composerLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        inputLp.topMargin = dp(app, 6);
-        content.addView(bubbleInput, inputLp);
+        composerLp.topMargin = dp(app, 6);
+        content.addView(bubbleComposer, composerLp);
 
         bubbleActions = new LinearLayout(app);
         bubbleActions.setOrientation(LinearLayout.HORIZONTAL);
         bubbleActions.setGravity(Gravity.CENTER_VERTICAL);
-        bubbleAsk = bubbleAction("Ask");
-        bubbleAsk.setOnClickListener(v -> sendBubble());
-        bubbleActions.addView(bubbleAsk, new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         bubbleMore = bubbleAction("More like this");
         bubbleMore.setVisibility(View.GONE);
         LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        moreLp.leftMargin = dp(app, 4);
         bubbleActions.addView(bubbleMore, moreLp);
         bubbleLess = bubbleAction("Less often");
         bubbleLess.setVisibility(View.GONE);
