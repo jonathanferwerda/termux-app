@@ -543,11 +543,11 @@ public class JawnPhoneBridge {
                         JawnLog.append("call: file answered " + code);
                     } else {
                         String reply = readQuietly(conn.getInputStream());
-                        boolean refused = false;
+                        boolean refused = true;
                         if (reply != null) {
                             try {
                                 JSONObject json = new JSONObject(reply);
-                                if (json.has("ok") && json.optInt("ok", 1) == 0) refused = true;
+                                if (json.optInt("ok", 0) != 0) refused = false;
                             } catch (Throwable ignored) { }
                         }
                         if (refused) {
@@ -859,15 +859,22 @@ public class JawnPhoneBridge {
                 return false;
             }
             String reply = readQuietly(conn.getInputStream());
-            if (reply != null) {
-                try {
-                    JSONObject json = new JSONObject(reply);
-                    if (json.has("ok") && json.optInt("ok", 1) == 0) {
-                        JawnLog.append("appointment: writer refused: "
-                                + json.optString("error", reply));
-                        return false;
-                    }
-                } catch (Throwable ignored) { }
+            if (reply == null) {
+                JawnLog.append("appointment: writer returned no answer");
+                return false;
+            }
+            try {
+                JSONObject json = new JSONObject(reply);
+                if (json.has("ok") && json.optInt("ok", 1) == 0) {
+                    JawnLog.append("appointment: writer refused: "
+                            + json.optString("error", reply));
+                    return false;
+                }
+            } catch (Throwable t) {
+                // A gated HTML page (or any non-JSON answer) is a refusal, not
+                // an accepted write: do not report success for it.
+                JawnLog.append("appointment: writer answered non-JSON");
+                return false;
             }
             return true;
         } catch (Throwable t) {

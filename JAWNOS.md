@@ -16,8 +16,9 @@
   atomically (under a shared `CALLS_LOCK` also used by `takeCalls`) detaches
   the record and POSTs `/manager/phone/call` with `event=log`, `timestamp`,
   `number`, `direction`, `started`, `ended`, `answered=yes|no`, `gateway`;
-  on failure, non-200 or JSON `{ok:0}` it is re-appended to `CALLS_LOG` for the
-  Phone page fallback. `notifyRing` is unchanged.
+  on failure, non-200, JSON `{ok:0}` or any non-JSON (e.g. gated) answer it is
+  re-appended to `CALLS_LOG` for the Phone page fallback; `postAppointment`
+  likewise refuses a non-JSON answer. `notifyRing` is unchanged.
 - **Share target stages files for Budget.** New exported translucent
   `JawnShareActivity` (`SEND` / `SEND_MULTIPLE` for PDF, CSV, plain text,
   `video/*`, octet-stream; label "JawnOS Budget") reads `EXTRA_STREAM`
