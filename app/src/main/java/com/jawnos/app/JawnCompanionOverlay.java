@@ -398,7 +398,10 @@ public final class JawnCompanionOverlay {
             } catch (Throwable t) {
                 try { JawnLog.append("companion ime-poll: err " + t); } catch (Throwable ignored) { }
             }
-            armImeAnimCallback();
+            /* Re-arming the decor animation callback every idle beat churns
+               insets dispatches (and heat); only arm while a keyboard
+               transition is plausible (estimate up or just fallen). */
+            if (ime > 0 || lastPolledIme > 0) { armImeAnimCallback(); }
             if (ime != lastPolledIme) {
                 lastPolledIme = ime;
                 onManagerIme(ime);

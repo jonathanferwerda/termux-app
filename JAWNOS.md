@@ -911,7 +911,6 @@
   Automatic avoid moves hold off while dodged and for a few seconds after
   a restore, so the restored spot is where he lands; a manual drop while
   the keyboard is up remains his new spot.
-
 ## Deltas round X+35 (companion menu: Activity/Size on the phone; menu presses are not taps)
 
 - **The overlay's long-press menu gains the Size rows.** The shared spec's
@@ -926,3 +925,15 @@
   still waiting out its double-tap beat, and a tap while the menu stands
   open only puts the menu away, so neither opens the speech bubble.
   Mirrored in the WebUI companion and the GTK widget.
+
+## Deltas round X+36 (bars toggle repair; calmer IME poll)
+
+- **Bars toggle and heat (regression repair).** The manager window returns
+  to edge-to-edge with manual bar padding (the fits-system-windows change
+  for keyboard insets never delivered insets on-device and broke the
+  bars toggle). `immersive()` shows the bars through the modern insets
+  controller and hides them with the legacy immersive flags (each alone
+  left one bar pinned on the phone). The overlay IME poll no longer
+  re-arms the decor animation callback on every idle beat (insets-
+  dispatch churn) and backs off to a 2.5s cadence while no keyboard is
+  up; the reflection field is cached instead of looked up per beat.
