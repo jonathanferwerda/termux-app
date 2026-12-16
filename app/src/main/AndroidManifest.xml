@@ -445,6 +445,7 @@
         <activity
             android:name=".app.JawnWebViewActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize"
             android:enableOnBackInvokedCallback="false"
             android:exported="false"
             android:label="@string/jawn_ui_label"

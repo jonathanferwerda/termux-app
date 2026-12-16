@@ -252,6 +252,17 @@ public final class JawnCompanionOverlay {
             if (web == null || app == null) { return; }
             int ime = Math.max(managerImeBottom,
                     Math.max(bubbleImeHeight, imeHeightPx(app)));
+            /* Last resort, and the one that works under the WebView: with
+               adjustResize the activity's visible display frame shrinks by
+               the keyboard height even when no insets dispatch arrives. */
+            try {
+                if (managerPage != null && managerPage.getRootView() != null) {
+                    android.graphics.Rect vr = new android.graphics.Rect();
+                    managerPage.getRootView().getWindowVisibleDisplayFrame(vr);
+                    int fromFrame = display(app)[1] - vr.bottom;
+                    if (fromFrame > dp(app, 50)) { ime = Math.max(ime, fromFrame); }
+                }
+            } catch (Throwable ignored) { }
             if (ime != lastPolledIme) {
                 lastPolledIme = ime;
                 onManagerIme(ime);

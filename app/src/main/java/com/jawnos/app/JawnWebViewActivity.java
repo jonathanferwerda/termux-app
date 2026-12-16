@@ -213,12 +213,49 @@ public class JawnWebViewActivity extends Activity {
             // The floating face lives in its own overlay window, which gets
             // no IME insets: tell it the keyboard height so it steps clear.
             try {
-                int ime = insets.isVisible(WindowInsetsCompat.Type.ime())
-                    ? insets.getInsets(WindowInsetsCompat.Type.ime()).bottom : 0;
-                JawnCompanionOverlay.onManagerIme(ime);
+                boolean vis = insets.isVisible(WindowInsetsCompat.Type.ime());
+                int raw = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+                JawnCompanionOverlay.onManagerIme(vis ? raw : 0);
             } catch (Throwable ignored) { }
             return insets;
         });
+        // The IME animation callback fires even when the apply-insets
+        // listener goes quiet under the WebView; during an IME animation
+        // the keyboard is by definition appearing/disappearing, so the
+        // ignoring-visibility height is the live one.
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                root.setWindowInsetsAnimationCallback(
+                    new android.view.WindowInsetsAnimation.Callback(
+                        android.view.WindowInsetsAnimation.Callback.DISPATCH_MODE_STOP) {
+                        @Override
+                        public android.view.WindowInsets onProgress(
+                                android.view.WindowInsets insets,
+                                java.util.List<android.view.WindowInsetsAnimation> running) {
+                            try {
+                                int ign = insets.getInsetsIgnoringVisibility(
+                                    android.view.WindowInsets.Type.ime()).bottom;
+                                JawnCompanionOverlay.onManagerIme(ign);
+                            } catch (Throwable ignored) { }
+                            return insets;
+                        }
+
+                        @Override
+                        public void onEnd(android.view.WindowInsetsAnimation animation) {
+                            try {
+                                android.view.WindowInsets end =
+                                    getWindow().getDecorView().getRootWindowInsets();
+                                int ime = 0;
+                                if (end != null) {
+                                    ime = end.isVisible(android.view.WindowInsets.Type.ime())
+                                        ? end.getInsets(android.view.WindowInsets.Type.ime()).bottom : 0;
+                                }
+                                JawnCompanionOverlay.onManagerIme(ime);
+                            } catch (Throwable ignored) { }
+                        }
+                    });
+            } catch (Throwable ignored) { }
+        }
 
         // The manager UI is static while it idles; a 120 Hz panel redrawing
         // it 120 times a second is battery and heat for no visible gain.
