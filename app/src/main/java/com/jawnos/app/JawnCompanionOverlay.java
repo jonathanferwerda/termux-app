@@ -1455,6 +1455,96 @@ public final class JawnCompanionOverlay {
         }
     }
 
+    /** Post an already-cropped bitmap to the vision role and speak the
+     *  answer in the bubble. Runs off the UI thread; caller recycles. */
+    private static void postLookBitmap(final Bitmap crop, final String shape) {
+        voiceNotice("Looking\u2026");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String text = "I could not look at that just now.";
+                try {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    if (crop != null && crop.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                        String image = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+                        String body = "image=" + URLEncoder.encode(image, "UTF-8");
+                        if (shape != null) {
+                            body += "&shape=" + URLEncoder.encode(shape, "UTF-8");
+                        }
+                        String answer = managerRequest(app,
+                            "/manager/sound/wake/look", body, 120000);
+                        if (answer != null) {
+                            JSONObject json = new JSONObject(answer);
+                            text = json.optString("text",
+                                json.optString("error", text));
+                        }
+                    }
+                } catch (Throwable ignored) { }
+                finally {
+                    if (crop != null) { try { crop.recycle(); } catch (Throwable ignored) { } }
+                }
+                final String said = text;
+                ui.post(new Runnable() {
+                    @Override public void run() { voiceNotice(said); }
+                });
+            }
+        }).start();
+    }
+
+    /** A screenshot handed over by the system assistant (ACTION_ASSIST /
+     *  VoiceInteractionSession): look at the whole frame. Takes ownership
+     *  of the bitmap (recycled after posting). */
+    public static void lookAtAssistScreenshot(Context context, Bitmap screenshot) {
+        if (screenshot == null) { return; }
+        app = context.getApplicationContext();
+        show(context);
+        postLookBitmap(screenshot, "screenshot");
+    }
+
+    /** A full-screen capture plus the circle drawn on it (raw screen px):
+     *  crop to the box, black out everything outside the trail, and look.
+     *  Takes ownership of the full-frame bitmap. */
+    public static void lookAtScreenCrop(Context context, Bitmap full,
+                                        float minX, float minY, float maxX, float maxY,
+                                        float[] trailFlat, String shape) {
+        if (full == null) { postLookBitmap(null, shape); return; }
+        try {
+            app = context.getApplicationContext();
+            show(context);
+            int x = Math.max(0, Math.min(full.getWidth() - 1, Math.round(minX)));
+            int y = Math.max(0, Math.min(full.getHeight() - 1, Math.round(minY)));
+            int w = Math.max(1, Math.min(full.getWidth() - x, Math.round(maxX - minX)));
+            int h = Math.max(1, Math.min(full.getHeight() - y, Math.round(maxY - minY)));
+            Bitmap crop = Bitmap.createBitmap(full, x, y, w, h);
+            full.recycle();
+            if (trailFlat != null && trailFlat.length >= 6) {
+                Bitmap mutable = crop.copy(Bitmap.Config.ARGB_8888, true);
+                if (mutable != null && mutable != crop) { crop.recycle(); crop = mutable; }
+                Canvas mc = new Canvas(crop);
+                Path maskPath = new Path();
+                maskPath.setFillType(Path.FillType.EVEN_ODD);
+                maskPath.addRect(0, 0, crop.getWidth(), crop.getHeight(),
+                    Path.Direction.CW);
+                Path outline = new Path();
+                for (int i = 0; i + 1 < trailFlat.length; i += 2) {
+                    float px = trailFlat[i] - x;
+                    float py = trailFlat[i + 1] - y;
+                    if (i == 0) { outline.moveTo(px, py); } else { outline.lineTo(px, py); }
+                }
+                outline.close();
+                maskPath.addPath(outline);
+                Paint black = new Paint();
+                black.setColor(Color.BLACK);
+                black.setStyle(Paint.Style.FILL);
+                mc.drawPath(maskPath, black);
+            }
+            postLookBitmap(crop, shape);
+        } catch (Throwable t) {
+            try { full.recycle(); } catch (Throwable ignored) { }
+            JawnLog.append("companion overlay: screen crop failed: " + t);
+            postLookBitmap(null, shape);
+        }
+    }
+
     /** A completed circle: snapshot its box, ask the vision role, and put
      *  the answer in the speech bubble. Runs off the UI thread. */
     private static void circleLook(final float minX, final float minY,
@@ -1466,7 +1556,42 @@ public final class JawnCompanionOverlay {
             @Override public void run() {
                 String text = "I could not look at that just now.";
                 try {
-                    String image = circleSnapshotBase64(minX, minY, maxX, maxY, trail);
+                    // The WebView snapshot is only honest while the manager
+                    // page is actually on screen. Circled from another app
+                    // (the overlay floats there too), page.draw() would
+                    // crop our own hidden page, so fall back to a real
+                    // MediaProjection capture of the foreground screen.
+                    boolean pageOnScreen = managerPage != null && managerPage.isShown();
+                    String image = pageOnScreen
+                        ? circleSnapshotBase64(minX, minY, maxX, maxY, trail) : null;
+                    if (image == null && !pageOnScreen) {
+                        ui.post(new Runnable() {
+                            @Override public void run() {
+                                Object ctx = managerPage == null ? null : managerPage.getContext();
+                                if (!(ctx instanceof android.app.Activity)) {
+                                    voiceNotice("I could not look at that just now.");
+                                    return;
+                                }
+                                float[] flat = new float[trail.size() * 2];
+                                for (int i = 0; i < trail.size(); i++) {
+                                    flat[i * 2] = trail.get(i)[0];
+                                    flat[i * 2 + 1] = trail.get(i)[1];
+                                }
+                                JawnScreenCapture.capture((android.app.Activity) ctx,
+                                    new JawnScreenCapture.Callback() {
+                                        @Override public void onBitmap(Bitmap bmp) {
+                                            if (bmp != null) {
+                                                lookAtScreenCrop(app, bmp, minX, minY,
+                                                    maxX, maxY, flat, shape);
+                                            } else {
+                                                voiceNotice("I could not look at that just now.");
+                                            }
+                                        }
+                                    });
+                            }
+                        });
+                        return;
+                    }
                     if (image != null) {
                         String body = "image=" + URLEncoder.encode(image, "UTF-8");
                         if (shape != null) {
@@ -3565,6 +3690,13 @@ public final class JawnCompanionOverlay {
             else { hideBubble(); }
         };
         ui.postDelayed(tapPending, 320);
+    }
+
+    /** Public door for the default-assistant entry (JawnAssistantActivity):
+     *  the same conversation openConversation performs, so the assistant
+     *  invocation needs no reflection into private state. */
+    public static void converseFromAssistant() {
+        openConversation();
     }
 
     private static void openConversation() {

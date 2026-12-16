@@ -227,6 +227,76 @@
                 android:resource="@xml/autofill_service" />
         </service>
 
+        <!-- The default-assistant role's face (ROLE_ASSISTANT): long-press
+             home / the gesture-nav hold lands here when JawnOS is chosen as
+             the digital assistant app; the session service below is what
+             makes the role attainable at all (system settings lists only
+             VoiceInteractionServices). Both only raise the companion
+             overlay's conversation; nothing listens here. -->
+        <service
+            android:name=".app.JawnAssistantService"
+            android:exported="true"
+            android:label="JawnOS"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/voice_interaction_service" />
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".app.JawnAssistantSessionService"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
+        <service
+            android:name=".app.JawnAssistantRecognitionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+        </service>
+
+        <activity
+            android:name=".app.JawnAssistantActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Circle to search: the full-screen surface the dashboard (and,
+             later, the assistant) launches; draws anywhere over the phone
+             and returns the circled box for a MediaProjection capture. -->
+        <activity
+            android:name=".app.JawnCircleActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Screen-capture consent trampoline for JawnScreenCapture:
+             MediaProjection consent is an Activity flow, so this translucent
+             one hosts startActivityForResult and hands the answer back
+             in-process. configChanges keeps a rotation under the consent
+             dialog from recreating it and launching consent a second time. -->
+        <activity
+            android:name=".app.JawnCapturePermissionActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- The phone app's caller id: with the Call screening role granted,
              Android hands each incoming call's number to this service (a plain
              phone-state listener no longer gets it on Android 12+), and the
