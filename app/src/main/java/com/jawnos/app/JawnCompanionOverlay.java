@@ -261,6 +261,14 @@ public final class JawnCompanionOverlay {
                     managerPage.getRootView().getWindowVisibleDisplayFrame(vr);
                     int fromFrame = display(app)[1] - vr.bottom;
                     if (fromFrame > dp(app, 50)) { ime = Math.max(ime, fromFrame); }
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        android.view.WindowInsets ri =
+                            managerPage.getRootView().getRootWindowInsets();
+                        if (ri != null && ri.isVisible(android.view.WindowInsets.Type.ime())) {
+                            ime = Math.max(ime,
+                                ri.getInsets(android.view.WindowInsets.Type.ime()).bottom);
+                        }
+                    }
                 }
             } catch (Throwable ignored) { }
             if (ime != lastPolledIme) {
