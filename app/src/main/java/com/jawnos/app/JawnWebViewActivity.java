@@ -1334,9 +1334,16 @@ public class JawnWebViewActivity extends Activity {
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_BARS_BY_TOUCH);
                 ctl.show(WindowInsetsCompat.Type.systemBars());
             } else {
-                ctl.setSystemBarsBehavior(
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                ctl.hide(WindowInsetsCompat.Type.systemBars());
+                // Legacy flags only for hiding: on this device the
+                // controller's hide leaves the status bar pinned, while
+                // the legacy immersive flags hide both bars as always.
+                getWindow().getDecorView().setSystemUiVisibility(
+                      View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
             }
         } catch (Throwable ignored) { }
         // Regaining focus (returning from the permission screen, the tailnet
