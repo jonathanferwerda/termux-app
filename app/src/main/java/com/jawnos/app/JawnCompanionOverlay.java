@@ -108,6 +108,10 @@ public final class JawnCompanionOverlay {
      *  — and returns to his spot when it closes. A drag in flight owns the
      *  placement, and a drop while the keyboard is up is his new spot. */
     public static void onManagerIme(final int imeBottomPx) {
+        try { JawnLog.append("companion ime: report " + imeBottomPx
+            + " web=" + (web != null) + " params=" + (params != null)
+            + " app=" + (app != null) + " dragging=" + draggingNow
+            + " y=" + (params != null ? params.y : -1)); } catch (Throwable ignored) { }
         ui.post(new Runnable() {
             @Override public void run() {
                 managerImeBottom = Math.max(0, imeBottomPx);
