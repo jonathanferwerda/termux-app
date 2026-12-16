@@ -108,6 +108,12 @@ for my $repo (@repos) {
 		for my $s (@{ file_symbols($path, $text) }) {
 			my $hit = { %$s, file => $file };
 			push @{ $symbols{ $s->{'name'} } }, $hit;
+			# A JNI entry's short name (Java_..._nativeStart -> nativeStart) is
+			# what a reader of the Java side actually says; index it as an
+			# alias pointing at the same declaration.
+			if ($s->{'name'} =~ /^Java_/ && $s->{'name'} =~ /_(\w+)\z/) {
+				push @{ $symbols{$1} }, $hit if $1 ne $s->{'name'};
+			}
 			$declared{ $s->{'name'} } //= "$disp:$s->{'line'}";
 			if (length($s->{'package'} // '')) {
 				push @{ $qualified{ "$s->{'package'}.$s->{'name'}" } }, $hit;

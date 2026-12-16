@@ -48,8 +48,16 @@ print $fh <<'CPP';
 
 static bool g_widget_ready = false;
 
+#define WIDGET_MAX_RETRIES \
+    5
+
 static long widget_poll_count() {
     return 42;
+}
+
+extern "C" JNIEXPORT long JNICALL
+Java_com_example_WidgetService_nativeStart(JNIEnv *env, jclass clazz) {
+    return widget_poll_count();
 }
 CPP
 close $fh;
@@ -96,6 +104,18 @@ like($out, qr{termux-app/app/src/main/java/com/example/WidgetService\.java:6\n?\
 
 ($out, $rc) = run($^X, $where, '--root', $root, 'widget_poll_count');
 like($out, qr/function\twidget_poll_count\t/, 'C++ function lookup');
+
+($out, $rc) = run($^X, $where, '--root', $root, 'Java_com_example_WidgetService_nativeStart');
+like($out, qr/function\tJava_com_example_WidgetService_nativeStart\t/, 'split-signature JNI definition resolves by full name');
+
+($out, $rc) = run($^X, $where, '--root', $root, '--terse', 'nativeStart');
+like($out, qr{widget_jni\.cpp:}, 'JNI short name aliases to the same declaration');
+
+($out, $rc) = run($^X, $where, '--root', $root, '--outline', 'app/src/main/cpp/widget_jni.cpp');
+like($out, qr/define\tWIDGET_MAX_RETRIES/, 'outline includes #define names');
+
+($out, $rc) = run($^X, $where, '--root', $root, '--repos');
+unlike($out, qr/\.\./, '--repos prints canonical paths (no /../)');
 
 ($out, $rc) = run($^X, $where, '--root', $root, 'WidgetActivity');
 like($out, qr/manifest\tcom\.example\.WidgetActivity\t/, 'manifest component lookup (activity not in tree)');
@@ -145,6 +165,21 @@ ok($due && $due->{'skipped'}, 'if-due skips an unchanged tree');
 ($out, $rc) = run($^X, $index, '--root', $root, '--db', $db, '--build', '--fake-embed');
 my $again = eval { $json->decode($out) };
 is($again && $again->{'embedded'}, 0, 'an unchanged rebuild embeds nothing');
+
+# An uncommitted edit must defeat --if-due (the fingerprint covers status).
+{
+	# Edit inside a method body, so a chunk's text really changes (a comment
+	# appended after the class's closing brace is in no chunk at all).
+	my $src = do { open(my $rhasfh, '<', "$root/app/src/main/java/com/example/WidgetService.java") or die $!; local $/; <$rhasfh> };
+	$src =~ s/5000L/6000L/ or die "probe edit did not apply";
+	open(my $afh, '>', "$root/app/src/main/java/com/example/WidgetService.java") or die $!;
+	print $afh $src;
+	close $afh;
+	($out, $rc) = run($^X, $index, '--root', $root, '--db', $db, '--build', '--fake-embed', '--if-due');
+	my $dirty = eval { $json->decode($out) };
+	ok($dirty && !$dirty->{'skipped'}, 'a dirty tree is not skipped by --if-due');
+	ok($dirty && ($dirty->{'embedded'} // 0) >= 1, 'the dirty chunk is re-embedded');
+}
 
 SKIP: {
 	skip 'real embedding model (set APP_LOCATORS_REAL_EMBED=1)', 1

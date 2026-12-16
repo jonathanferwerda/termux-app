@@ -132,6 +132,22 @@ sub fingerprint {
 	my $fp = '';
 	for my $r (@repos) {
 		$fp .= "$r->{'name'}=" . git_head($r->{'dir'}) . "\n";
+		# A dirty checkout is not the tree at HEAD: --if-due must notice
+		# uncommitted source too, or it would skip a rebuild the index needs.
+		# Porcelain names alone are not enough (an untracked file's name does
+		# not change when its content does), so hash each modified/untracked
+		# file's contents. Ignored files (run/, build/) never appear here.
+		my $qdir = $r->{'dir'};
+		$qdir =~ s/'/'\\''/g;
+		if (open(my $fh, '-|', "git -C '$qdir' ls-files -m -d -o --exclude-standard 2>/dev/null")) {
+			my @paths = grep { length } map { $_ =~ s/\n\z//r } <$fh>;
+			close $fh;
+			for my $rel (sort @paths) {
+				my $abs = "$r->{'dir'}/$rel";
+				my $content = -f $abs ? (slurp($abs) // '') : 'DELETED';
+				$fp .= "$r->{'name'}:dirty:$rel=" . text_hash($content) . "\n";
+			}
+		}
 	}
 	return sha256_hex($fp);
 }
