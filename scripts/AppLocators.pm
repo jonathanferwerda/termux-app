@@ -16,6 +16,7 @@ use strict;
 use warnings;
 
 use File::Find ();
+use Cwd qw(abs_path);
 use Digest::SHA qw(sha256_hex);
 
 require Exporter;
@@ -65,6 +66,9 @@ sub find_repos {
 	my $add = sub {
 		my ($name, $dir) = @_;
 		return unless defined $dir && -d $dir && (-d "$dir/.git" || -f "$dir/.git");
+		# Canonicalise so "~/jawnos-app/termux-app/../termux-api" never leaks
+		# into --repos output or defeats the seen-dir dedupe.
+		$dir = abs_path($dir) // $dir;
 		# The root wins its name: a termux-app worktree must not also pull in
 		# the primary checkout of the same fork as a second "termux-app".
 		return if $seen{$dir}++ || $by_name{$name}++;
@@ -210,6 +214,32 @@ sub file_symbols {
 				push @syms, { name => $1, kind => 'namespace', line => $i + 1, package => '', class => '' };
 				next;
 			}
+			# Split signature: the return type sits on the previous line and
+			# the name opens this one — the JNI house style
+			# (extern "C" JNIEXPORT <type> JNICALL / Java_..._name(...)).
+			if ($line =~ /^\s*([A-Za-z_]\w*)\s*\(/ && !$KEYWORD{$1}) {
+				my $fname = $1;
+				my $prev = '';
+				for (my $k = $i - 1; $k >= $i - 2 && $k >= 0; $k--) {
+					next if $lines[$k] =~ /^\s*$/;
+					$prev = $lines[$k];
+					last;
+				}
+				my $typed = $prev =~ /^\s*(?:extern\s+"C"\s+)?(?:[\w:<>*&\[\]]+\s*)+\s*$/
+					|| $prev =~ /\bJNIEXPORT\b|\bJNICALL\b/;
+				if ($typed) {
+					my $open = $line =~ /\{/ ? 1 : 0;
+					if (!$open) {
+						for my $j ($i + 1 .. $i + 4) {
+							last if $j > $#lines;
+							$open = 1 if $lines[$j] =~ /\{/;
+							last if $lines[$j] =~ /\S/;
+						}
+					}
+					push @syms, { name => $fname, kind => 'function', line => $i + 1, package => '', class => $class } if $open;
+					next if $open;
+				}
+			}
 			# A definition starts with a return type and opens a brace (the
 			# shape scripts/where.pl uses for firmware sketches). Prototypes
 			# end in ';' and are not definitions.
@@ -279,9 +309,9 @@ sub symbol_body_range {
 		$depth += $d;
 		$opened = 1 if $d > 0;
 		return $j + 1 if $opened && $depth <= 0;
-		return $j + 1 if !$opened && $j >= $i + 4;
+		return $start_line if !$opened && $j >= $i + 12;
 	}
-	return scalar @$lines;
+	return $opened ? scalar @$lines : $start_line;
 }
 
 # --- words (the lexical half of the index, mirroring CodeIndex.pm) ----------
@@ -416,7 +446,6 @@ sub chunk_file {
 	};
 
 	for my $s (@$syms) {
-		next if $s->{'kind'} eq 'define' && $s->{'end'} == $s->{'line'};
 		my $i = $s->{'line'} - 1;
 		my $end = $s->{'end'} - 1;
 		$end = $i if $end < $i;

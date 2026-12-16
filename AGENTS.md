@@ -36,7 +36,7 @@ The Android counterpart of `~/jawnos/scripts/where.pl` + `code_index.pl`
   via Ollama). Index at `run/code_index.db` beside this checkout (machine-
   local, gitignored, never commit it) or `~/jawnos-app/run/code_index.db` from
   a worktree: `--build` (incremental, re-embeds only changed chunks),
-  `--if-due` (rebuild only when a fork's HEAD moved), `--report`, `--json`.
+  `--if-due` (rebuild only when a fork's HEAD moved or a checkout is dirty), `--report`, `--json`.
   `--fake-embed` builds deterministic offline vectors for tests
   (`scripts/t/app-locators.t`) — never query a fake index as if semantic.
 
