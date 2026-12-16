@@ -1,3 +1,19 @@
+## A native heading bridge for the manager page (build 1492, 2026-12-16)
+
+- **One listener, read each frame.** `JawnSensors` keeps a single
+  `TYPE_ROTATION_VECTOR` listener at 20 ms while `start()` is wanted, exposes
+  the latest clockwise heading through `heading()`, and reports
+  `available() == false` when the phone has no such sensor. `onPause` stops it
+  and `onResume` puts it back, so a backgrounded view costs no sensor; the
+  bridge's `destroy()` is called from `onDestroy`. The Travel compass reads it
+  once a frame, so the manager's device socket is no longer polled for a live
+  heading.
+- **The manager view registers it too.** The full-screen manager is
+  `JawnWebViewActivity` (the `.JawnUiLauncher` alias), not `JawnAppActivity`;
+  `JawnSensors` is registered beside `JawnLocation` in both activities, under
+  `window.JawnSensors`. Without the WebView registration the page fell back to
+  the bridge and could stall for seconds between readings.
+
 ## Geofence hints through the official API (build 1487, 2026-12-16)
 
 - **`GeofencingClient`, not `addProximityAlert`.** The 1486 hint used the
