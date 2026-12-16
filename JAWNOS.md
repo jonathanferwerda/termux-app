@@ -1,3 +1,16 @@
+## A superseded answer cannot land twice (build 1465, 2026-12-16)
+
+- **The mirror paints only fresh replies.** Its pair-change test fired the
+  moment the panel appended a new user line — painting the *previous*
+  guide answer under the new question, so a slow first answer ("how much
+  money do I have?") repeated under each follow-up. The panel (and, in
+  `~/jawnos`, `assistantGuideStep` itself) now keys on the reply: a guide
+  line paints only when its text or node is new, a user-line-first beat
+  paints "Thinking…", and a panel answer landing while a native turn owns
+  the bubble is dropped, not displayed. The panel step chain carries a
+  per-turn token (`guide_token`) so a superseded turn's steps neither
+  paint nor speak.
+
 ## The bubble watches the conversation live, and Ask hears (build 1462, 2026-12-16)
 
 - **The bubble mirrors wherever the conversation is.** A mirror poll runs

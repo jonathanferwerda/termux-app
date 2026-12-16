@@ -2342,6 +2342,16 @@ public final class JawnCompanionOverlay {
                             // it live and only settle once the same reply
                             // holds across three polls.
                             if (!text.isEmpty() && !text.contains("Thinking")) {
+                                if (!bubbleYouValue.trim().equals(said)) {
+                                    // The mirror has moved the bubble to a
+                                    // newer question (panel side): this
+                                    // poll's text belongs to the old one.
+                                    // Yield quietly — no paint, no timeout
+                                    // message over the live exchange.
+                                    bubbleBusy = false;
+                                    stopGuidePoll();
+                                    return;
+                                }
                                 if (text.equals(bubbleGuideLastText)) {
                                     if (++bubbleGuideStable >= 2) {
                                         finishGuide(text, generation, true);
