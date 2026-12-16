@@ -1,0 +1,525 @@
+#!/usr/bin/perl
+
+# Build, inspect or query the semantic code index for the JawnOS Android forks.
+#
+#   perl scripts/code_index.pl --build [--model M] [--db PATH] [--if-due] [--batch N]
+#   perl scripts/code_index.pl --report [--db PATH]
+#   perl scripts/code_index.pl --query "which service supervises the tailnet retry ladder" [--limit N] [--json]
+#   perl scripts/code_index.pl --build --fake-embed     # offline/test vectors
+#
+# The Android counterpart of ~/jawnos/scripts/code_index.pl (same design, in
+# lib/JawnOS/Domain/CodeIndex.pm there): one chunk per Java/Kotlin/C++ method
+# plus one per type, a deterministic words line, an FTS5 mirror, and a hybrid
+# score (0.6 cosine + 0.2 lexical + 0.2 BM25, cosine+lexical when there is no
+# FTS match). Stored machine-locally in SQLite at run/code_index.db beside the
+# termux-app checkout (gitignored; never committed), covering all three forks
+# under ~/jawnos-app with repo-prefixed paths (termux-api/app/...).
+#
+# Vectors come from the local Ollama embedding endpoint
+# ($JAWNOS_OLLAMA_URL or http://127.0.0.1:11434/api/embed) with the same model
+# the house index uses, granite-embedding:278m (512-token context, hence the
+# 1,600-char chunk cap in AppLocators). A rebuild re-embeds only chunks whose
+# text changed; a model change discards every stored vector rather than
+# silently mixing widths. --if-due rebuilds only when a fork's HEAD moved
+# since the last build. --fake-embed swaps the model for a deterministic
+# bag-of-words vector so tests and offline checks need no server (the report
+# says fake=1; a fake index must never be queried as if it were semantic).
+
+use strict;
+use warnings;
+
+use Cwd qw(abs_path);
+use Digest::SHA qw(sha256_hex);
+use FindBin ();
+use Getopt::Long qw(GetOptions);
+use HTTP::Tiny ();
+use JSON::PP ();
+
+use lib $FindBin::Bin;
+use AppLocators qw(find_repos source_files slurp chunk_file words query_terms text_hash);
+
+my $MODEL_DEFAULT = $ENV{'JAWNOS_CODE_INDEX_MODEL'} // 'granite-embedding:278m';
+my $FAKE_DIM = 64;
+
+my $root = abs_path("$FindBin::Bin/..");
+my ($build, $report, $query, $model, $db_path, $limit, $help, $json_out, $if_due, $batch, $fake, $repos_only);
+GetOptions(
+	'build'        => \$build,
+	'report'       => \$report,
+	'query=s'      => \$query,
+	'model=s'      => \$model,
+	'db=s'         => \$db_path,
+	'limit=i'      => \$limit,
+	'if-due'       => \$if_due,
+	'batch=i'      => \$batch,
+	'fake-embed'   => \$fake,
+	'repos=s'      => \$repos_only,
+	'json'         => \$json_out,
+	'root=s'       => \$root,
+	'help|h'       => \$help,
+) or exit 2;
+
+if ($help || !($build || $report || (defined $query && length $query))) {
+	print "usage: $0 --build [--model M] [--db PATH] [--if-due] [--batch N] [--fake-embed]\n"
+		. "       [--repos termux-app,termux-api] [--root DIR]\n"
+		. "       | --report [--db PATH] [--root DIR]\n"
+		. "       | --query TEXT [--limit N] [--json] [--db PATH] [--root DIR]\n";
+	exit 0;
+}
+
+$model //= $MODEL_DEFAULT;
+$model = 'fake-bow-64' if $fake;
+$limit //= 8;
+$limit = 1 if $limit < 1;
+$limit = 20 if $limit > 20;
+$batch //= 32;
+$batch = 1 if $batch < 1;
+$batch = 256 if $batch > 256;
+
+my @repos = find_repos($root);
+if (defined $repos_only && length $repos_only) {
+	my %want = map { $_ => 1 } split /,/, $repos_only;
+	@repos = grep { $want{ $_->{'name'} } } @repos;
+}
+
+# A worktree's run/ would be per-task noise; the index belongs beside the
+# primary checkout, machine-local either way. From a termux-app checkout it is
+# <checkout>/run/code_index.db (as in ~/jawnos); from a worktree under
+# ~/jawnos-app/worktrees/<task> it is ~/jawnos-app/run/code_index.db, shared by
+# every task worktree. $JAWNOS_APP_CODE_INDEX_DB overrides both.
+if (!defined $db_path) {
+	if ($ENV{'JAWNOS_APP_CODE_INDEX_DB'}) {
+		$db_path = $ENV{'JAWNOS_APP_CODE_INDEX_DB'};
+	}
+	elsif ($root =~ m{/worktrees/[^/]+$}) {
+		my $container = $root;
+		$container =~ s{/worktrees/[^/]+$}{};
+		$db_path = "$container/run/code_index.db";
+	}
+	else {
+		$db_path = "$root/run/code_index.db";
+	}
+}
+
+my $json = JSON::PP->new->canonical;
+
+# --- repo fingerprint --------------------------------------------------------
+
+sub git_head {
+	my ($dir) = @_;
+	my $qdir = $dir;
+	$qdir =~ s/'/'\\''/g;
+	open(my $fh, '-|', "git -C '$qdir' rev-parse HEAD 2>/dev/null") or return '';
+	local $/;
+	my $out = <$fh> // '';
+	close $fh;
+	$out =~ s/\s+$//;
+	return $out =~ /^[0-9a-f]{7,40}$/ ? $out : '';
+}
+
+sub fingerprint {
+	my $fp = '';
+	for my $r (@repos) {
+		$fp .= "$r->{'name'}=" . git_head($r->{'dir'}) . "\n";
+	}
+	return sha256_hex($fp);
+}
+
+# --- embedding ---------------------------------------------------------------
+
+sub normalize_vec {
+	my ($vec) = @_;
+	my $norm = 0;
+	$norm += $_ * $_ for @$vec;
+	$norm = sqrt($norm);
+	if ($norm > 0) { $_ /= $norm for @$vec; }
+	return $vec;
+}
+
+sub fake_embed {
+	my ($texts) = @_;
+	my @out;
+	for my $text (@$texts) {
+		my @vec = (0) x $FAKE_DIM;
+		for my $word (words($text)) {
+			my $h = unpack('V', substr(text_hash($word), 0, 4));
+			$vec[$h % $FAKE_DIM] += 1;
+		}
+		push @out, normalize_vec(\@vec);
+	}
+	return { ok => 1, dim => $FAKE_DIM, embeddings => \@out };
+}
+
+sub ollama_embed {
+	my ($texts) = @_;
+	my $url = $ENV{'JAWNOS_OLLAMA_URL'} // 'http://127.0.0.1:11434/api/embed';
+	my $http = HTTP::Tiny->new(timeout => 300);
+	my @out;
+	for (my $i = 0; $i < @$texts; $i += $batch) {
+		my $last = $i + $batch - 1 < $#$texts ? $i + $batch - 1 : $#$texts;
+		my @slice = @{$texts}[$i .. $last];
+		my $body = $json->encode({ model => $model, input => \@slice });
+		my $res = $http->post($url, {
+			headers => { 'Content-Type' => 'application/json' },
+			content => $body,
+		});
+		unless ($res->{'success'}) {
+			return { ok => 0, error => "embedding endpoint $url failed (HTTP $res->{'status'}): $res->{'content'}" };
+		}
+		my $decoded = eval { $json->decode($res->{'content'}) };
+		unless (ref $decoded eq 'HASH' && ref $decoded->{'embeddings'} eq 'ARRAY'
+			&& @{ $decoded->{'embeddings'} } == @slice) {
+			return { ok => 0, error => "embedding endpoint returned no vectors for $model" };
+		}
+		push @out, @{ $decoded->{'embeddings'} };
+	}
+	my $dim = ref $out[0] eq 'ARRAY' ? scalar @{ $out[0] } : 0;
+	return { ok => 0, error => 'the embedding service returned an empty vector' } unless $dim;
+	for my $v (@out) {
+		return { ok => 0, error => 'the embedding vectors have different widths' }
+			unless ref $v eq 'ARRAY' && @$v == $dim;
+	}
+	return { ok => 1, dim => $dim, embeddings => \@out };
+}
+
+sub embed {
+	my ($texts) = @_;
+	# A fake-built index queries fake: the stored model name is the signal, so
+	# `--query` needs no --fake-embed flag (and can never send fake-bow-64 to
+	# a real endpoint by mistake).
+	return fake_embed($texts) if $fake || $model eq 'fake-bow-64';
+	return ollama_embed($texts);
+}
+
+# --- chunk collection ----------------------------------------------------------
+
+sub collect_chunks {
+	my @chunks;
+	for my $repo (@repos) {
+		for my $path (source_files($repo)) {
+			my $rel = $path;
+			$rel =~ s{^\Q$repo->{'dir'}\E/+}{};
+			my $disp = "$repo->{'name'}/$rel";
+			my $text = slurp($path) // next;
+			push @chunks, @{ chunk_file($disp, $text) };
+		}
+	}
+	return \@chunks;
+}
+
+# --- database ------------------------------------------------------------------
+
+sub open_db {
+	my ($path, $create) = @_;
+	require DBI;
+	my $dbh = DBI->connect("dbi:SQLite:dbname=$path", '', '', {
+		RaiseError => 0, PrintError => 0, ReadOnly => ($create ? 0 : 1),
+	});
+	return undef unless $dbh;
+	if ($create) {
+		$dbh->do('create table if not exists chunk (id text primary key, path text, name text, kind text, start int, "end" int, words text, text_hash text, dim int, vector blob)');
+		$dbh->do('create table if not exists meta (k text primary key, v text)');
+		my $cols = $dbh->selectall_arrayref('pragma table_info(chunk)', { Slice => {} }) || [];
+		unless (grep { ($_->{'name'} // '') eq 'words' } @$cols) {
+			$dbh->do('alter table chunk add column words text');
+		}
+		eval {
+			$dbh->do("create virtual table if not exists chunk_fts using fts5(id, path, name, words, tokenize='unicode61')");
+			1;
+		};
+	}
+	return $dbh;
+}
+
+sub fts_present {
+	my ($dbh) = @_;
+	return 0 unless $dbh;
+	my $row = $dbh->selectrow_array(
+		"select 1 from sqlite_master where type = 'table' and name = 'chunk_fts'");
+	return $row ? 1 : 0;
+}
+
+sub do_build {
+	my $started = time;
+	my $chunks = collect_chunks();
+	unless (@$chunks) {
+		print $json->encode({ ok => 0, error => 'no chunks to index' }), "\n";
+		exit 1;
+	}
+	my $fp = fingerprint();
+	if ($if_due && -f $db_path) {
+		my $dbh = open_db($db_path, 0);
+		if ($dbh) {
+			my ($meta_model) = $dbh->selectrow_array('select v from meta where k = ?', undef, 'model');
+			my ($meta_fp) = $dbh->selectrow_array('select v from meta where k = ?', undef, 'fingerprint');
+			$dbh->disconnect;
+			if (defined $meta_model && $meta_model eq $model
+				&& defined $meta_fp && $meta_fp eq $fp) {
+				print $json->encode({ ok => 1, skipped => 1, reason => 'if-due: fork HEADs unchanged', path => $db_path }), "\n";
+				exit 0;
+			}
+		}
+	}
+	# run/ sits beside the primary termux-app checkout; create it on demand.
+	require File::Path;
+	require File::Basename;
+	File::Path::make_path(File::Basename::dirname($db_path));
+
+	my $dbh = open_db($db_path, 1);
+	unless ($dbh) {
+		print $json->encode({ ok => 0, error => "could not open the index database at $db_path" }), "\n";
+		exit 1;
+	}
+	my %existing;
+	my $rows = $dbh->selectall_arrayref('select id, text_hash, dim, vector from chunk', { Slice => {} });
+	for my $row (@{$rows || []}) {
+		$existing{ $row->{'id'} } = $row if defined $row->{'vector'} && length $row->{'vector'};
+	}
+	my ($meta_model) = $dbh->selectrow_array('select v from meta where k = ?', undef, 'model');
+	if (defined $meta_model && length $meta_model && $meta_model ne $model) {
+		%existing = ();
+	}
+	my (@need, @texts);
+	for my $i (0 .. $#$chunks) {
+		my $hash = text_hash($chunks->[$i]{'text'});
+		$chunks->[$i]{'hash'} = $hash;
+		my $old = $existing{ $chunks->[$i]{'id'} };
+		if ($old && ($old->{'text_hash'} // '') eq $hash) {
+			$chunks->[$i]{'vector'} = $old->{'vector'};
+			$chunks->[$i]{'dim'} = $old->{'dim'};
+		}
+		else {
+			push @need, $i;
+			push @texts, $chunks->[$i]{'text'};
+		}
+	}
+	my ($old_dim) = $dbh->selectrow_array('select v from meta where k = ?', undef, 'dim');
+	my $dim = int($old_dim // 0);
+	if (@need) {
+		# Embed the delta in batches. Reuse is only valid at the width the
+		# embedder returns: if a reused vector disagrees, discard the cache
+		# and re-embed everything once (the house rule in CodeIndex.pm).
+		my $restarted = 0;
+		EMBED: while (1) {
+			for (my $i = 0; $i < @texts; $i += $batch) {
+				my $last = $i + $batch - 1 < $#texts ? $i + $batch - 1 : $#texts;
+				my @slice = @texts[$i .. $last];
+				my $emb = embed(\@slice);
+				unless (ref $emb eq 'HASH' && $emb->{'ok'}) {
+					$dbh->disconnect;
+					print $json->encode({ ok => 0, error => $emb->{'error'} // 'the embedding call failed', path => $db_path }), "\n";
+					exit 1;
+				}
+				$dim = $emb->{'dim'} // $dim;
+				if (!$restarted && $dim) {
+					my $mismatch = 0;
+					for my $c (@$chunks) {
+						next unless defined $c->{'vector'};
+						$mismatch = 1 if int($c->{'dim'} // 0) != $dim;
+						last if $mismatch;
+					}
+					if ($mismatch) {
+						for my $c (@$chunks) { delete $c->{'vector'}; delete $c->{'dim'}; }
+						@need = 0 .. $#$chunks;
+						@texts = map { $_->{'text'} } @$chunks;
+						$restarted = 1;
+						next EMBED;
+					}
+				}
+				for my $k (0 .. $#slice) {
+					my $idx = $need[$i + $k];
+					next unless defined $idx;
+					my @vec = map { 0 + $_ } @{ $emb->{'embeddings'}[$k] || [] };
+					normalize_vec(\@vec);
+					$chunks->[$idx]{'vector'} = pack('f*', @vec);
+					$chunks->[$idx]{'dim'} = scalar @vec;
+					$dim ||= scalar @vec;
+				}
+			}
+			last EMBED;
+		}
+	}
+	$dbh->begin_work;
+	$dbh->do('delete from chunk');
+	my $ins = $dbh->prepare('insert or replace into chunk (id, path, name, kind, start, "end", words, text_hash, dim, vector) values (?,?,?,?,?,?,?,?,?,?)');
+	my $n = 0;
+	my @written;
+	for my $c (@$chunks) {
+		my $vec = $c->{'vector'};
+		next unless defined $vec && length $vec;
+		$ins->execute($c->{'id'}, $c->{'path'}, $c->{'name'}, $c->{'kind'}, $c->{'start'}, $c->{'end'}, $c->{'words'}, $c->{'hash'}, $c->{'dim'} // 0, $vec);
+		push @written, $c;
+		$n++;
+	}
+	$ins->finish;
+	my $fts = 0;
+	if (defined $dbh->do('delete from chunk_fts')) {
+		my $fins = $dbh->prepare('insert into chunk_fts (id, path, name, words) values (?,?,?,?)');
+		if ($fins) {
+			$fts = 1;
+			for my $c (@written) {
+				unless ($fins->execute($c->{'id'}, $c->{'path'}, $c->{'name'}, $c->{'words'} // '')) {
+					$fts = 0;
+					last;
+				}
+			}
+			$fins->finish;
+		}
+	}
+	my %meta = (
+		model => $model, count => $n, dim => $dim, fingerprint => $fp,
+		repos => join(',', map { $_->{'name'} } @repos),
+		built_at => time, fts => $fts, fake => ($fake ? 1 : 0),
+	);
+	for my $k (sort keys %meta) {
+		$dbh->do('insert or replace into meta (k,v) values (?,?)', undef, $k, $meta{$k});
+	}
+	$dbh->commit;
+	$dbh->disconnect;
+	print $json->encode({
+		ok => 1, path => $db_path, model => $model, count => $n,
+		embedded => scalar @need, dim => $dim, seconds => time - $started,
+		fingerprint => $fp, fts => $fts, fake => ($fake ? 1 : 0),
+	}), "\n";
+	exit 0;
+}
+
+sub do_report {
+	my $dbh = open_db($db_path, 0);
+	unless ($dbh) {
+		print $json->encode({ ok => 0, path => $db_path, error => 'not built' }), "\n";
+		exit 1;
+	}
+	my $meta = $dbh->selectall_arrayref('select k, v from meta', { Slice => {} }) || [];
+	my %m = map { $_->{'k'} => $_->{'v'} } @$meta;
+	my ($count) = $dbh->selectrow_array('select count(*) from chunk');
+	my $fts_table = fts_present($dbh);
+	$dbh->disconnect;
+	my %out = (ok => 1, path => $db_path, %m, chunks => ($count + 0), fts_table => $fts_table);
+	$out{'stale'} = (($out{'fingerprint'} // '') ne fingerprint()) ? 1 : 0;
+	print $json->encode(\%out), "\n";
+	exit 0;
+}
+
+sub lexical_score {
+	my ($terms, $words_str, $path, $name) = @_;
+	return 0 unless @$terms;
+	my %have;
+	$have{$_} = 1 for words(join(' ', grep { defined } $words_str, $path, $name));
+	my $hit = 0;
+	for my $term (@$terms) { $hit++ if $have{$term}; }
+	return $hit / scalar @$terms;
+}
+
+sub do_query {
+	my $dbh = open_db($db_path, 0);
+	unless ($dbh) {
+		my $err = { ok => 0, error => 'the code index is not built (perl scripts/code_index.pl --build)' };
+		print $json_out ? ($json->encode($err) . "\n") : "code_index: $err->{'error'}\n";
+		exit 1;
+	}
+	my $meta = $dbh->selectall_arrayref('select k, v from meta', { Slice => {} }) || [];
+	my %m = map { $_->{'k'} => $_->{'v'} } @$meta;
+	my $index_model = $m{'model'} // $model;
+	my @terms = query_terms($query);
+	my $fts_match = '';
+	for my $t (@terms) {
+		next unless $t =~ /^[a-z0-9_]+$/ && length $t >= 2;
+		$fts_match .= length $fts_match ? ' OR ' : '';
+		$fts_match .= '"' . $t . '"';
+	}
+	my %bm25;
+	if (fts_present($dbh) && length $fts_match) {
+		my $frows = $dbh->selectall_arrayref(
+			'select id, bm25(chunk_fts) as rank from chunk_fts where chunk_fts match ?',
+			{ Slice => {} }, $fts_match) || [];
+		for my $f (@$frows) {
+			next unless defined $f->{'id'} && defined $f->{'rank'};
+			my $v = -$f->{'rank'};
+			$bm25{ $f->{'id'} } = $v if !exists $bm25{ $f->{'id'} } || $v > $bm25{ $f->{'id'} };
+		}
+	}
+	my $cols = $dbh->selectall_arrayref('pragma table_info(chunk)', { Slice => {} }) || [];
+	my $has_words = grep { ($_->{'name'} // '') eq 'words' } @$cols;
+	my $sql = 'select id, path, name, kind, start, "end"' . ($has_words ? ', words' : '') . ', dim, vector from chunk';
+	my $rows = $dbh->selectall_arrayref($sql, { Slice => {} }) || [];
+	$dbh->disconnect;
+	unless (@$rows) {
+		my $err = { ok => 0, error => 'the code index is empty' };
+		print $json_out ? ($json->encode($err) . "\n") : "code_index: $err->{'error'}\n";
+		exit 1;
+	}
+	# A fake index embeds with the fake model whatever --model the caller asks.
+	my $saved_model = $model;
+	$model = $index_model;
+	my $emb = embed([$query]);
+	$model = $saved_model;
+	unless (ref $emb eq 'HASH' && $emb->{'ok'}) {
+		my $err = { ok => 0, error => $emb->{'error'} // 'the embedding call failed' };
+		print $json_out ? ($json->encode($err) . "\n") : "code_index: $err->{'error'}\n";
+		exit 1;
+	}
+	my @qvec = map { 0 + $_ } @{ $emb->{'embeddings'}[0] || [] };
+	unless (@qvec) {
+		my $err = { ok => 0, error => 'the query embedding is empty' };
+		print $json_out ? ($json->encode($err) . "\n") : "code_index: $err->{'error'}\n";
+		exit 1;
+	}
+	normalize_vec(\@qvec);
+	my ($bm_min, $bm_max);
+	if (%bm25) {
+		$bm_min = $bm_max = (values %bm25)[0];
+		for my $v (values %bm25) { $bm_min = $v if $v < $bm_min; $bm_max = $v if $v > $bm_max; }
+	}
+	my $hybrid = length $fts_match ? 1 : 0;
+	my @scored;
+	for my $row (@$rows) {
+		my @vec = unpack('f*', $row->{'vector'} // '');
+		next unless @vec && @vec == @qvec;
+		my $dot = 0;
+		$dot += $vec[$_] * $qvec[$_] for 0 .. $#qvec;
+		my $lex = lexical_score(\@terms, $row->{'words'}, $row->{'path'}, $row->{'name'});
+		my $score;
+		if ($hybrid) {
+			my $fts_norm = 0;
+			if (defined $bm_max && exists $bm25{ $row->{'id'} }) {
+				$fts_norm = ($bm_max > $bm_min) ? ($bm25{ $row->{'id'} } - $bm_min) / ($bm_max - $bm_min) : 1;
+			}
+			$score = 0.6 * $dot + 0.2 * $lex + 0.2 * $fts_norm;
+		}
+		else {
+			$score = 0.75 * $dot + 0.25 * $lex;
+		}
+		push @scored, {
+			id => $row->{'id'}, path => $row->{'path'}, name => $row->{'name'},
+			kind => $row->{'kind'}, start => $row->{'start'} + 0, end => $row->{'end'} + 0,
+			score => $score + 0,
+		};
+	}
+	@scored = sort { $b->{'score'} <=> $a->{'score'} || $a->{'id'} cmp $b->{'id'} } @scored;
+	my (@kept, %per_path);
+	for my $row (@scored) {
+		next if ($per_path{ $row->{'path'} } // 0) >= 4;
+		$per_path{ $row->{'path'} }++;
+		push @kept, $row;
+		last if @kept >= $limit;
+	}
+	my $result = {
+		ok => 1, model => $index_model, dim => scalar @qvec,
+		fake => (($m{'fake'} // 0) ? 1 : 0), matches => \@kept,
+	};
+	if ($json_out) {
+		print $json->encode($result), "\n";
+	}
+	else {
+		for my $r (@kept) {
+			printf "%s:%d-%d\t%s\t%s\t%.4f\n",
+				$r->{'path'}, $r->{'start'}, $r->{'end'}, $r->{'kind'}, $r->{'name'}, $r->{'score'};
+		}
+	}
+	exit(@kept ? 0 : 1);
+}
+
+if ($build)   { do_build(); }
+if ($report)  { do_report(); }
+do_query();
