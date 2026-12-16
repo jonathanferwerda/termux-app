@@ -3693,10 +3693,14 @@ public final class JawnCompanionOverlay {
     }
 
     /** Public door for the default-assistant entry (JawnAssistantActivity):
-     *  the same conversation openConversation performs, so the assistant
-     *  invocation needs no reflection into private state. */
+     *  the same converse the face's double tap starts — the native bubble
+     *  and mic — so an assistant gesture lands in the same place. Posted
+     *  after show() so a cold process has app set before listening starts. */
     public static void converseFromAssistant() {
-        openConversation();
+        ui.post(() -> {
+            if (app == null) { return; }
+            startListening();
+        });
     }
 
     private static void openConversation() {

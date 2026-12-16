@@ -1,3 +1,16 @@
+## Assistant long-press lands in the native converse (build 1472, 2026-12-16)
+
+- **The default-assistant gesture starts the face's own converse.** The
+  assistant entry (`JawnAssistantActivity`) now calls the same native
+  `startListening()` path a double tap on the overlay face runs, instead of
+  opening the manager page and injecting the Guide conversation; the bubble
+  comes up on "Listening…" with the ring and mic at once, from any app.
+- **The session uses `startVoiceActivity`.** `JawnAssistantSession` now
+  launches the assist activity through the VoiceInteractionSession door the
+  system expects (with the old `startActivity` as fallback), so a long-press
+  assistant trigger from the background is not dropped by activity-launch
+  restrictions.
+
 ## Accessibility service groundwork and device bridge (build 1470, 2026-12-16)
 
 - **A configurable accessibility service, no ingestion yet.**

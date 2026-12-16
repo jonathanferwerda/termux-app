@@ -17,8 +17,8 @@ import android.os.Bundle;
  *
  * The hooks into JawnCompanionOverlay beyond show() are its public
  * lookAtAssistScreenshot(Context, Bitmap) (handed any assist screenshot)
- * and converseFromAssistant() (the public wrapper over the private
- * openConversation(), which sets pendingConverse and opens the manager).
+ * and converseFromAssistant() (starts the same native converse the face's
+ * double tap does: the speech bubble and mic).
  */
 public class JawnAssistantActivity extends Activity {
 

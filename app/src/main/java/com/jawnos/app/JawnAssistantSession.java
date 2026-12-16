@@ -117,11 +117,19 @@ public class JawnAssistantSession extends VoiceInteractionSession {
            ~1 MB (TransactionTooLargeException would lose the launch).
            The static pending-screenshot holder above carries it instead. */
         try {
-            getContext().startActivity(intent);
+            // The session's own door: grants the assist activity launch the
+            // system expects from a background voice-interaction session.
+            startVoiceActivity(intent);
             JawnLog.append("assistant session: launched JawnAssistantActivity"
                 + (screenshot != null ? " with screenshot" : ""));
         } catch (Throwable t) {
-            JawnLog.append("assistant session: could not launch activity: " + t);
+            try {
+                getContext().startActivity(intent);
+                JawnLog.append("assistant session: launched JawnAssistantActivity"
+                    + (screenshot != null ? " with screenshot" : ""));
+            } catch (Throwable t2) {
+                JawnLog.append("assistant session: could not launch activity: " + t2);
+            }
         }
         // The activity owns the screen now; this session draws nothing.
         hide();
