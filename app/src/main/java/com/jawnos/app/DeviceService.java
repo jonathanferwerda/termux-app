@@ -625,8 +625,8 @@ public class DeviceService extends Service {
                 reply.put("ok", true);
                 reply.put("result", fingerprint(request.optJSONObject("args")));
             }
-            // Screen-reading groundwork: configure and probe the accessibility
-            // service. No ingestion/readers are wired yet.
+            // Accessibility bridge: configure/probe/snapshot plus on-demand
+            // context and actions; audit stays metadata-only.
             else if ("accessibility.get".equals(method) || "accessibility.status".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", accessibilityState());
@@ -668,6 +668,18 @@ public class DeviceService extends Service {
                 reply.put("ok", true);
                 reply.put("result", JawnAccessibilityService.installedApps(this));
             }
+            else if ("accessibility.context".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnAccessibilityService.context(
+                    this, args == null ? new JSONObject() : args));
+            }
+            else if ("accessibility.action".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnAccessibilityService.performAction(
+                    this, args == null ? new JSONObject() : args));
+            }
             else if ("accessibility.open_settings".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", accessibilitySettings());
@@ -697,6 +709,7 @@ public class DeviceService extends Service {
             result.put("config", JawnAccessibilityService.getConfig(this));
             result.put("status", JawnAccessibilityService.status(this));
             result.put("snapshots", JawnAccessibilityService.snapshotSummaries(this));
+            result.put("audit", JawnAccessibilityService.auditSummaries(this));
         } catch (Throwable t) {
             Log.w(LOG_TAG, "accessibility state failed", t);
         }

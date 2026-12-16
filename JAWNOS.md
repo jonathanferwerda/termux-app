@@ -1,3 +1,29 @@
+## Accessibility context, actions, privacy gates and audit (build 1478, 2026-12-16)
+
+- **On-demand context and actions over the device bridge.** `DeviceService`
+  adds `accessibility.context` (active-window probe-like read: `captured_at`,
+  `service_connected`, `package`, `window_title`, `line_count`, `text`,
+  `nodes`, optional `screenshot_b64` on API 30+) and `accessibility.action`
+  (`click`, `set_text`, `scroll_forward`, `scroll_backward`, `back`, `home`,
+  `recents`; node actions traverse the active root and interactive windows,
+  matching exact text/contentDescription or `resource_id`, `set_text` sends
+  `ACTION_SET_TEXT` without logging the value, global actions use
+  `performGlobalAction`). Context never stores a snapshot or updates status;
+  actions never throw and answer `{ok, action, matched|error}`.
+- **Privacy and retention config.** `normalizeConfig` gains `paused` (default
+  false: events/capture do nothing), `blocked_packages` (trimmed, deduped, max
+  100, each capped 200 chars; never captured, probed, context-read, or acted
+  on), `redact_fields` (default true: password/editable node text and
+  descriptions withheld in capture, probe and context), `retention_minutes`
+  (0..10080, default 0; old snapshots pruned on capture and every snapshot
+  read) and `audit_keep` (1..500, default 50). Existing fields, defaults and
+  clamps are unchanged.
+- **Metadata-only audit ring.** Prefs key `audit` holds
+  `{at, package, mode, ok, error}` entries (never screen text) for capture
+  attempts/errors, context reads and action attempts, trimmed to
+  `audit_keep`. `DeviceService` exposes it as `audit` in
+  `accessibility.get/set/status` via `JawnAccessibilityService.auditSummaries`.
+
 ## Accessibility installed-apps bridge (build 1476, 2026-12-16)
 
 - **The Configure pill's tracked-app package is a dropdown on the phone.**

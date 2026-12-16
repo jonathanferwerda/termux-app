@@ -24,6 +24,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -37,15 +38,20 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * JawnOS accessibility groundwork.
+ * JawnOS accessibility bridge.
  *
  * Reads the active window's node tree for apps named in the Configure pill's
  * config (prefs "jawn_accessibility", key "config") and keeps a small ring
- * buffer of text snapshots (key "snapshots") plus a status record (key
- * "status"). DeviceService exposes get/set/status/probe/open_settings.
+ * buffer of text snapshots (key "snapshots"), a status record (key "status")
+ * and a metadata-only audit ring (key "audit": at/package/mode/ok/error, never
+ * screen text). DeviceService exposes get/set/status/probe/snapshot/apps/
+ * open_settings plus context (on-demand read, no snapshot/status) and action
+ * (click/set_text/scroll/global actions on the active window).
  *
- * This service only captures; no ingestion/readers are wired yet. Screen text
- * is never logged.
+ * Config supports paused, blocked_packages (never captured/probed/read),
+ * redact_fields (password/editable field text withheld), retention_minutes
+ * (snapshot age cap) and audit_keep. Screen text is never logged, and the
+ * audit ring never carries it.
  */
 public class JawnAccessibilityService extends AccessibilityService {
 
@@ -53,6 +59,7 @@ public class JawnAccessibilityService extends AccessibilityService {
     private static final String KEY_CONFIG = "config";
     private static final String KEY_SNAPSHOTS = "snapshots";
     private static final String KEY_STATUS = "status";
+    private static final String KEY_AUDIT = "audit";
     private static final String OWN_PACKAGE = "com.jawnos";
 
     private static final int DEFAULT_DEBOUNCE_MS = 600;
@@ -67,6 +74,12 @@ public class JawnAccessibilityService extends AccessibilityService {
     private static final int SNAPSHOT_TEXT_CAP = 8000;
     private static final int PREVIEW_CAP = 300;
     private static final int MAX_DEPTH = 80;
+    private static final int DEFAULT_AUDIT_KEEP = 50;
+    private static final int MIN_AUDIT_KEEP = 1;
+    private static final int MAX_AUDIT_KEEP = 500;
+    private static final int MAX_RETENTION_MINUTES = 10080;
+    private static final int MAX_BLOCKED_PACKAGES = 100;
+    private static final int MAX_PACKAGE_LEN = 200;
 
     private static final Object LOCK = new Object();
     private static volatile JawnAccessibilityService instance;
@@ -129,6 +142,8 @@ public class JawnAccessibilityService extends AccessibilityService {
 
         JSONObject cfg = getConfig(this);
         if (!cfg.optBoolean("enabled", true)) return;
+        if (cfg.optBoolean("paused", false)) return;
+        if (isBlockedPackage(cfg, pkg)) return;
         if (configuredApp(cfg, pkg) == null) return;
 
         incrementEventCount(this);
@@ -167,14 +182,18 @@ public class JawnAccessibilityService extends AccessibilityService {
         Context app = getApplicationContext();
         JSONObject cfg = getConfig(app);
         if (!cfg.optBoolean("enabled", true)) return;
+        if (cfg.optBoolean("paused", false)) return;
+        if (isBlockedPackage(cfg, pkg)) return;
         JSONObject appEntry = configuredApp(cfg, pkg);
         if (appEntry == null) return;
 
         final String label = appEntry.optString("label", pkg);
         final String mode = appEntry.optString("mode", "ledger");
         final boolean includeText = cfg.optBoolean("capture_text", true);
+        final boolean redactFields = cfg.optBoolean("redact_fields", true);
         final int maxNodes = cfg.optInt("max_nodes", DEFAULT_MAX_NODES);
         final int keep = cfg.optInt("keep_snapshots", DEFAULT_KEEP_SNAPSHOTS);
+        final int retention = cfg.optInt("retention_minutes", 0);
 
         AccessibilityNodeInfo root = null;
         try {
@@ -182,9 +201,14 @@ public class JawnAccessibilityService extends AccessibilityService {
             root = getRootInActiveWindow();
             if (root == null) {
                 recordError(app, "no_active_window");
+                recordAudit(app, pkg, mode, false, "no_active_window");
                 return;
             }
-            CaptureResult result = captureRoot(root, includeText, maxNodes);
+            String rootPkg = str(root.getPackageName());
+            if (isBlockedPackage(cfg, pkg) || (!rootPkg.isEmpty() && isBlockedPackage(cfg, rootPkg))) {
+                return;
+            }
+            CaptureResult result = captureRoot(root, includeText, redactFields, maxNodes);
             long now = System.currentTimeMillis();
             JSONObject snap = new JSONObject();
             snap.put("at", now);
@@ -199,13 +223,7 @@ public class JawnAccessibilityService extends AccessibilityService {
 
             synchronized (LOCK) {
                 SharedPreferences p = prefs(app);
-                JSONArray arr;
-                try {
-                    String raw = p.getString(KEY_SNAPSHOTS, null);
-                    arr = raw == null ? new JSONArray() : new JSONArray(raw);
-                } catch (Throwable t) {
-                    arr = new JSONArray();
-                }
+                JSONArray arr = readSnapshotsLocked(app, retention, now);
                 arr.put(snap);
                 if (arr.length() > keep) {
                     JSONArray trimmed = new JSONArray();
@@ -225,8 +243,11 @@ public class JawnAccessibilityService extends AccessibilityService {
                     .putString(KEY_STATUS, st.toString())
                     .apply();
             }
+            recordAudit(app, pkg, mode, true, "");
         } catch (Throwable t) {
-            recordError(app, safeMessage(t));
+            String msg = safeMessage(t);
+            recordError(app, msg);
+            recordAudit(app, pkg, mode, false, msg);
         } finally {
             if (root != null) {
                 try { root.recycle(); } catch (Throwable ignored) {}
@@ -445,6 +466,32 @@ public class JawnAccessibilityService extends AccessibilityService {
     }
 
     /**
+     * Metadata-only audit ring summaries ({at, package, mode, ok, error}),
+     * never screen text. Mirrors the snapshot summary shape.
+     */
+    public static JSONArray auditSummaries(Context context) {
+        JSONArray out = new JSONArray();
+        JSONArray arr;
+        synchronized (LOCK) {
+            arr = readAuditLocked(context);
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject item = arr.optJSONObject(i);
+            if (item == null) continue;
+            try {
+                JSONObject summary = new JSONObject();
+                summary.put("at", item.optLong("at", 0));
+                summary.put("package", item.optString("package", ""));
+                summary.put("mode", item.optString("mode", ""));
+                summary.put("ok", item.optBoolean("ok", false));
+                summary.put("error", item.optString("error", ""));
+                out.put(summary);
+            } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    /**
      * Dump the current active window regardless of the configured app list.
      * Errors are reported inside the result object:
      *   {service_connected:false, error:"service_not_enabled", ...}
@@ -470,24 +517,48 @@ public class JawnAccessibilityService extends AccessibilityService {
             }
             out.put("service_connected", true);
             JSONObject cfg = getConfig(context);
+            boolean redactFields = cfg.optBoolean("redact_fields", true);
             int maxNodes = cfg.optInt("max_nodes", DEFAULT_MAX_NODES);
+            String requestedPkg = args == null ? "" : args.optString("package", "").trim();
+            if (!requestedPkg.isEmpty() && isBlockedPackage(cfg, requestedPkg)) {
+                out.put("error", "blocked_package");
+                out.put("package", requestedPkg);
+                out.put("window_title", "");
+                out.put("line_count", 0);
+                out.put("text", "");
+                out.put("nodes", new JSONArray());
+                return out;
+            }
 
             AccessibilityNodeInfo root = null;
+            boolean blocked = false;
             try {
                 root = svc.getRootInActiveWindow();
                 if (root == null) {
                     out.put("error", "no_active_window");
                     out.put("package", "");
                     out.put("window_title", "");
+                    out.put("line_count", 0);
                     out.put("text", "");
                     out.put("nodes", new JSONArray());
                 } else {
-                    CaptureResult result = captureRoot(root, includeText, maxNodes);
-                    out.put("package", result.packageName);
-                    out.put("window_title", result.windowTitle);
-                    out.put("line_count", result.lineCount);
-                    out.put("text", result.text);
-                    out.put("nodes", result.nodes);
+                    String rootPkg = str(root.getPackageName());
+                    if (isBlockedPackage(cfg, rootPkg)) {
+                        blocked = true;
+                        out.put("error", "blocked_package");
+                        out.put("package", rootPkg);
+                        out.put("window_title", "");
+                        out.put("line_count", 0);
+                        out.put("text", "");
+                        out.put("nodes", new JSONArray());
+                    } else {
+                        CaptureResult result = captureRoot(root, includeText, redactFields, maxNodes);
+                        out.put("package", result.packageName);
+                        out.put("window_title", result.windowTitle);
+                        out.put("line_count", result.lineCount);
+                        out.put("text", result.text);
+                        out.put("nodes", result.nodes);
+                    }
                 }
             } catch (Throwable t) {
                 out.put("error", safeMessage(t));
@@ -501,7 +572,7 @@ public class JawnAccessibilityService extends AccessibilityService {
                 }
             }
 
-            if (screenshotWanted) {
+            if (screenshotWanted && !blocked) {
                 if (Build.VERSION.SDK_INT < 30) {
                     out.put("screenshot_error", "screenshot_requires_android_11");
                 } else {
@@ -524,6 +595,359 @@ public class JawnAccessibilityService extends AccessibilityService {
         }
     }
 
+    /**
+     * On-demand active-window read for screen-aware use (Guide). Returns a
+     * probe-like object; never stores a snapshot, never updates status, and
+     * never writes screen text to the audit ring. Works when the service is
+     * connected regardless of enabled/paused, but respects blocked_packages
+     * and redact_fields. Optional args: package, screenshot, capture_text.
+     */
+    public static JSONObject context(Context context, JSONObject args) {
+        JSONObject out = new JSONObject();
+        boolean screenshotWanted = args != null && boolValue(args, "screenshot", false);
+        long capturedAt = System.currentTimeMillis();
+        String auditPkg = "";
+        try {
+            out.put("captured_at", capturedAt);
+            JawnAccessibilityService svc = instance;
+            if (svc == null || !svc.connected) {
+                out.put("service_connected", false);
+                out.put("error", "service_not_enabled");
+                out.put("package", "");
+                out.put("window_title", "");
+                out.put("line_count", 0);
+                out.put("text", "");
+                out.put("nodes", new JSONArray());
+                recordAudit(context, "", "context", false, "service_not_enabled");
+                return out;
+            }
+            out.put("service_connected", true);
+            JSONObject cfg = getConfig(context);
+            boolean redactFields = cfg.optBoolean("redact_fields", true);
+            boolean includeText = args == null
+                ? cfg.optBoolean("capture_text", true)
+                : boolValue(args, "capture_text", cfg.optBoolean("capture_text", true));
+            int maxNodes = cfg.optInt("max_nodes", DEFAULT_MAX_NODES);
+            String requestedPkg = args == null ? "" : args.optString("package", "").trim();
+            if (!requestedPkg.isEmpty() && isBlockedPackage(cfg, requestedPkg)) {
+                out.put("error", "blocked_package");
+                out.put("package", requestedPkg);
+                out.put("window_title", "");
+                out.put("line_count", 0);
+                out.put("text", "");
+                out.put("nodes", new JSONArray());
+                recordAudit(context, requestedPkg, "context", false, "blocked_package");
+                return out;
+            }
+
+            AccessibilityNodeInfo root = null;
+            boolean blocked = false;
+            try {
+                root = svc.getRootInActiveWindow();
+                if (root == null) {
+                    out.put("error", "no_active_window");
+                    out.put("package", "");
+                    out.put("window_title", "");
+                    out.put("line_count", 0);
+                    out.put("text", "");
+                    out.put("nodes", new JSONArray());
+                } else {
+                    String rootPkg = str(root.getPackageName());
+                    auditPkg = rootPkg;
+                    if (isBlockedPackage(cfg, rootPkg)) {
+                        blocked = true;
+                        out.put("error", "blocked_package");
+                        out.put("package", rootPkg);
+                        out.put("window_title", "");
+                        out.put("line_count", 0);
+                        out.put("text", "");
+                        out.put("nodes", new JSONArray());
+                    } else {
+                        CaptureResult result = captureRoot(root, includeText, redactFields, maxNodes);
+                        out.put("package", result.packageName);
+                        out.put("window_title", result.windowTitle);
+                        out.put("line_count", result.lineCount);
+                        out.put("text", result.text);
+                        out.put("nodes", result.nodes);
+                    }
+                }
+            } catch (Throwable t) {
+                out.put("error", safeMessage(t));
+                if (!out.has("package")) out.put("package", "");
+                if (!out.has("window_title")) out.put("window_title", "");
+                if (!out.has("line_count")) out.put("line_count", 0);
+                if (!out.has("text")) out.put("text", "");
+                if (!out.has("nodes")) out.put("nodes", new JSONArray());
+            } finally {
+                if (root != null) {
+                    try { root.recycle(); } catch (Throwable ignored) {}
+                }
+            }
+
+            if (screenshotWanted && !blocked) {
+                if (Build.VERSION.SDK_INT < 30) {
+                    out.put("screenshot_error", "screenshot_requires_android_11");
+                } else {
+                    try {
+                        String b64 = takeScreenshotB64(svc);
+                        out.put("screenshot_b64", b64);
+                    } catch (Throwable t) {
+                        out.put("screenshot_error", safeMessage(t));
+                    }
+                }
+            }
+            String pkg = out.optString("package", auditPkg);
+            if (!out.has("error")) recordAudit(context, pkg, "context", true, "");
+            else recordAudit(context, pkg, "context", false, out.optString("error", ""));
+            return out;
+        } catch (Throwable t) {
+            try {
+                out.put("service_connected", isConnected());
+                out.put("error", safeMessage(t));
+                if (!out.has("captured_at")) out.put("captured_at", capturedAt);
+            } catch (Throwable ignored) {}
+            try { recordAudit(context, auditPkg, "context", false, safeMessage(t)); }
+            catch (Throwable ignored) {}
+            return out;
+        }
+    }
+
+    /**
+     * Perform one accessibility action on the active window: click, set_text,
+     * scroll_forward, scroll_backward (or scroll+direction), back, home,
+     * recents. Selectors match exact text/contentDescription or resource_id.
+     * Never throws; the supplied set_text value is never logged or audited.
+     */
+    public static JSONObject performAction(Context context, JSONObject args) {
+        JSONObject out = new JSONObject();
+        String action = args == null ? "" : args.optString("action", "").trim().toLowerCase(Locale.US);
+        String pkg = "";
+        try {
+            out.put("action", action);
+            out.put("ok", false);
+            if (!"click".equals(action) && !"set_text".equals(action)
+                && !"scroll_forward".equals(action) && !"scroll_backward".equals(action)
+                && !"scroll".equals(action) && !"back".equals(action)
+                && !"home".equals(action) && !"recents".equals(action)) {
+                String err = action.isEmpty() ? "missing_action" : "unknown_action";
+                out.put("error", err);
+                recordAudit(context, pkg, "action", false, err);
+                return out;
+            }
+            JawnAccessibilityService svc = instance;
+            if (svc == null || !svc.connected) {
+                out.put("error", "service_not_enabled");
+                recordAudit(context, pkg, "action", false, "service_not_enabled");
+                return out;
+            }
+            JSONObject cfg = getConfig(context);
+
+            if ("back".equals(action) || "home".equals(action) || "recents".equals(action)) {
+                int global = "back".equals(action) ? GLOBAL_ACTION_BACK
+                    : ("home".equals(action) ? GLOBAL_ACTION_HOME : GLOBAL_ACTION_RECENTS);
+                try {
+                    AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+                    if (root != null) {
+                        try { pkg = str(root.getPackageName()); }
+                        finally { try { root.recycle(); } catch (Throwable ignored) {} }
+                    }
+                } catch (Throwable ignored) {}
+                if (!pkg.isEmpty() && isBlockedPackage(cfg, pkg)) {
+                    out.put("error", "blocked_package");
+                    recordAudit(context, pkg, "action", false, "blocked_package");
+                    return out;
+                }
+                boolean ok = false;
+                try {
+                    ok = svc.performGlobalAction(global);
+                } catch (Throwable ignored) {}
+                out.put("ok", ok);
+                if (ok) out.put("matched", "global");
+                else out.put("error", "global_action_failed");
+                recordAudit(context, pkg, "action", ok, ok ? "" : "global_action_failed");
+                return out;
+            }
+
+            boolean setText = "set_text".equals(action);
+            String resourceId = args.optString("resource_id", "").trim();
+            String textArg = args.has("text") && !args.isNull("text")
+                ? args.optString("text", "") : null;
+            String descArg = args.optString("description", "").trim();
+            String direction = args.optString("direction", "").trim().toLowerCase(Locale.US);
+            if (setText && textArg == null) {
+                out.put("error", "missing_text");
+                recordAudit(context, pkg, "action", false, "missing_text");
+                return out;
+            }
+            if ("scroll".equals(action)) {
+                if ("backward".equals(direction)) action = "scroll_backward";
+                else if ("forward".equals(direction)) action = "scroll_forward";
+                else {
+                    out.put("action", action);
+                    out.put("error", "unknown_direction");
+                    recordAudit(context, pkg, "action", false, "unknown_direction");
+                    return out;
+                }
+                out.put("action", action);
+            }
+
+            ArrayList<AccessibilityNodeInfo> roots = new ArrayList<>();
+            AccessibilityNodeInfo matched = null;
+            String matchedBy = "";
+            boolean blocked = false;
+            try {
+                AccessibilityNodeInfo active = null;
+                try { active = svc.getRootInActiveWindow(); } catch (Throwable ignored) {}
+                if (active != null) roots.add(active);
+                try {
+                    List<AccessibilityWindowInfo> windows = svc.getWindows();
+                    if (windows != null) {
+                        for (AccessibilityWindowInfo w : windows) {
+                            if (w == null) continue;
+                            AccessibilityNodeInfo r = null;
+                            try { r = w.getRoot(); } catch (Throwable ignored) {}
+                            if (r == null) continue;
+                            boolean dup = false;
+                            for (AccessibilityNodeInfo existing : roots) {
+                                if (existing == r) { dup = true; break; }
+                            }
+                            if (dup) { try { r.recycle(); } catch (Throwable ignored) {} }
+                            else roots.add(r);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+
+                String wantResource = resourceId;
+                String wantText = setText ? null : textArg;
+                String wantDesc = setText ? null : descArg;
+                boolean wantEditable = setText && resourceId.isEmpty();
+                String matchBy;
+                if (!resourceId.isEmpty()) matchBy = "resource_id";
+                else if (setText) matchBy = "editable";
+                else if (textArg != null && !textArg.isEmpty()) matchBy = "text";
+                else if (!descArg.isEmpty()) matchBy = "description";
+                else {
+                    out.put("error", "missing_selector");
+                    recordAudit(context, pkg, "action", false, "missing_selector");
+                    return out;
+                }
+
+                for (AccessibilityNodeInfo root : roots) {
+                    if (root == null) continue;
+                    String rootPkg = str(root.getPackageName());
+                    if (pkg.isEmpty()) pkg = rootPkg;
+                    if (isBlockedPackage(cfg, rootPkg)) { blocked = true; break; }
+                    int[] visited = {0};
+                    AccessibilityNodeInfo found = findActionNode(root, 0, wantResource,
+                        wantText, wantDesc, wantEditable, visited);
+                    if (found != null) {
+                        matched = found;
+                        matchedBy = matchBy;
+                        break;
+                    }
+                }
+                if (blocked) {
+                    out.put("error", "blocked_package");
+                    recordAudit(context, pkg, "action", false, "blocked_package");
+                    return out;
+                }
+                if (matched == null) {
+                    out.put("error", "node_not_found");
+                    recordAudit(context, pkg, "action", false, "node_not_found");
+                    return out;
+                }
+                boolean ok = false;
+                try {
+                    if (setText) {
+                        android.os.Bundle bundle = new android.os.Bundle();
+                        bundle.putCharSequence(
+                            AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                            textArg);
+                        ok = matched.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, bundle);
+                    } else if ("click".equals(action)) {
+                        ok = matched.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                    } else if ("scroll_forward".equals(action)) {
+                        ok = matched.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+                    } else if ("scroll_backward".equals(action)) {
+                        ok = matched.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+                    }
+                } catch (Throwable ignored) {}
+                out.put("ok", ok);
+                if (ok) out.put("matched", matchedBy);
+                else out.put("error", "action_failed");
+                recordAudit(context, pkg, "action", ok, ok ? "" : "action_failed");
+                return out;
+            } finally {
+                for (AccessibilityNodeInfo root : roots) {
+                    if (root == null) continue;
+                    if (root == matched) continue;
+                    try { root.recycle(); } catch (Throwable ignored) {}
+                }
+                if (matched != null) {
+                    try { matched.recycle(); } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("action", action);
+                out.put("error", safeMessage(t));
+            } catch (Throwable ignored) {}
+            try { recordAudit(context, pkg, "action", false, safeMessage(t)); }
+            catch (Throwable ignored) {}
+            return out;
+        }
+    }
+
+    private static AccessibilityNodeInfo findActionNode(AccessibilityNodeInfo node, int depth,
+            String wantResource, String wantText, String wantDesc, boolean wantEditable,
+            int[] visited) {
+        if (node == null || depth > MAX_DEPTH) return null;
+        if (visited[0] >= 8000) return null;
+        visited[0]++;
+        try {
+            String text = str(node.getText());
+            String desc = str(node.getContentDescription());
+            String vid = str(node.getViewIdResourceName());
+            boolean match;
+            if (wantResource != null && !wantResource.isEmpty()) {
+                match = wantResource.equals(vid);
+            } else if (wantEditable) {
+                match = node.isEditable();
+            } else if (wantText != null && !wantText.isEmpty()) {
+                match = wantText.equals(text) || wantText.equals(desc);
+            } else if (wantDesc != null && !wantDesc.isEmpty()) {
+                match = wantDesc.equals(desc);
+            } else {
+                match = false;
+            }
+            if (match) return node;
+        } catch (Throwable ignored) {}
+        int count = 0;
+        try { count = node.getChildCount(); } catch (Throwable ignored) {}
+        for (int i = 0; i < count; i++) {
+            if (visited[0] >= 8000) return null;
+            AccessibilityNodeInfo child = null;
+            try {
+                child = node.getChild(i);
+                if (child == null) continue;
+                AccessibilityNodeInfo found = findActionNode(child, depth + 1, wantResource,
+                    wantText, wantDesc, wantEditable, visited);
+                if (found != null) {
+                    if (found != child) {
+                        try { child.recycle(); } catch (Throwable ignored) {}
+                    }
+                    return found;
+                }
+            } catch (Throwable ignored) {
+            }
+            if (child != null) {
+                try { child.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
     // --- config normalization ------------------------------------------------
 
     private static JSONObject normalizeConfig(JSONObject raw) {
@@ -531,14 +955,46 @@ public class JawnAccessibilityService extends AccessibilityService {
         if (raw == null) raw = new JSONObject();
         try {
             out.put("enabled", boolValue(raw, "enabled", true));
+            out.put("paused", boolValue(raw, "paused", false));
             out.put("capture_text", boolValue(raw, "capture_text", true));
             out.put("screenshot_fallback", boolValue(raw, "screenshot_fallback", false));
+            out.put("redact_fields", boolValue(raw, "redact_fields", true));
             out.put("debounce_ms", clamp(intValue(raw, "debounce_ms", DEFAULT_DEBOUNCE_MS),
                 MIN_DEBOUNCE_MS, MAX_DEBOUNCE_MS));
             out.put("max_nodes", clamp(intValue(raw, "max_nodes", DEFAULT_MAX_NODES),
                 MIN_MAX_NODES, MAX_MAX_NODES));
             out.put("keep_snapshots", clamp(intValue(raw, "keep_snapshots", DEFAULT_KEEP_SNAPSHOTS),
                 1, MAX_KEEP_SNAPSHOTS));
+            out.put("retention_minutes", clamp(intValue(raw, "retention_minutes", 0),
+                0, MAX_RETENTION_MINUTES));
+            out.put("audit_keep", clamp(intValue(raw, "audit_keep", DEFAULT_AUDIT_KEEP),
+                MIN_AUDIT_KEEP, MAX_AUDIT_KEEP));
+
+            LinkedHashSet<String> blocked = new LinkedHashSet<>();
+            JSONArray rawBlocked = null;
+            Object rawBlockedValue = raw.opt("blocked_packages");
+            if (rawBlockedValue instanceof JSONArray) {
+                rawBlocked = (JSONArray) rawBlockedValue;
+            } else if (rawBlockedValue instanceof String) {
+                String s = ((String) rawBlockedValue).trim();
+                if (s.startsWith("[")) {
+                    try { rawBlocked = new JSONArray(s); } catch (Throwable ignored) {}
+                }
+            }
+            if (rawBlocked != null) {
+                for (int i = 0; i < rawBlocked.length(); i++) {
+                    if (blocked.size() >= MAX_BLOCKED_PACKAGES) break;
+                    Object v = rawBlocked.opt(i);
+                    if (!(v instanceof String)) continue;
+                    String pkg = ((String) v).trim();
+                    if (pkg.isEmpty()) continue;
+                    if (pkg.length() > MAX_PACKAGE_LEN) pkg = pkg.substring(0, MAX_PACKAGE_LEN);
+                    blocked.add(pkg);
+                }
+            }
+            JSONArray blockedOut = new JSONArray();
+            for (String pkg : blocked) blockedOut.put(pkg);
+            out.put("blocked_packages", blockedOut);
 
             LinkedHashMap<String, JSONObject> apps = new LinkedHashMap<>();
             JSONArray rawApps = raw.optJSONArray("apps");
@@ -625,12 +1081,100 @@ public class JawnAccessibilityService extends AccessibilityService {
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    private static JSONArray readSnapshotsLocked(Context context) {
+    private static boolean isBlockedPackage(JSONObject cfg, String pkg) {
+        if (cfg == null || pkg == null) return false;
+        String p = pkg.trim();
+        if (p.isEmpty()) return false;
         try {
-            String raw = prefs(context).getString(KEY_SNAPSHOTS, null);
+            JSONArray arr = cfg.optJSONArray("blocked_packages");
+            if (arr == null) return false;
+            for (int i = 0; i < arr.length(); i++) {
+                Object v = arr.opt(i);
+                if (v instanceof String && p.equals(((String) v).trim())) return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static JSONArray readSnapshotsLocked(Context context) {
+        JSONObject cfg = getConfig(context);
+        int retention = cfg.optInt("retention_minutes", 0);
+        return readSnapshotsLocked(context, retention, System.currentTimeMillis());
+    }
+
+    /**
+     * Read stored snapshots, dropping blocked packages and (when
+     * retentionMinutes > 0) anything older than that from now. Pruned results
+     * are written back.
+     */
+    private static JSONArray readSnapshotsLocked(Context context, int retentionMinutes,
+            long now) {
+        JSONArray kept = new JSONArray();
+        String raw = null;
+        try {
+            raw = prefs(context).getString(KEY_SNAPSHOTS, null);
+            if (raw == null) return kept;
+            JSONArray arr = new JSONArray(raw);
+            JSONObject cfg = getConfig(context);
+            long cutoff = retentionMinutes > 0
+                ? now - (long) retentionMinutes * 60000L : Long.MIN_VALUE;
+            boolean changed = false;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) { changed = true; continue; }
+                String pkg = item.optString("package", "");
+                if (isBlockedPackage(cfg, pkg)) { changed = true; continue; }
+                if (retentionMinutes > 0 && item.optLong("at", 0) < cutoff) {
+                    changed = true;
+                    continue;
+                }
+                kept.put(item);
+            }
+            if (changed) {
+                prefs(context).edit().putString(KEY_SNAPSHOTS, kept.toString()).apply();
+            }
+        } catch (Throwable ignored) {
+            return kept;
+        }
+        return kept;
+    }
+
+    private static JSONArray readAuditLocked(Context context) {
+        try {
+            String raw = prefs(context).getString(KEY_AUDIT, null);
             if (raw != null) return new JSONArray(raw);
         } catch (Throwable ignored) {}
         return new JSONArray();
+    }
+
+    /** Metadata-only audit entry: {at, package, mode, ok, error}, never screen text. */
+    private static void recordAudit(Context context, String pkg, String mode, boolean ok,
+            String error) {
+        if (context == null) return;
+        synchronized (LOCK) {
+            try {
+                int keep = clamp(getConfig(context).optInt("audit_keep", DEFAULT_AUDIT_KEEP),
+                    MIN_AUDIT_KEEP, MAX_AUDIT_KEEP);
+                JSONArray arr = readAuditLocked(context);
+                JSONObject item = new JSONObject();
+                item.put("at", System.currentTimeMillis());
+                item.put("package", pkg == null ? "" : pkg);
+                item.put("mode", mode == null ? "" : mode);
+                item.put("ok", ok);
+                String e = error == null ? "" : error;
+                if (e.length() > 300) e = e.substring(0, 300);
+                item.put("error", e);
+                arr.put(item);
+                if (arr.length() > keep) {
+                    JSONArray trimmed = new JSONArray();
+                    for (int i = arr.length() - keep; i < arr.length(); i++) {
+                        trimmed.put(arr.get(i));
+                    }
+                    arr = trimmed;
+                }
+                prefs(context).edit().putString(KEY_AUDIT, arr.toString()).apply();
+            } catch (Throwable ignored) {}
+        }
     }
 
     private static JSONObject readStatusLocked(Context context) {
@@ -691,7 +1235,7 @@ public class JawnAccessibilityService extends AccessibilityService {
     }
 
     private static CaptureResult captureRoot(AccessibilityNodeInfo root, boolean includeText,
-            int maxNodes) throws Exception {
+            boolean redactFields, int maxNodes) throws Exception {
         CaptureResult result = new CaptureResult();
         result.packageName = str(root.getPackageName());
         try {
@@ -701,7 +1245,7 @@ public class JawnAccessibilityService extends AccessibilityService {
         JSONArray nodes = new JSONArray();
         LinkedHashSet<String> lines = new LinkedHashSet<>();
         int[] visited = {0};
-        walkNode(root, 0, maxNodes, includeText,
+        walkNode(root, 0, maxNodes, includeText, redactFields,
             nodes, lines, visited);
         String[] built = buildText(lines, TEXT_CAP);
         result.text = built[0];
@@ -712,20 +1256,22 @@ public class JawnAccessibilityService extends AccessibilityService {
     }
 
     private static void walkNode(AccessibilityNodeInfo node, int depth, int maxNodes,
-            boolean includeText, JSONArray nodes, LinkedHashSet<String> lines,
-            int[] visited) throws Exception {
+            boolean includeText, boolean redactFields, JSONArray nodes,
+            LinkedHashSet<String> lines, int[] visited) throws Exception {
         if (node == null || depth > MAX_DEPTH) return;
         if (nodes.length() >= maxNodes) return;
         if (visited[0] >= Math.min(8000, maxNodes * 8)) return;
         visited[0]++;
-        if (node.isPassword()) return;
+        boolean password = node.isPassword();
+        if (password) return;
 
-        String text = includeText ? str(node.getText()) : "";
-        String desc = includeText ? str(node.getContentDescription()) : "";
+        boolean editable = node.isEditable();
+        boolean redacted = redactFields && (password || editable);
+        String text = (includeText && !redacted) ? str(node.getText()) : "";
+        String desc = (includeText && !redacted) ? str(node.getContentDescription()) : "";
         String viewId = str(node.getViewIdResourceName());
         String cls = str(node.getClassName());
         boolean clickable = node.isClickable();
-        boolean editable = node.isEditable();
         Rect rect = new Rect();
         try { node.getBoundsInScreen(rect); } catch (Throwable ignored) {}
 
@@ -761,7 +1307,7 @@ public class JawnAccessibilityService extends AccessibilityService {
             try {
                 child = node.getChild(i);
                 if (child != null) walkNode(child, depth + 1, maxNodes, includeText,
-                    nodes, lines, visited);
+                    redactFields, nodes, lines, visited);
             } catch (Throwable ignored) {
             } finally {
                 if (child != null) {
