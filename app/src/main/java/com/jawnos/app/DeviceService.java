@@ -23,6 +23,8 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.hardware.TriggerEvent;
+import android.hardware.TriggerEventListener;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
@@ -115,7 +117,6 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -722,6 +723,12 @@ public class DeviceService extends Service {
                 reply.put("ok", true);
                 reply.put("result", sensorSnapshot(args == null ? new JSONObject() : args));
             }
+            // Opens the app's own grant screen: ACTIVITY_RECOGNITION for the
+            // step sensors, audio, camera and the special-access pages.
+            else if ("permissions.open".equals(method) || "app.permissions".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", openPermissions());
+            }
             else if ("wifi.info".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", wifiInfo());
@@ -772,6 +779,23 @@ public class DeviceService extends Service {
         return result;
     }
 
+    /** Start JawnPermissionsActivity from the service, for a grant the page asks for. */
+    private JSONObject openPermissions() {
+        JSONObject result = new JSONObject();
+        try {
+            Intent intent = new Intent(this, JawnPermissionsActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            result.put("opened", true);
+        } catch (Throwable t) {
+            try {
+                result.put("opened", false);
+                result.put("error", String.valueOf(t.getMessage()));
+            } catch (Throwable ignored) { }
+        }
+        return result;
+    }
+
     private JSONObject accessibilitySettings() {
         JSONObject result = new JSONObject();
         try {
@@ -798,6 +822,66 @@ public class DeviceService extends Service {
     private static final int JAWN_TYPE_PICK_UP_GESTURE = 25;
     private static final int JAWN_TYPE_WRIST_TILT_GESTURE = 26;
     private static final int JAWN_TYPE_DEVICE_ORIENTATION = 27;
+
+    /** Reporting-mode names for sensor.list; the mode decides how a value arrives. */
+    private static String sensorReportingModeName(int mode) {
+        switch (mode) {
+            case Sensor.REPORTING_MODE_CONTINUOUS: return "continuous";
+            case Sensor.REPORTING_MODE_ON_CHANGE: return "on_change";
+            case Sensor.REPORTING_MODE_ONE_SHOT: return "one_shot";
+            case Sensor.REPORTING_MODE_SPECIAL_TRIGGER: return "special_trigger";
+            default: return "mode_" + mode;
+        }
+    }
+
+    private static int sensorReportingMode(Sensor sensor) {
+        if (sensor == null) return -1;
+        try { return sensor.getReportingMode(); } catch (Throwable ignored) { return -1; }
+    }
+
+    /**
+     * A trigger sensor has no value stream: requestTriggerSensor() arms it and
+     * the platform calls onTrigger() once, later, when the person moves the
+     * phone. registerListener() on these either never fires or fires once, so
+     * the bridge arms them and answers "waiting" instead of holding a latch
+     * open for a value that cannot arrive. Step detector (18) is
+     * special-trigger in sensorservice but does deliver a value per step, so it
+     * stays a plain listener.
+     */
+    private static boolean sensorIsTrigger(Sensor sensor) {
+        if (sensor == null) return false;
+        int type = sensor.getType();
+        if (type == Sensor.TYPE_STEP_DETECTOR) return false;
+        switch (type) {
+            case Sensor.TYPE_SIGNIFICANT_MOTION:  // 17
+            case JAWN_TYPE_TILT_DETECTOR:         // 22
+            case JAWN_TYPE_WAKE_GESTURE:          // 23
+            case JAWN_TYPE_GLANCE_GESTURE:        // 24
+            case JAWN_TYPE_PICK_UP_GESTURE:       // 25
+            case JAWN_TYPE_WRIST_TILT_GESTURE:    // 26
+                return true;
+            default:
+                break;
+        }
+        int mode = sensorReportingMode(sensor);
+        return mode == Sensor.REPORTING_MODE_ONE_SHOT
+            || mode == Sensor.REPORTING_MODE_SPECIAL_TRIGGER;
+    }
+
+    /** The list lookup first: getDefaultSensor can answer null for some types. */
+    private static Sensor defaultSensor(SensorManager manager, int type) {
+        if (manager == null || type == Sensor.TYPE_ALL) return null;
+        try {
+            List<Sensor> list = manager.getSensorList(type);
+            if (list != null && !list.isEmpty()) return list.get(0);
+        } catch (Throwable ignored) { }
+        try { return manager.getDefaultSensor(type); } catch (Throwable ignored) { }
+        return null;
+    }
+
+    private static boolean sensorPresent(SensorManager manager, int type) {
+        return defaultSensor(manager, type) != null;
+    }
 
     private static String sensorRequiredPermission(int type) {
         if (type == Sensor.TYPE_STEP_COUNTER || type == Sensor.TYPE_STEP_DETECTOR) {
@@ -878,18 +962,25 @@ public class DeviceService extends Service {
             for (Sensor s : all) {
                 if (s == null) continue;
                 JSONObject o = new JSONObject();
+                String permission = sensorRequiredPermission(s.getType());
                 o.put("type", s.getType());
                 o.put("type_name", sensorTypeName(s));
                 o.put("name", String.valueOf(s.getName()));
                 o.put("vendor", String.valueOf(s.getVendor()));
                 o.put("version", s.getVersion());
+                // getId() answers 0 for every row on this Samsung build, so the
+                // handle is reported for reference only: rows are told apart by
+                // type and name, never by handle.
                 o.put("handle", s.getId());
                 o.put("max_range", safeDouble(s.getMaximumRange()));
                 o.put("resolution", safeDouble(s.getResolution()));
                 o.put("power", safeDouble(s.getPower()));
                 o.put("min_delay_us", s.getMinDelay());
                 o.put("max_delay_us", s.getMaxDelay());
-                o.put("permission", sensorRequiredPermission(s.getType()));
+                o.put("permission", permission);
+                o.put("permission_granted", sensorPermissionGranted(permission));
+                o.put("reporting_mode", sensorReportingModeName(sensorReportingMode(s)));
+                o.put("trigger", sensorIsTrigger(s));
                 o.put("wakeup", s.isWakeUpSensor());
                 sensors.put(o);
             }
@@ -957,18 +1048,25 @@ public class DeviceService extends Service {
         return out;
     }
 
-    private boolean hasStepPermission() {
-        if (Build.VERSION.SDK_INT < 29) return true;
-        return checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION)
-            == PackageManager.PERMISSION_GRANTED;
+    /** True when the runtime permission behind a sensor is granted (or not needed). */
+    private boolean sensorPermissionGranted(String permission) {
+        if (permission == null || permission.isEmpty()) return true;
+        if (Manifest.permission.ACTIVITY_RECOGNITION.equals(permission)
+                && Build.VERSION.SDK_INT < 29) {
+            return true;
+        }
+        try {
+            return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable ignored) {
+            return true;
+        }
     }
 
-    private static boolean needsStepPermission(Sensor sensor) {
-        int type = sensor.getType();
-        return type == Sensor.TYPE_STEP_COUNTER || type == Sensor.TYPE_STEP_DETECTOR;
+    private boolean sensorPermissionDenied(Sensor sensor) {
+        if (sensor == null) return false;
+        return !sensorPermissionGranted(sensorRequiredPermission(sensor.getType()));
     }
 
-    /** Resolve one sensor from {type:int|string, name?:string}. */
     private static Sensor resolveSensor(SensorManager manager, JSONObject args) {
         if (manager == null) return null;
         List<Sensor> all = manager.getSensorList(Sensor.TYPE_ALL);
@@ -1052,13 +1150,17 @@ public class DeviceService extends Service {
             }
             return miss;
         }
-        if (needsStepPermission(sensor) && !hasStepPermission()) {
+        if (sensorPermissionDenied(sensor)) {
             JSONObject denied = sensorError("permission_denied", sensor.getType(),
                 sensorTypeName(sensor), String.valueOf(sensor.getName()));
-            try { denied.put("permission", Manifest.permission.ACTIVITY_RECOGNITION); }
-            catch (Throwable ignored) { }
+            try {
+                denied.put("permission", sensorRequiredPermission(sensor.getType()));
+                denied.put("permission_granted", false);
+                denied.put("present", true);
+            } catch (Throwable ignored) { }
             return denied;
         }
+        if (sensorIsTrigger(sensor)) return sensorTriggerRead(manager, sensor, timeout);
 
         final CountDownLatch latch = new CountDownLatch(1);
         final float[][] values = new float[1][];
@@ -1099,37 +1201,69 @@ public class DeviceService extends Service {
         }
     }
 
-    private JSONObject sensorSnapshot(JSONObject args) {
-        int timeout = Math.max(500, Math.min(8000, args.optInt("timeout_ms", 2000)));
-        String[] keys = {
-            "light", "proximity", "pressure", "accelerometer", "linear_acceleration",
-            "gravity", "gyroscope", "rotation_vector", "game_rotation_vector",
-            "magnetic_field", "step_counter", "device_orientation", "tilt_detector",
-            "pick_up_gesture", "significant_motion"
+    /**
+     * One-shot / special-trigger sensors (significant motion, tilt detector,
+     * pick-up gesture, ...) produce no value stream: requestTriggerSensor()
+     * arms them and onTrigger() arrives later, when the person actually moves
+     * the phone. The trigger is cancelled in finally, so a read never leaves it
+     * armed, and "waiting" says the sensor is present and was armed rather than
+     * missing. error stays "timeout" for callers that only know that value.
+     */
+    private JSONObject sensorTriggerRead(SensorManager manager, final Sensor sensor, int timeout) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final long[] firedAt = new long[1];
+        TriggerEventListener listener = new TriggerEventListener() {
+            @Override public void onTrigger(TriggerEvent event) {
+                firedAt[0] = event == null || event.timestamp <= 0
+                    ? SystemClock.elapsedRealtimeNanos()
+                    : event.timestamp;
+                latch.countDown();
+            }
         };
-        int[] types = {
-            Sensor.TYPE_LIGHT, Sensor.TYPE_PROXIMITY, Sensor.TYPE_PRESSURE,
-            Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_LINEAR_ACCELERATION, Sensor.TYPE_GRAVITY,
-            Sensor.TYPE_GYROSCOPE, Sensor.TYPE_ROTATION_VECTOR, Sensor.TYPE_GAME_ROTATION_VECTOR,
-            Sensor.TYPE_MAGNETIC_FIELD, Sensor.TYPE_STEP_COUNTER, JAWN_TYPE_DEVICE_ORIENTATION,
-            JAWN_TYPE_TILT_DETECTOR, JAWN_TYPE_PICK_UP_GESTURE, Sensor.TYPE_SIGNIFICANT_MOTION
-        };
+        boolean armed = false;
+        try {
+            armed = manager.requestTriggerSensor(listener, sensor);
+            if (armed) latch.await(timeout, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "sensor.read trigger failed", t);
+        } finally {
+            try { manager.cancelTriggerSensor(listener, sensor); } catch (Throwable ignored) { }
+        }
+        if (!armed) {
+            JSONObject out = sensorError("trigger_unavailable", sensor.getType(),
+                sensorTypeName(sensor), String.valueOf(sensor.getName()));
+            try { out.put("trigger", true); out.put("present", true); }
+            catch (Throwable ignored) { }
+            return out;
+        }
+        if (firedAt[0] > 0) {
+            JSONObject out = readingJson(sensor, new float[0], 0, firedAt[0],
+                System.currentTimeMillis());
+            try { out.put("trigger", true); out.put("fired", true); out.put("present", true); }
+            catch (Throwable ignored) { }
+            return out;
+        }
+        JSONObject out = sensorError("timeout", sensor.getType(), sensorTypeName(sensor),
+            String.valueOf(sensor.getName()));
+        try { out.put("trigger", true); out.put("waiting", true); out.put("present", true); }
+        catch (Throwable ignored) { }
+        return out;
+    }
 
-        JSONObject result = new JSONObject();
-        JSONObject readings = new JSONObject();
-        JSONArray missing = new JSONArray();
-        SensorManager manager = (SensorManager) getSystemService(SENSOR_SERVICE);
-        final Map<Integer, String> handleToKey = new HashMap<Integer, String>();
-        final Map<String, Sensor> keySensor = new HashMap<String, Sensor>();
-        final Map<String, JSONObject> captured = new HashMap<String, JSONObject>();
-        final Set<String> pending = new HashSet<String>();
-        int registered = 0;
-
-        final CountDownLatch[] latchRef = new CountDownLatch[1];
-        final SensorEventListener realListener = new SensorEventListener() {
+    /**
+     * One listener per key, with the key captured in a final local. Keying
+     * events by event.sensor.getId() broke every reading on the Samsung build
+     * where getId() answers 0 for all 35 sensors: every event landed on the
+     * last registered key. The key now comes from the registration, never from
+     * the event, so a shared id cannot collide two keys.
+     */
+    private static SensorEventListener snapshotListener(final String key,
+                                                        final Map<String, JSONObject> captured,
+                                                        final CountDownLatch latch) {
+        return new SensorEventListener() {
             @Override public void onSensorChanged(SensorEvent event) {
-                String key = handleToKey.get(event.sensor.getId());
-                if (key == null) return;
                 JSONObject reading = readingJson(event.sensor,
                     event.values == null ? new float[0] : event.values.clone(),
                     event.accuracy, event.timestamp, System.currentTimeMillis());
@@ -1137,93 +1271,271 @@ public class DeviceService extends Service {
                 synchronized (captured) {
                     if (!captured.containsKey(key)) {
                         captured.put(key, reading);
-                        pending.remove(key);
                         first = true;
                     }
                 }
-                if (first && latchRef[0] != null) latchRef[0].countDown();
+                if (first && latch != null) latch.countDown();
             }
             @Override public void onAccuracyChanged(Sensor s, int a) { }
         };
-        Handler handler = new Handler(Looper.getMainLooper());
+    }
 
-        try {
-            if (manager == null) {
-                for (String key : keys) {
-                    readings.put(key, sensorError("sensor_unavailable", null, null, ""));
-                    missing.put(key);
+    /** A snapshot target: a numeric Android type, a friendly type name or a name. */
+    private static int sensorTypeFromSpec(SensorManager manager, Object raw) {
+        if (raw == null || raw == JSONObject.NULL) return Sensor.TYPE_ALL;
+        if (raw instanceof Number) return ((Number) raw).intValue();
+        String text = String.valueOf(raw).trim();
+        if (text.isEmpty()) return Sensor.TYPE_ALL;
+        try { return Integer.parseInt(text); } catch (NumberFormatException ignored) { }
+        String wanted = normSensorType(text);
+        if (wanted.isEmpty()) return Sensor.TYPE_ALL;
+        // Friendly bridge names first (device_orientation, tilt_detector, ...),
+        // then whatever the platform and the vendor call the same type.
+        for (int type = 0; type <= 40; type++) {
+            if (wanted.equals(normSensorType(sensorTypeName(type)))) return type;
+        }
+        if (manager != null) {
+            List<Sensor> all = manager.getSensorList(Sensor.TYPE_ALL);
+            if (all != null) {
+                for (Sensor s : all) {
+                    if (s == null) continue;
+                    if (wanted.equals(normSensorType(sensorTypeName(s)))) return s.getType();
+                    String platform = "";
+                    try { platform = s.getStringType(); } catch (Throwable ignored) { }
+                    if (wanted.equals(normSensorType(platform))) return s.getType();
                 }
             }
-            else {
-                for (int i = 0; i < keys.length; i++) {
-                    String key = keys[i];
-                    List<Sensor> list = manager.getSensorList(types[i]);
-                    Sensor sensor = list == null || list.isEmpty() ? null : list.get(0);
+        }
+        return Sensor.TYPE_ALL;
+    }
+
+    /**
+     * Fill the (key, type) targets for a snapshot: the default house list, or
+     * the caller's optional keys array of numeric types and/or type names. A
+     * name that matches no type stays in the answer as sensor_unavailable.
+     */
+    private static void snapshotTargets(SensorManager manager, JSONObject args,
+                                        List<String> keys, List<Integer> types) {
+        JSONArray requested = args == null ? null : args.optJSONArray("keys");
+        if (requested == null || requested.length() == 0) {
+            String[] defaultKeys = {
+                "light", "proximity", "pressure", "accelerometer", "linear_acceleration",
+                "gravity", "gyroscope", "rotation_vector", "game_rotation_vector",
+                "magnetic_field", "magnetic_field_uncalibrated", "gyroscope_uncalibrated",
+                "accelerometer_uncalibrated", "orientation", "ambient_temperature",
+                "relative_humidity", "step_counter", "step_detector", "device_orientation",
+                "tilt_detector", "pick_up_gesture", "significant_motion",
+                "geomagnetic_rotation_vector", "stationary_detect", "motion_detect",
+                "pose_6dof", "hinge_angle"
+            };
+            int[] defaultTypes = {
+                Sensor.TYPE_LIGHT, Sensor.TYPE_PROXIMITY, Sensor.TYPE_PRESSURE,
+                Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_LINEAR_ACCELERATION,
+                Sensor.TYPE_GRAVITY, Sensor.TYPE_GYROSCOPE, Sensor.TYPE_ROTATION_VECTOR,
+                Sensor.TYPE_GAME_ROTATION_VECTOR, Sensor.TYPE_MAGNETIC_FIELD,
+                Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED, Sensor.TYPE_GYROSCOPE_UNCALIBRATED,
+                Sensor.TYPE_ACCELEROMETER_UNCALIBRATED, Sensor.TYPE_ORIENTATION,
+                Sensor.TYPE_AMBIENT_TEMPERATURE, Sensor.TYPE_RELATIVE_HUMIDITY,
+                Sensor.TYPE_STEP_COUNTER, Sensor.TYPE_STEP_DETECTOR,
+                JAWN_TYPE_DEVICE_ORIENTATION, JAWN_TYPE_TILT_DETECTOR,
+                JAWN_TYPE_PICK_UP_GESTURE, Sensor.TYPE_SIGNIFICANT_MOTION,
+                Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR, Sensor.TYPE_STATIONARY_DETECT,
+                Sensor.TYPE_MOTION_DETECT, Sensor.TYPE_POSE_6DOF, Sensor.TYPE_HINGE_ANGLE
+            };
+            for (int i = 0; i < defaultKeys.length; i++) {
+                keys.add(defaultKeys[i]);
+                types.add(defaultTypes[i]);
+            }
+            return;
+        }
+        for (int i = 0; i < requested.length(); i++) {
+            Object spec = requested.opt(i);
+            int type = sensorTypeFromSpec(manager, spec);
+            String key = type == Sensor.TYPE_ALL
+                ? normSensorType(spec == null ? "" : String.valueOf(spec))
+                : sensorTypeName(type);
+            if (key.isEmpty()) key = "sensor_" + i;
+            String unique = key;
+            int suffix = 2;
+            while (keys.contains(unique)) unique = key + "_" + (suffix++);
+            keys.add(unique);
+            types.add(type);
+        }
+    }
+
+    private JSONObject sensorSnapshot(JSONObject args) {
+        int timeout = Math.max(500, Math.min(8000, args.optInt("timeout_ms", 2000)));
+        SensorManager manager = (SensorManager) getSystemService(SENSOR_SERVICE);
+
+        final List<String> keys = new ArrayList<String>();
+        final List<Integer> types = new ArrayList<Integer>();
+        snapshotTargets(manager, args, keys, types);
+
+        JSONObject result = new JSONObject();
+        JSONObject readings = new JSONObject();
+        JSONArray missing = new JSONArray();
+        final Map<String, Sensor> keySensor = new HashMap<String, Sensor>();
+        final Map<String, JSONObject> captured = new HashMap<String, JSONObject>();
+        final Map<String, SensorEventListener> listeners = new HashMap<String, SensorEventListener>();
+        final Map<String, TriggerEventListener> triggers = new HashMap<String, TriggerEventListener>();
+        // keySensor holds continuous sensors only, so an armed trigger keeps its
+        // own Sensor: cancelling with a null Sensor throws and would leave the
+        // trigger armed for good.
+        final Map<String, Sensor> triggerSensors = new HashMap<String, Sensor>();
+        int continuous = 0;
+
+        Handler handler = new Handler(Looper.getMainLooper());
+        try {
+            if (manager != null) {
+                for (int i = 0; i < keys.size(); i++) {
+                    String key = keys.get(i);
+                    int type = types.get(i);
+                    Sensor sensor = defaultSensor(manager, type);
                     if (sensor == null) {
-                        readings.put(key, sensorError("sensor_unavailable", types[i],
-                            sensorTypeName(types[i]), ""));
+                        readings.put(key, sensorError("sensor_unavailable",
+                            type == Sensor.TYPE_ALL ? null : Integer.valueOf(type),
+                            type == Sensor.TYPE_ALL ? null : sensorTypeName(type), ""));
                         missing.put(key);
                         continue;
                     }
-                    keySensor.put(key, sensor);
-                    if (needsStepPermission(sensor) && !hasStepPermission()) {
+                    if (sensorPermissionDenied(sensor)) {
+                        String permission = sensorRequiredPermission(sensor.getType());
                         JSONObject denied = sensorError("permission_denied", sensor.getType(),
                             sensorTypeName(sensor), String.valueOf(sensor.getName()));
-                        denied.put("permission", Manifest.permission.ACTIVITY_RECOGNITION);
+                        denied.put("permission", permission);
+                        denied.put("permission_granted", false);
+                        denied.put("reporting_mode",
+                            sensorReportingModeName(sensorReportingMode(sensor)));
                         readings.put(key, denied);
                         missing.put(key);
                         continue;
                     }
-                    handleToKey.put(sensor.getId(), key);
-                    pending.add(key);
-                    registered++;
+                    if (sensorIsTrigger(sensor)) {
+                        // Event-driven: arm it and answer now. Waiting the full
+                        // timeout could never produce a value from a one-shot.
+                        JSONObject waiting = sensorError("waiting", sensor.getType(),
+                            sensorTypeName(sensor), String.valueOf(sensor.getName()));
+                        waiting.put("trigger", true);
+                        waiting.put("waiting", true);
+                        waiting.put("reporting_mode",
+                            sensorReportingModeName(sensorReportingMode(sensor)));
+                        final TriggerEventListener trigger = new TriggerEventListener() {
+                            @Override public void onTrigger(TriggerEvent event) { }
+                        };
+                        boolean armed = false;
+                        try {
+                            armed = manager.requestTriggerSensor(trigger, sensor);
+                        } catch (Throwable t) {
+                            Log.w(LOG_TAG, "sensor.snapshot trigger arm failed for " + key, t);
+                        }
+                        waiting.put("armed", armed);
+                        if (armed) {
+                            triggers.put(key, trigger);
+                            triggerSensors.put(key, sensor);
+                        }
+                        readings.put(key, waiting);
+                        continue;
+                    }
+                    keySensor.put(key, sensor);
+                    continuous++;
                 }
-                CountDownLatch latch = new CountDownLatch(registered);
-                latchRef[0] = latch;
-                for (int i = 0; i < keys.length; i++) {
-                    String key = keys[i];
+
+                CountDownLatch latch = new CountDownLatch(continuous);
+                for (int i = 0; i < keys.size(); i++) {
+                    String key = keys.get(i);
                     Sensor sensor = keySensor.get(key);
-                    if (sensor == null || !pending.contains(key)) continue;
+                    if (sensor == null || readings.has(key)) continue;
+                    SensorEventListener listener = snapshotListener(key, captured, latch);
                     try {
-                        boolean ok = manager.registerListener(realListener, sensor, 20000, handler);
-                        if (!ok) throw new IllegalStateException("registerListener returned false");
+                        if (!manager.registerListener(listener, sensor, 20000, handler)) {
+                            throw new IllegalStateException("registerListener returned false");
+                        }
+                        listeners.put(key, listener);
                     } catch (Throwable t) {
                         Log.w(LOG_TAG, "sensor.snapshot register failed for " + key, t);
-                        synchronized (captured) { pending.remove(key); }
+                        readings.put(key, sensorError("sensor_unavailable", sensor.getType(),
+                            sensorTypeName(sensor), String.valueOf(sensor.getName())));
+                        missing.put(key);
                         latch.countDown();
                     }
                 }
                 try {
-                    latchRef[0].await(timeout, TimeUnit.MILLISECONDS);
+                    latch.await(timeout, TimeUnit.MILLISECONDS);
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
                 }
                 synchronized (captured) {
-                    for (String key : keys) {
+                    for (int i = 0; i < keys.size(); i++) {
+                        String key = keys.get(i);
                         if (readings.has(key)) continue;
+                        JSONObject reading = captured.get(key);
+                        if (reading != null) {
+                            readings.put(key, reading);
+                            continue;
+                        }
                         Sensor sensor = keySensor.get(key);
-                        if (captured.containsKey(key)) {
-                            readings.put(key, captured.get(key));
-                        }
-                        else {
-                            int type = sensor == null ? Sensor.TYPE_ALL : sensor.getType();
-                            String name = sensor == null ? "" : String.valueOf(sensor.getName());
-                            readings.put(key, sensorError("timeout", type,
-                                sensorTypeName(type), name));
-                            missing.put(key);
-                        }
+                        int type = sensor == null ? Sensor.TYPE_ALL : sensor.getType();
+                        readings.put(key, sensorError("timeout", type,
+                            type == Sensor.TYPE_ALL ? "" : sensorTypeName(type),
+                            sensor == null ? "" : String.valueOf(sensor.getName())));
+                        missing.put(key);
                     }
+                }
+            }
+            else {
+                for (int i = 0; i < keys.size(); i++) {
+                    int type = types.get(i);
+                    readings.put(keys.get(i), sensorError("sensor_unavailable",
+                        type == Sensor.TYPE_ALL ? null : Integer.valueOf(type),
+                        type == Sensor.TYPE_ALL ? null : sensorTypeName(type), ""));
+                    missing.put(keys.get(i));
                 }
             }
         } catch (Throwable t) {
             Log.w(LOG_TAG, "sensor.snapshot failed", t);
         } finally {
             if (manager != null) {
-                try { manager.unregisterListener(realListener); } catch (Throwable ignored) { }
+                for (Map.Entry<String, SensorEventListener> entry : listeners.entrySet()) {
+                    Sensor sensor = keySensor.get(entry.getKey());
+                    try {
+                        if (sensor == null) manager.unregisterListener(entry.getValue());
+                        else manager.unregisterListener(entry.getValue(), sensor);
+                    } catch (Throwable ignored) { }
+                }
+                for (Map.Entry<String, TriggerEventListener> entry : triggers.entrySet()) {
+                    Sensor sensor = triggerSensors.get(entry.getKey());
+                    if (sensor == null) continue;
+                    try { manager.cancelTriggerSensor(entry.getValue(), sensor); }
+                    catch (Throwable ignored) { }
+                }
             }
+        }
+
+        // Presence and permission are additive metadata on every key, including
+        // the ones that answered with an error: a person can then tell "the
+        // phone has no barometer" from "the step counter was never granted".
+        JSONArray keyList = new JSONArray();
+        for (int i = 0; i < keys.size(); i++) {
+            String key = keys.get(i);
+            int type = types.get(i);
+            JSONObject reading = readings.optJSONObject(key);
+            if (reading == null) continue;
+            try {
+                keyList.put(key);
+                if (!reading.has("present")) {
+                    reading.put("present", type != Sensor.TYPE_ALL && sensorPresent(manager, type));
+                }
+                if (!reading.has("permission_granted")) {
+                    String permission = sensorRequiredPermission(type);
+                    if (!permission.isEmpty()) {
+                        reading.put("permission_granted", sensorPermissionGranted(permission));
+                    }
+                }
+            } catch (Throwable ignored) { }
         }
         try {
             result.put("captured_at", System.currentTimeMillis());
+            result.put("keys", keyList);
             result.put("readings", readings);
             result.put("missing", missing);
         } catch (Throwable ignored) { }

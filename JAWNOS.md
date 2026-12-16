@@ -1,3 +1,50 @@
+## Sensor bridge: per-key readings, trigger sensors, presence (unreleased, 2026-12-16)
+
+- **Every snapshot key gets its own reading.** `sensorSnapshot()` keyed events
+  by `event.sensor.getId()`, and this Samsung build answers `getId()` = 0 for
+  all 35 sensors, so every event landed on the key registered last
+  (`significant_motion` reported `type_name:"light"` and the other 13 keys timed
+  out). It now registers **one `SensorEventListener` per key** with the key
+  captured in a final local and unregisters each one with its own `Sensor` in
+  `finally`; a shared listener would need an `IdentityHashMap<Sensor,String>`,
+  never a handle map. `handle` stays in `sensor.list` for reference only: rows
+  are told apart by type and name, and `sensor.read` still resolves by numeric
+  type, type name or name substring.
+- **Trigger sensors are armed, not listened to.** Significant motion (17), tilt
+  detector (22), wake/glance/pick-up/wrist-tilt gestures (23/24/25/26) and any
+  sensor reporting `ONE_SHOT`/`SPECIAL_TRIGGER` go through
+  `requestTriggerSensor(TriggerEventListener, Sensor)` and are cancelled in
+  `finally`; step detector (18) stays a listener because it delivers a value
+  per step. `sensor.read` waits at most `timeout_ms` for `onTrigger` and then
+  answers `{error:"timeout", trigger:true, waiting:true, present:true}` (or
+  `trigger_unavailable` if arming fails); `sensor.snapshot` never blocks on
+  them, it arms each one and answers
+  `{error:"waiting", trigger:true, waiting:true, armed:true}` immediately, so a
+  snapshot no longer spends its whole timeout on event-driven sensors.
+- **Presence and permission travel with every answer.** `sensor.list` rows add
+  `permission_granted` (`ACTIVITY_RECOGNITION` for step counter/detector,
+  `BODY_SENSORS` for heart rate), `reporting_mode`
+  (`continuous`/`on_change`/`one_shot`/`special_trigger`) and `trigger`. Every
+  snapshot key carries `present` (sensor-list / `getDefaultSensor` lookup) and,
+  where a runtime permission applies, `permission_granted`, keeping
+  `sensor_unavailable` (absent), `permission_denied` (not granted), `timeout`
+  (present, no event) and `waiting` (present trigger) distinct. Trigger keys are
+  not listed in `missing`; they are present.
+- **Wider default key list, and a caller's own.** The default snapshot keeps the
+  existing house sensors and adds ambient temperature (13), relative humidity
+  (12), step detector (18), magnetic field / gyroscope / accelerometer
+  uncalibrated (14/16/35), orientation (3), geomagnetic rotation vector (20),
+  stationary detect (29), motion detect (30), pose 6DoF (28) and hinge angle
+  (36); an absent one answers `sensor_unavailable`. `sensor.snapshot` also takes
+  an optional `keys` array of numeric types and/or type names and answers with a
+  `keys` array of the keys it used. Every previous field and error value stays;
+  the new ones are additive.
+- **`permissions.open`.** Dispatch adds `permissions.open` (alias
+  `app.permissions`), which starts the existing `JawnPermissionsActivity` with
+  `FLAG_ACTIVITY_NEW_TASK` and answers `{opened:true}` or
+  `{opened:false, error}` - the Configure page uses it to send a person to the
+  `ACTIVITY_RECOGNITION` grant. No new activity was added.
+
 ## Motion-gated GPS and early wake release (build 1484, 2026-12-16)
 
 - **Resting GPS only powers up when the phone moved or the fix is old.**
