@@ -11,6 +11,9 @@ import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
 /**
  * The foreground service Android 14+ requires behind a MediaProjection:
  * since API 34, getMediaProjection()/createVirtualDisplay() throw a
@@ -32,6 +35,14 @@ public final class JawnCaptureService extends Service {
     private static final int NOTIFICATION_ID = 0x4A43;
 
     private static volatile Context appContext;
+    /* startForegroundService() is asynchronous: the service's onCreate
+       (and startForeground) runs later on the main thread, while the
+       consent activity's onActivityResult returns immediately. The
+       projection may only be touched once the FGS is actually in the
+       foreground, so start() arms this latch and the grant path awaits
+       it off the main thread. */
+    private static volatile CountDownLatch readyLatch;
+    private static volatile boolean foregroundReady;
 
     /** Start the mediaProjection FGS. Returns false when it could not be
      *  started (caller must then fail the capture, not proceed). */
@@ -39,6 +50,8 @@ public final class JawnCaptureService extends Service {
         if (context == null) { return false; }
         try {
             appContext = context.getApplicationContext();
+            foregroundReady = false;
+            readyLatch = new CountDownLatch(1);
             Intent intent = new Intent(appContext, JawnCaptureService.class);
             if (Build.VERSION.SDK_INT >= 26) {
                 appContext.startForegroundService(intent);
@@ -48,8 +61,25 @@ public final class JawnCaptureService extends Service {
             return true;
         } catch (Throwable t) {
             JawnLog.append("screen capture: mediaProjection FGS start failed: " + t);
+            CountDownLatch l = readyLatch;
+            if (l != null) { l.countDown(); }
             return false;
         }
+    }
+
+    /** Wait (off the main thread) until startForeground has completed.
+     *  True when the FGS is in the foreground and the projection is safe
+     *  to open. */
+    public static boolean awaitReady(long timeoutMs) {
+        CountDownLatch l = readyLatch;
+        if (l == null) { return false; }
+        try {
+            if (!l.await(timeoutMs, TimeUnit.MILLISECONDS)) { return false; }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return foregroundReady;
     }
 
     /** Stop the FGS (stopping it also ends any live projection). */
@@ -88,9 +118,14 @@ public final class JawnCaptureService extends Service {
             // started on API 34+, where the mediaProjection type exists.
             startForeground(NOTIFICATION_ID, n,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            foregroundReady = true;
             JawnLog.append("screen capture: mediaProjection FGS running");
         } catch (Throwable t) {
             JawnLog.append("screen capture: mediaProjection FGS failed: " + t);
+            foregroundReady = false;
+        } finally {
+            CountDownLatch l = readyLatch;
+            if (l != null) { l.countDown(); }
         }
     }
 

@@ -29,7 +29,11 @@
   assistant settings gear lands on the dashboard via
   `JawnAssistantSettingsActivity`; and a "Jawn circle" Quick Settings
   tile (`JawnCircleTileService`, added by the user to the QS panel)
-  opens the circle surface over any app. The assist chain itself
+  opens the circle surface over any app. The FGS start is async, so the
+  grant path now awaits startForeground off the main thread before
+  getMediaProjection; and each frame ends its projection/FGS after
+  delivery (one capture, one consent) instead of leaving the ongoing
+  notification up. The assist chain itself
   (KEYCODE_ASSIST → session → activity → Guide conversation) verified
   working on the S24 FE; Samsung supplies no screenshot to the session.
 

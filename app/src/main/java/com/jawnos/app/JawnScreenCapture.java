@@ -31,9 +31,10 @@ import java.util.concurrent.TimeUnit;
  * One-frame screen capture through MediaProjection: the real-screen
  * counterpart to the WebView.draw snapshot in JawnCompanionOverlay
  * (circleSnapshotBase64), which can only see the manager page itself.
- * The first call asks the user for consent (through
- * JawnCapturePermissionActivity); the granted projection is then cached
- * and reused by later calls until release() or the system stops it.
+ * Each call asks the user for consent (through
+ * JawnCapturePermissionActivity), takes one frame, and then ends the
+ * projection (and on API 34+ the mediaProjection foreground service it
+ * needed) — one capture, one consent.
  *
  * Contract: capture() invokes the callback exactly once, always on the
  * main thread, with a Bitmap the caller owns (and must recycle) or with
@@ -50,12 +51,9 @@ import java.util.concurrent.TimeUnit;
  *   trampoline may still fail, and the callback gets null.
  * - Android 14 (API 34) tightened MediaProjection consent: the user now
  *   picks whole-screen / single-app / single-window, consent is expected
- *   per capture session rather than forever, and on some builds a token
- *   can build a virtual display only once. This class still caches and
- *   reuses the projection (hasProjection()), registers the projection
- *   callback before any virtual display is created, and clears all
- *   cached state from onStop(); if a reuse attempt fails anyway, the
- *   dead projection is dropped so the next capture() re-asks consent.
+ *   per capture session rather than forever. This class registers the
+ *   projection callback before any virtual display is created, releases
+ *   the projection after each frame, and clears all state from onStop().
  * - The default whole-screen consent intent is used
  *   (createScreenCaptureIntent()); the Android 14 user-choice config
  *   (MediaProjectionConfig.createConfigForUserChoice) is not used in v1.
@@ -199,10 +197,9 @@ public final class JawnScreenCapture {
         }
     }
 
-    /** True while a granted projection is cached (consent given, not yet
-     *  released by release() and not stopped by the system). This does
-     *  not guarantee a frame: a single-use token may still fail on the
-     *  next capture, which then falls back to asking again next time. */
+    /** True while a projection is live (consent given, frame not yet
+     *  taken). Because a frame ends its projection, this is only true
+     *  during an in-flight capture. */
     public static boolean hasProjection() {
         synchronized (LOCK) {
             return projection != null;
@@ -282,6 +279,74 @@ public final class JawnScreenCapture {
             }
             return;
         }
+        if (Build.VERSION.SDK_INT >= 34) {
+            /* Android 14+: a mediaProjection foreground service must be
+               IN THE FOREGROUND before the projection is touched, or
+               getMediaProjection throws SecurityException (verified on
+               the S24 FE). Consent has arrived, which is exactly when
+               the type may start. startForegroundService is async, so
+               wait for the service's startForeground off the main
+               thread, then continue the grant on the main thread. */
+            if (!JawnCaptureService.start(appContext)) {
+                failPending(cb);
+                return;
+            }
+            final Callback fcb = cb;
+            final Context fctx = appContext;
+            final WeakReference<Activity> fref = activityRef;
+            final Metrics fmetrics = metrics;
+            final int fres = resultCode;
+            final Intent fdata = data;
+            Thread waiter = new Thread(new Runnable() {
+                @Override public void run() {
+                    final boolean ready = JawnCaptureService.awaitReady(4000L);
+                    MAIN.post(new Runnable() {
+                        @Override public void run() {
+                            if (!ready) {
+                                JawnLog.append("screen capture: mediaProjection FGS never became foreground");
+                                JawnCaptureService.stopAny();
+                                failPending(fcb);
+                                return;
+                            }
+                            completeGrant(fres, fdata, fcb, fctx, fref, fmetrics);
+                        }
+                    });
+                }
+            }, "JawnCaptureFgsWait");
+            waiter.start();
+            return;
+        }
+        completeGrant(resultCode, data, cb, appContext, activityRef, metrics);
+    }
+
+    /* Clear the pending slot (when this callback still owns it) and
+       answer null. Used by every failure path after consent. */
+    private static void failPending(Callback cb) {
+        boolean owned = false;
+        synchronized (LOCK) {
+            if (pendingCallback == cb) {
+                clearPendingLocked();
+                owned = true;
+            }
+        }
+        /* Not owned means release() already answered cb with null. */
+        if (owned) { deliver(cb, null); }
+    }
+
+    /* The grant half of onPermissionResult, on the main thread once the
+       FGS (if any) is in the foreground. */
+    private static void completeGrant(int resultCode, Intent data, Callback cb,
+                                      Context appContext,
+                                      WeakReference<Activity> activityRef,
+                                      Metrics metrics) {
+        boolean stillPending;
+        synchronized (LOCK) { stillPending = pendingCallback == cb; }
+        if (!stillPending) {
+            /* release() raced the consent and already answered cb with
+               null; do not resurrect a released capture. */
+            JawnLog.append("screen capture: consent raced release; dropped");
+            return;
+        }
         /* The screen may have rotated under the consent dialog:
            re-snapshot from the calling activity when it is still there. */
         Activity activity = activityRef == null ? null : activityRef.get();
@@ -292,13 +357,6 @@ public final class JawnScreenCapture {
         MediaProjection proj;
         MediaProjection.Callback pcb;
         try {
-            /* Android 14+: a mediaProjection foreground service must be
-               running before the projection is touched, or this throws
-               SecurityException (verified on the S24 FE). Consent has
-               arrived by now, which is exactly when the type may start. */
-            if (Build.VERSION.SDK_INT >= 34 && !JawnCaptureService.start(appContext)) {
-                throw new IllegalStateException("mediaProjection FGS did not start");
-            }
             MediaProjectionManager manager = (MediaProjectionManager)
                 appContext.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             if (manager == null) { throw new IllegalStateException("no projection manager"); }
@@ -308,15 +366,8 @@ public final class JawnScreenCapture {
             proj.registerCallback(pcb, MAIN);
         } catch (Throwable t) {
             JawnLog.append("screen capture: consent unusable: " + t);
-            boolean owned = false;
-            synchronized (LOCK) {
-                if (pendingCallback == cb) {
-                    clearPendingLocked();
-                    owned = true;
-                }
-            }
-            /* Not owned means release() already answered cb with null. */
-            if (owned) { deliver(cb, null); }
+            JawnCaptureService.stopAny();
+            failPending(cb);
             return;
         }
         boolean raced = false;
@@ -332,6 +383,7 @@ public final class JawnScreenCapture {
         }
         if (raced) {
             stopProjection(proj, pcb);
+            JawnCaptureService.stopAny();
             JawnLog.append("screen capture: consent raced release; dropped");
             return;
         }
@@ -496,10 +548,12 @@ public final class JawnScreenCapture {
             synchronized (task) { task.finished = true; }
             synchronized (LOCK) {
                 if (activeTask == task) { activeTask = null; }
-                if (!vdCreated && projection == task.projection) {
-                    /* The token never built a virtual display (spent
-                       single-use grant, stopped projection, ...):
-                       forget it so the next capture() re-asks. */
+                /* One capture, one consent: end the projection after the
+                   frame and stop the mediaProjection FGS with it. Android
+                   14+ expects consent per session anyway, and leaving the
+                   FGS up would keep a "jawn is capturing" notification on
+                   the shade after the look is done. */
+                if (projection == task.projection) {
                     deadProjection = projection;
                     deadCallback = projectionCallback;
                     projection = null;
