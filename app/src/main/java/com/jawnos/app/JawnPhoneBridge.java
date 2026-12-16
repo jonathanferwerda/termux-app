@@ -50,6 +50,8 @@ public class JawnPhoneBridge {
     private static final String FACTS = "facts";
     private static final String CALLS = "blocked_calls";
     private static final String CALLS_LOG = "calls";
+    /** Serializes the calls queue between recordCall, takeCalls and requeue. */
+    private static final Object CALLS_LOCK = new Object();
 
     /** The gateway adapter's name when the house did not name one. */
     private static final String DEFAULT_GATEWAY_BLUETOOTH = "jawn-gateway";
@@ -438,9 +440,12 @@ public class JawnPhoneBridge {
     @JavascriptInterface
     public String takeCalls() {
         try {
-            String calls = prefs().getString(CALLS_LOG, "[]");
-            prefs().edit().putString(CALLS_LOG, "[]").apply();
-            return calls == null || calls.isEmpty() ? "[]" : calls;
+            synchronized (CALLS_LOCK) {
+                SharedPreferences p = prefs();
+                String calls = p.getString(CALLS_LOG, "[]");
+                p.edit().putString(CALLS_LOG, "[]").apply();
+                return calls == null || calls.isEmpty() ? "[]" : calls;
+            }
         } catch (Throwable t) { return "[]"; }
     }
 
@@ -460,22 +465,120 @@ public class JawnPhoneBridge {
                                   long started, long ended, boolean answered, boolean screened,
                                   String gateway) {
         String want = lastTen(number);
-        if (want.isEmpty()) return;
+        if (want.isEmpty() || context == null) return;
+        final Context app = context.getApplicationContext();
+        final String dir = direction == null ? "incoming" : direction;
+        final String gw = gateway == null ? "" : gateway.trim();
+        final JSONObject call = new JSONObject();
         try {
-            SharedPreferences p = prefsOf(context);
-            String raw = p.getString(CALLS_LOG, "[]");
-            JSONArray list = new JSONArray(raw == null || raw.isEmpty() ? "[]" : raw);
-            JSONObject call = new JSONObject();
             call.put("number", want);
-            call.put("direction", direction == null ? "incoming" : direction);
+            call.put("direction", dir);
             call.put("started", started);
             call.put("ended", ended);
             call.put("answered", answered);
             if (screened) call.put("screened", true);
-            if (gateway != null && !gateway.trim().isEmpty()) call.put("gateway", gateway.trim());
-            list.put(call);
-            p.edit().putString(CALLS_LOG, list.toString()).apply();
-        } catch (Throwable ignored) { }
+            if (!gw.isEmpty()) call.put("gateway", gw);
+        } catch (Throwable t) {
+            JawnLog.append("call: could not build the record: " + t);
+            return;
+        }
+        try {
+            SharedPreferences p = prefsOf(app);
+            synchronized (CALLS_LOCK) {
+                String raw = p.getString(CALLS_LOG, "[]");
+                JSONArray list = new JSONArray(raw == null || raw.isEmpty() ? "[]" : raw);
+                list.put(call);
+                p.edit().putString(CALLS_LOG, list.toString()).apply();
+                // Detach this record before the native post so the page's
+                // takeCalls() fallback cannot also file the same call.
+                list.remove(list.length() - 1);
+                p.edit().putString(CALLS_LOG, list.toString()).apply();
+            }
+        } catch (Throwable t) {
+            JawnLog.append("call: could not queue the record: " + t);
+        }
+        postCallRecord(app, want, dir, started, ended, answered, gw, call);
+    }
+
+    /**
+     * File a finished call natively via POST /manager/phone/call. If the house
+     * does not accept it, put the record back on CALLS_LOG for the Phone page's
+     * takeCalls() fallback.
+     */
+    private static void postCallRecord(final Context app, final String number,
+                                       final String direction, final long started,
+                                       final long ended, final boolean answered,
+                                       final String gateway, final JSONObject record) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                int port = JawnLauncher.getJawnPort(app);
+                String origin = "https://" + JawnLauncher.managerHost(app) + ":" + port;
+                HttpURLConnection conn = null;
+                boolean ok = false;
+                try {
+                    String body = "event=log&timestamp=" + ended
+                            + "&number=" + Uri.encode(number == null ? "" : number)
+                            + "&direction=" + Uri.encode(direction == null ? "incoming" : direction)
+                            + "&started=" + started
+                            + "&ended=" + ended
+                            + "&answered=" + (answered ? "yes" : "no")
+                            + "&gateway=" + Uri.encode(gateway == null ? "" : gateway);
+                    byte[] bytes = body.getBytes("UTF-8");
+                    conn = (HttpURLConnection) new URL(origin + "/manager/phone/call").openConnection();
+                    trustHouse(conn);
+                    conn.setConnectTimeout(2000);
+                    conn.setReadTimeout(6000);
+                    conn.setRequestMethod("POST");
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                    conn.setFixedLengthStreamingMode(bytes.length);
+                    String cookie = presidentCookie(app, origin, port);
+                    if (cookie != null && !cookie.isEmpty()) {
+                        conn.setRequestProperty("Cookie", cookie);
+                    }
+                    OutputStream out = conn.getOutputStream();
+                    try { out.write(bytes); } finally { out.close(); }
+                    int code = conn.getResponseCode();
+                    if (code != 200) {
+                        JawnLog.append("call: file answered " + code);
+                    } else {
+                        String reply = readQuietly(conn.getInputStream());
+                        boolean refused = false;
+                        if (reply != null) {
+                            try {
+                                JSONObject json = new JSONObject(reply);
+                                if (json.has("ok") && json.optInt("ok", 1) == 0) refused = true;
+                            } catch (Throwable ignored) { }
+                        }
+                        if (refused) {
+                            JawnLog.append("call: house refused the record: " + reply);
+                        } else {
+                            ok = true;
+                        }
+                    }
+                } catch (Throwable t) {
+                    JawnLog.append("call: could not file the finished call: " + t);
+                } finally {
+                    if (conn != null) { try { conn.disconnect(); } catch (Throwable ignored) { } }
+                }
+                if (!ok) requeueCall(app, record);
+            }
+        }, "jawn-call-log").start();
+    }
+
+    private static void requeueCall(Context context, JSONObject call) {
+        if (context == null || call == null) return;
+        try {
+            SharedPreferences p = prefsOf(context);
+            synchronized (CALLS_LOCK) {
+                String raw = p.getString(CALLS_LOG, "[]");
+                JSONArray list = new JSONArray(raw == null || raw.isEmpty() ? "[]" : raw);
+                list.put(call);
+                p.edit().putString(CALLS_LOG, list.toString()).apply();
+            }
+        } catch (Throwable t) {
+            JawnLog.append("call: could not requeue the record: " + t);
+        }
     }
 
     /** Remember a refused call, so the page can file it once it is open again. */
@@ -693,14 +796,16 @@ public class JawnPhoneBridge {
      * cannot land.
      */
     public static void notifyHouse(Context context, String kind) {
+        if (context == null) return;
         final Context app = context.getApplicationContext();
-        final String which = "mms".equals(kind) ? "mms" : "sms";
+        final String route = "mms".equals(kind) ? "mms_list_check"
+                : "notification".equals(kind) ? "notification_check" : "sms_list_check";
         new Thread(() -> {
             HttpURLConnection conn = null;
             try {
                 int port = JawnLauncher.getJawnPort(app);
                 String origin = "https://" + JawnLauncher.managerHost(app) + ":" + port;
-                conn = (HttpURLConnection) new URL(origin + "/manager/configure/" + which + "_list_check").openConnection();
+                conn = (HttpURLConnection) new URL(origin + "/manager/configure/" + route).openConnection();
                 trustHouse(conn);
                 conn.setConnectTimeout(2000);
                 conn.setReadTimeout(8000);
@@ -711,14 +816,108 @@ public class JawnPhoneBridge {
                 }
                 int code = conn.getResponseCode();
                 if (code != 200) {
-                    JawnLog.append("message check (" + which + ") answered " + code);
+                    JawnLog.append("message check (" + route + ") answered " + code);
                 }
             } catch (Throwable t) {
-                JawnLog.append("message check (" + which + ") failed: " + t);
+                JawnLog.append("message check (" + route + ") failed: " + t);
             } finally {
                 if (conn != null) { try { conn.disconnect(); } catch (Throwable ignored) { } }
             }
         }, "jawn-message-check").start();
+    }
+
+    /**
+     * POST an appointment write to /manager/appointment/writer with the house's
+     * session cookie. Blocks for up to the read timeout, so call it from a
+     * worker thread. Returns true when the house accepted the write.
+     */
+    public static boolean postAppointment(Context context, JSONObject fields) {
+        if (context == null || fields == null) return false;
+        Context app = context.getApplicationContext();
+        int port = JawnLauncher.getJawnPort(app);
+        String origin = "https://" + JawnLauncher.managerHost(app) + ":" + port;
+        HttpURLConnection conn = null;
+        try {
+            byte[] bytes = encodeForm(fields).getBytes("UTF-8");
+            conn = (HttpURLConnection) new URL(origin + "/manager/appointment/writer").openConnection();
+            trustHouse(conn);
+            conn.setConnectTimeout(2000);
+            conn.setReadTimeout(6000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+            conn.setFixedLengthStreamingMode(bytes.length);
+            String cookie = presidentCookie(app, origin, port);
+            if (cookie != null && !cookie.isEmpty()) {
+                conn.setRequestProperty("Cookie", cookie);
+            }
+            OutputStream out = conn.getOutputStream();
+            try { out.write(bytes); } finally { out.close(); }
+            int code = conn.getResponseCode();
+            if (code != 200) {
+                JawnLog.append("appointment: writer answered " + code);
+                return false;
+            }
+            String reply = readQuietly(conn.getInputStream());
+            if (reply != null) {
+                try {
+                    JSONObject json = new JSONObject(reply);
+                    if (json.has("ok") && json.optInt("ok", 1) == 0) {
+                        JawnLog.append("appointment: writer refused: "
+                                + json.optString("error", reply));
+                        return false;
+                    }
+                } catch (Throwable ignored) { }
+            }
+            return true;
+        } catch (Throwable t) {
+            JawnLog.append("appointment: writer failed: " + t);
+            return false;
+        } finally {
+            if (conn != null) { try { conn.disconnect(); } catch (Throwable ignored) { } }
+        }
+    }
+
+    /** URL-encode a flat JSON object as an application/x-www-form-urlencoded body. */
+    private static String encodeForm(JSONObject fields) {
+        StringBuilder body = new StringBuilder();
+        Iterator<String> keys = fields.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (key == null || key.isEmpty()) continue;
+            Object value = fields.opt(key);
+            String text = value == null || value == JSONObject.NULL
+                    ? "" : String.valueOf(value);
+            if (body.length() > 0) body.append('&');
+            body.append(Uri.encode(key)).append('=').append(Uri.encode(text));
+        }
+        return body.toString();
+    }
+
+    /**
+     * window.JawnPhone.appointment(json): accept a flat appointment write from
+     * the page and post it from a worker thread.
+     */
+    @JavascriptInterface
+    public String appointment(String json) {
+        if (json == null || json.trim().isEmpty()) return "empty";
+        final JSONObject fields;
+        try {
+            fields = new JSONObject(json);
+        } catch (Throwable t) {
+            return "bad json";
+        }
+        if (fields.length() == 0) return "empty";
+        final Context app = context.getApplicationContext();
+        try {
+            new Thread(new Runnable() {
+                @Override public void run() { postAppointment(app, fields); }
+            }, "jawn-appointment").start();
+        } catch (Throwable t) {
+            JawnLog.append("appointment: worker failed: " + t);
+            return "error";
+        }
+        return "ok";
     }
 
     /**

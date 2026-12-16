@@ -1,3 +1,31 @@
+## Realtime phone notification filing, native call records, Budget share target (unreleased, 2026-12-16)
+
+- **Notifications ask the house immediately.** `JawnNotificationListener`
+  overrides `onNotificationPosted` (both signatures), skips our own package
+  (`com.jawnos`), and debounces bursts on the main looper (1.5 s trailing) into
+  one `JawnPhoneBridge.notifyHouse(app, "notification")` call.
+  `notifyHouse` now maps `mms` -> `mms_list_check`, `notification` ->
+  `notification_check`, else `sms_list_check`, keeping the president cookie,
+  `trustHouse` TLS handling, worker thread and failure logging.
+- **Finished calls file natively, without double-filing.** `JawnPhoneBridge`
+  adds authenticated `postAppointment(Context, JSONObject)` (form-urlencoded
+  POST to `/manager/appointment/writer`, 2 s connect / 6 s read, `trustHouse`
+  + `presidentCookie`, errors via `JawnLog.append`) and JS bridge
+  `JawnPhone.appointment(json)` returning `"ok"` when queued on a worker or a
+  short error. `recordCall(... gateway)` still persists into `CALLS_LOG`, then
+  atomically (under a shared `CALLS_LOCK` also used by `takeCalls`) detaches
+  the record and POSTs `/manager/phone/call` with `event=log`, `timestamp`,
+  `number`, `direction`, `started`, `ended`, `answered=yes|no`, `gateway`;
+  on failure, non-200 or JSON `{ok:0}` it is re-appended to `CALLS_LOG` for the
+  Phone page fallback. `notifyRing` is unchanged.
+- **Share target stages files for Budget.** New exported translucent
+  `JawnShareActivity` (`SEND` / `SEND_MULTIPLE` for PDF, CSV, plain text,
+  `video/*`, octet-stream; label "JawnOS Budget") reads `EXTRA_STREAM`
+  (single, list, ClipData fallback) or `EXTRA_TEXT`, sanitizes names, prefixes
+  `<epoch>-`, copies into `files/home/.jawn/share_inbox` (max 5 files, 200 MB
+  each; text capped 1 MB) on a worker thread, then opens `JawnAppActivity`
+  with `EXTRA_APP="budget"`. No version bump or APK build yet.
+
 ## Circle-to-look prefers accessibility text (build 1480, 2026-12-16)
 
 - **Circled regions read the accessibility tree first.** When
