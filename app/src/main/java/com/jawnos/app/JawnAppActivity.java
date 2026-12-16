@@ -137,6 +137,10 @@ public class JawnAppActivity extends Activity {
     private JawnNfcBridge nfc;
     private JawnCamera camera;
     private JawnContactsBridge contacts;
+    private JawnSensors sensors;
+    /** The page had the compass running when this activity paused; the next
+     *  resume puts it back, so a page that started it never loses it. */
+    private boolean sensorsWanted;
     private JawnSpeech speech;
     private JawnRecorder recorder;
     private boolean pendingLocationStart;
@@ -290,6 +294,10 @@ public class JawnAppActivity extends Activity {
         // No external page can replace the house here (HouseClient sends those
         // to another app), so the bridge stays on for the life of the view.
         web.addJavascriptInterface(new JawnNetwork(this, () -> true), "JawnNetwork");
+        // The Travel compass reads the rotation vector here at 50 Hz instead of
+        // polling the manager for a heading only this device can measure.
+        sensors = new JawnSensors(this);
+        web.addJavascriptInterface(sensors, "JawnSensors");
 
         root.addView(web, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
@@ -580,6 +588,7 @@ public class JawnAppActivity extends Activity {
         }
         if (nfc != null) nfc.onResume();
         if (contacts != null) contacts.onResume();
+        if (sensorsWanted && sensors != null) sensors.start();
     }
 
     @Override
@@ -597,6 +606,10 @@ public class JawnAppActivity extends Activity {
         }
         if (nfc != null) nfc.onPause();
         if (contacts != null) contacts.onPause();
+        if (sensors != null) {
+            sensorsWanted = sensors.running();
+            sensors.stop();
+        }
         try {
             CookieManager.getInstance().flush();
         } catch (Throwable ignored) {
@@ -666,6 +679,10 @@ public class JawnAppActivity extends Activity {
         if (speech != null) {
             speech.destroy();
             speech = null;
+        }
+        if (sensors != null) {
+            sensors.destroy();
+            sensors = null;
         }
         if (web != null) {
             try {
