@@ -17,9 +17,12 @@ worktrees live in `~/jawnos-app/worktrees/`; `git worktree list` shows the
 current ones). Work in it, commit on `agent/<task>`, then land the branch onto
 `jawnos` in the primary checkout before building: `app_build.pl` builds from
 `~/jawnos-app/termux-app`, so an unlanded worktree change never reaches an APK.
-After landing onto `jawnos`, refresh the semantic index before the next task:
-`perl scripts/code_index.pl --build --if-due --quiet`. The same rule applies in the sibling forks (`termux-api`,
-`termux-am-library`), which carry stub `AGENTS.md`s saying so.
+The index follows the build: `app_build.pl` runs the app's own
+`scripts/code_index.pl --build --if-due --quiet` after staging, so an APK
+change needs nothing more. A script/docs-only change and a by-hand `gradlew`
+build do not run `app_build.pl` — refresh the index after those. The same rule
+applies in the sibling forks (`termux-api`, `termux-am-library`), which carry
+stub `AGENTS.md`s saying so.
 
 ## Look it up — do not grep for it
 
@@ -39,8 +42,9 @@ The Android counterpart of `~/jawnos/scripts/where.pl` + `code_index.pl`
   every checkout and worktree (machine-local, gitignored, never commit it):
   `--build` (incremental, re-embeds only changed chunks), `--if-due` (rebuild
   only when a fork's HEAD moved or a checkout is dirty), `--report`, `--json`.
-  After landing onto `jawnos`, run `--build --if-due --quiet`; a query against
-  a stale index warns on stderr.
+  `app_build.pl` runs this after staging an APK; run it by hand after a
+  script/docs-only change or a by-hand gradle build. A query against a stale
+  index warns on stderr.
   `--fake-embed` builds deterministic offline vectors for tests
   (`scripts/t/app-locators.t`) — never query a fake index as if semantic.
 
