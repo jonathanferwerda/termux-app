@@ -31,7 +31,6 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -1321,32 +1320,21 @@ public class JawnWebViewActivity extends Activity {
     private void immersive() {
         // The admin panel's "Show the status and navigation bars" option keeps
         // the clock/battery/notification bar and the home/back buttons on
-        // screen; otherwise the view fills the screen. The modern insets
-        // controller drives both directions: the legacy visibility flags
-        // alone stopped taking effect (the toggle became a no-op in both
-        // directions once the window mode changed).
-        try {
-            View decor = getWindow().getDecorView();
-            WindowInsetsControllerCompat ctl =
-                WindowCompat.getInsetsController(getWindow(), decor);
-            if (JawnLauncher.areSystemBarsShown(this)) {
-                ctl.setSystemBarsBehavior(
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_BARS_BY_TOUCH);
-                ctl.show(WindowInsetsCompat.Type.systemBars());
-                decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
-            } else {
-                ctl.setSystemBarsBehavior(
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                ctl.hide(WindowInsetsCompat.Type.systemBars());
-                decor.setSystemUiVisibility(
-                      View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    | View.SYSTEM_UI_FLAG_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-            }
-        } catch (Throwable ignored) { }
+        // screen; otherwise the view fills the screen. Legacy visibility
+        // flags only: mixing in the modern insets controller here made the
+        // two fight (nav hid, status stayed). With decorFits=false (above)
+        // the legacy flags drive both directions as they always have.
+        if (JawnLauncher.areSystemBarsShown(this)) {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(
+                  View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        }
         // Regaining focus (returning from the permission screen, the tailnet
         // login, ...) can deliver a transient zero-inset pass; ask again so the
         // bars/cutout padding is never left at zero while the bars are shown.
