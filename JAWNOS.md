@@ -1,3 +1,17 @@
+## Geofence hints through the official API (build 1487, 2026-12-16)
+
+- **`GeofencingClient`, not `addProximityAlert`.** The 1486 hint used the
+  platform's deprecated proximity-alert entry point. `JawnGeofenceManager` now
+  registers the saved-place circles with Play Services `GeofencingClient`
+  (ENTER/EXIT, two-minute notification responsiveness, the 100-fence cap) and
+  skips the hint entirely when Google Play services is unavailable
+  (`GoogleApiAvailability`), when `ACCESS_FINE_LOCATION` or
+  `ACCESS_BACKGROUND_LOCATION` is missing, or below API 29. The hint remains a
+  trigger only: `JawnGeofenceReceiver` reads `GeofencingEvent` and asks for one
+  real GPS fix, and the server still requires `provider:"gps"`. The server's
+  `gps_hold` is the fallback, so a device with no Play services loses the early
+  wake, not the place or the battery saving.
+
 ## Hold-aware GPS beats and saved-place wake hints (build 1486, 2026-12-16)
 
 - **A server hold can absorb motion the last fix already covers.** The Perl tree

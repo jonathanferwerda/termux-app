@@ -3,9 +3,11 @@ package com.jawnos.app;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.location.LocationManager;
 import android.os.SystemClock;
 import android.util.Log;
+
+import com.google.android.gms.location.Geofence;
+import com.google.android.gms.location.GeofencingEvent;
 
 /**
  * A saved place was entered or left. This is only a trigger: it asks
@@ -25,8 +27,17 @@ public class JawnGeofenceReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (intent == null) return;
-        String action = intent.getAction();
-        if (action != null && !JawnGeofenceManager.ACTION_GEOFENCE.equals(action)) return;
+        GeofencingEvent event = GeofencingEvent.fromIntent(intent);
+        if (event == null) return;
+        if (event.hasError()) {
+            Log.w(TAG, "geofence event error: " + event.getErrorCode());
+            return;
+        }
+        int transition = event.getGeofenceTransition();
+        if (transition != Geofence.GEOFENCE_TRANSITION_ENTER
+                && transition != Geofence.GEOFENCE_TRANSITION_EXIT) {
+            return;
+        }
         if (!JawnLocationService.isEnabled(context)) {
             Log.i(TAG, "geofence event ignored: location is off");
             return;
@@ -40,9 +51,8 @@ public class JawnGeofenceReceiver extends BroadcastReceiver {
         }
         if (!sample) return;
 
-        String key = intent.getStringExtra(JawnGeofenceManager.EXTRA_KEY);
-        boolean entering = intent.getBooleanExtra(LocationManager.KEY_PROXIMITY_ENTERING, true);
-        Log.i(TAG, "geofence " + (entering ? "enter " : "exit ") + key
+        Log.i(TAG, "geofence "
+                + (transition == Geofence.GEOFENCE_TRANSITION_ENTER ? "enter" : "exit")
                 + ": requesting one GPS fix");
         try {
             JawnLocationService.sample(context);
