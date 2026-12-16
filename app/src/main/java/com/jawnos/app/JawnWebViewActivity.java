@@ -244,39 +244,6 @@ public class JawnWebViewActivity extends Activity {
                 return insets;
             });
         } catch (Throwable ignored) { }
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            try {
-                getWindow().getDecorView().setWindowInsetsAnimationCallback(
-                    new android.view.WindowInsetsAnimation.Callback(
-                        android.view.WindowInsetsAnimation.Callback.DISPATCH_MODE_STOP) {
-                        @Override
-                        public android.view.WindowInsets onProgress(
-                                android.view.WindowInsets insets,
-                                java.util.List<android.view.WindowInsetsAnimation> running) {
-                            try {
-                                int ign = insets.getInsetsIgnoringVisibility(
-                                    android.view.WindowInsets.Type.ime()).bottom;
-                                JawnCompanionOverlay.onManagerIme(ign);
-                            } catch (Throwable ignored) { }
-                            return insets;
-                        }
-
-                        @Override
-                        public void onEnd(android.view.WindowInsetsAnimation animation) {
-                            try {
-                                android.view.WindowInsets end =
-                                    getWindow().getDecorView().getRootWindowInsets();
-                                int ime = 0;
-                                if (end != null) {
-                                    ime = end.isVisible(android.view.WindowInsets.Type.ime())
-                                        ? end.getInsets(android.view.WindowInsets.Type.ime()).bottom : 0;
-                                }
-                                JawnCompanionOverlay.onManagerIme(ime);
-                            } catch (Throwable ignored) { }
-                        }
-                    });
-            } catch (Throwable ignored) { }
-        }
 
         // The manager UI is static while it idles; a 120 Hz panel redrawing
         // it 120 times a second is battery and heat for no visible gain.

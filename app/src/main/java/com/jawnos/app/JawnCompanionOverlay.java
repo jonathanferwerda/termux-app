@@ -254,6 +254,55 @@ public final class JawnCompanionOverlay {
        driven by polling the metrics/bubble IME heights and forwarding
        changes. Runs only while the face is shown. */
     private static int lastPolledIme = -1;
+    private static int lastAnimIme;
+    /** A closing IME animation ended: the keyboard was dismissed (chevron
+     *  or back) while the field keeps focus, so the poll's IMM estimate
+     *  must not re-dodge him until the keyboard next opens. */
+    private static volatile boolean imeDismissed;
+
+    /* IME animation progress on the manager decor view. Chromium claims
+       this callback for itself, so the poll re-arms it every beat; the
+       end of an animation forwards by direction: still opening (last
+       progress high) keeps the height, closing (progress fell to zero)
+       forwards 0 and the face restores. */
+    private static final android.view.WindowInsetsAnimation.Callback imeAnimCallback =
+        new android.view.WindowInsetsAnimation.Callback(
+            android.view.WindowInsetsAnimation.Callback.DISPATCH_MODE_STOP) {
+            @Override
+            public android.view.WindowInsets onProgress(
+                    android.view.WindowInsets insets,
+                    java.util.List<android.view.WindowInsetsAnimation> running) {
+                int v = 0;
+                try {
+                    v = insets.getInsetsIgnoringVisibility(
+                        android.view.WindowInsets.Type.ime()).bottom;
+                } catch (Throwable ignored) {
+                    try {
+                        if (insets.isVisible(android.view.WindowInsets.Type.ime())) {
+                            v = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+                        }
+                    } catch (Throwable ignored2) { }
+                }
+                lastAnimIme = v;
+                if (v > 50) { imeDismissed = false; }
+                onManagerIme(v);
+                return insets;
+            }
+
+            @Override
+            public void onEnd(android.view.WindowInsetsAnimation animation) {
+                if (lastAnimIme < 50) { imeDismissed = true; }
+                onManagerIme(lastAnimIme < 50 ? 0 : lastAnimIme);
+            }
+        };
+
+    private static void armImeAnimCallback() {
+        if (android.os.Build.VERSION.SDK_INT < 30 || managerPage == null) { return; }
+        try {
+            View root = managerPage.getRootView();
+            if (root != null) { root.setWindowInsetsAnimationCallback(imeAnimCallback); }
+        } catch (Throwable ignored) { }
+    }
     private static final Runnable imePoll = new Runnable() {
         @Override public void run() {
             if (web == null || app == null) { return; }
@@ -329,7 +378,11 @@ public final class JawnCompanionOverlay {
                             } catch (Throwable ignored) { }
                             if (softOnly && imm != null && inputShown
                                     && imm.isActive(managerPage)) {
-                                ime = Math.max(ime, Math.round(display(app)[1] * 0.40f));
+                                if (!imeDismissed) {
+                                    ime = Math.max(ime, Math.round(display(app)[1] * 0.40f));
+                                }
+                            } else {
+                                imeDismissed = false;
                             }
                         } catch (Throwable ignored) { }
                     }
@@ -337,6 +390,7 @@ public final class JawnCompanionOverlay {
             } catch (Throwable t) {
                 try { JawnLog.append("companion ime-poll: err " + t); } catch (Throwable ignored) { }
             }
+            armImeAnimCallback();
             if (ime != lastPolledIme) {
                 lastPolledIme = ime;
                 onManagerIme(ime);
