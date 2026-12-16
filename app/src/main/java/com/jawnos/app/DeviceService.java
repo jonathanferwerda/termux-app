@@ -664,6 +664,10 @@ public class DeviceService extends Service {
                 reply.put("result", JawnAccessibilityService.latestSnapshot(
                     this, args == null ? new JSONObject() : args));
             }
+            else if ("accessibility.apps".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnAccessibilityService.installedApps(this));
+            }
             else if ("accessibility.open_settings".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", accessibilitySettings());

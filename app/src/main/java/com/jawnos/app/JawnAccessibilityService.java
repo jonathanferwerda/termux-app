@@ -5,6 +5,8 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
@@ -372,6 +374,43 @@ public class JawnAccessibilityService extends AccessibilityService {
             try {
                 out.put("found", false);
                 out.put("snapshot", JSONObject.NULL);
+                out.put("error", safeMessage(t));
+            } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    /** Installed launchable apps for the Configure pill's tracked-app dropdown. */
+    public static JSONObject installedApps(Context context) {
+        JSONObject out = new JSONObject();
+        JSONArray arr = new JSONArray();
+        try {
+            PackageManager pm = context.getApplicationContext().getPackageManager();
+            Intent main = new Intent(Intent.ACTION_MAIN);
+            main.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> list = pm.queryIntentActivities(main, 0);
+            java.util.TreeMap<String, JSONObject> sorted = new java.util.TreeMap<>();
+            String self = context.getPackageName();
+            for (ResolveInfo ri : list) {
+                if (ri == null || ri.activityInfo == null) continue;
+                String pkg = ri.activityInfo.packageName;
+                if (pkg == null || pkg.isEmpty() || pkg.equals(self)) continue;
+                String label = "";
+                try {
+                    CharSequence cs = ri.loadLabel(pm);
+                    if (cs != null) label = cs.toString().trim();
+                } catch (Throwable ignored) {}
+                if (label.isEmpty()) label = pkg;
+                JSONObject item = new JSONObject();
+                item.put("package", pkg);
+                item.put("label", label);
+                sorted.put((label + "\u0000" + pkg).toLowerCase(Locale.US), item);
+            }
+            for (JSONObject item : sorted.values()) arr.put(item);
+            out.put("apps", arr);
+        } catch (Throwable t) {
+            try {
+                out.put("apps", arr);
                 out.put("error", safeMessage(t));
             } catch (Throwable ignored) {}
         }

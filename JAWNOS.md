@@ -1,3 +1,12 @@
+## Accessibility installed-apps bridge (build 1476, 2026-12-16)
+
+- **The Configure pill's tracked-app package is a dropdown on the phone.**
+  `accessibility.apps` on `DeviceService` answers
+  `{apps:[{package,label}]}` from `JawnAccessibilityService.installedApps`
+  (`PackageManager.queryIntentActivities` for MAIN/LAUNCHER, own package
+  excluded, sorted by label). The manifest's existing MAIN/LAUNCHER `<queries>`
+  makes every launcher app visible on Android 11+. No other capture change.
+
 ## Accessibility snapshot bridge + app account (build 1474, 2026-12-16)
 
 - **Full latest snapshot for the house ledger check.** `DeviceService`
