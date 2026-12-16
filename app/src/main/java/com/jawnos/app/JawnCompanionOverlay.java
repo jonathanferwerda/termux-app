@@ -288,9 +288,17 @@ public final class JawnCompanionOverlay {
                             ime = Math.max(ime,
                                 ai.getInsets(android.view.WindowInsets.Type.ime()).bottom);
                         }
+                        String immState = "?";
+                        try {
+                            android.view.inputmethod.InputMethodManager imm =
+                                (android.view.inputmethod.InputMethodManager) actx.getSystemService(
+                                    Context.INPUT_METHOD_SERVICE);
+                            immState = String.valueOf(imm != null && imm.isActive(managerPage));
+                        } catch (Throwable ignored) { }
                         JawnLog.append("companion ime-poll: actVis="
                             + ai.isVisible(android.view.WindowInsets.Type.ime())
                             + " actRaw=" + ai.getInsets(android.view.WindowInsets.Type.ime()).bottom
+                            + " immActive=" + immState
                             + " mgrPage=" + (managerPage != null)
                             + " chosen=" + ime);
                     }
@@ -321,6 +329,49 @@ public final class JawnCompanionOverlay {
     public static void attachManager(WebView page) {
         managerPage = page;
         noteManagerGeometry();
+        /* The WebView gets its own IME animation callback: Chromium takes
+           the decorView's for itself, but a callback on the WebView still
+           receives the keyboard animation progress on-device. */
+        if (page != null && android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                page.setWindowInsetsAnimationCallback(
+                    new android.view.WindowInsetsAnimation.Callback(
+                        android.view.WindowInsetsAnimation.Callback.DISPATCH_MODE_STOP) {
+                        @Override
+                        public android.view.WindowInsets onProgress(
+                                android.view.WindowInsets insets,
+                                java.util.List<android.view.WindowInsetsAnimation> running) {
+                            try {
+                                boolean vis = insets.isVisible(android.view.WindowInsets.Type.ime());
+                                int raw = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+                                int ign = -1;
+                                try {
+                                    ign = insets.getInsetsIgnoringVisibility(
+                                        android.view.WindowInsets.Type.ime()).bottom;
+                                } catch (Throwable ignored) { }
+                                JawnLog.append("companion ime-webanim: vis=" + vis
+                                    + " raw=" + raw + " ign=" + ign);
+                                onManagerIme(vis ? raw : Math.max(0, ign));
+                            } catch (Throwable ignored) { }
+                            return insets;
+                        }
+
+                        @Override
+                        public void onEnd(android.view.WindowInsetsAnimation animation) {
+                            try {
+                                android.view.WindowInsets end = page.getRootWindowInsets();
+                                int ime = 0;
+                                if (end != null
+                                        && end.isVisible(android.view.WindowInsets.Type.ime())) {
+                                    ime = end.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+                                }
+                                JawnLog.append("companion ime-webanim-end: ime=" + ime);
+                                onManagerIme(ime);
+                            } catch (Throwable ignored) { }
+                        }
+                    });
+            } catch (Throwable ignored) { }
+        }
     }
 
     /** Refresh the page's screen origin after a resize or a bar change. */
