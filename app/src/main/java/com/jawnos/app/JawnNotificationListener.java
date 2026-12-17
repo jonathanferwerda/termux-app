@@ -1,8 +1,5 @@
 package com.jawnos.app;
 
-import android.content.Context;
-import android.os.Handler;
-import android.os.Looper;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 
@@ -14,21 +11,17 @@ import android.service.notification.StatusBarNotification;
  *
  * One instance is published here so DeviceService (same process, same uid) can
  * ask for the active notifications without a second binder hop.
+ *
+ * This service stays the passive half. Every posted notification is handed to
+ * {@link JawnNotificationPolicy}, which owns the debounced house cue
+ * and the optional quiet policy; the listener supplies the two things only a
+ * connected listener can do - the active set and snoozeNotification.
  */
 public class JawnNotificationListener extends NotificationListenerService {
 
     private static final String OWN_PACKAGE = "com.jawnos";
-    private static final long PUSH_DEBOUNCE_MS = 1500L;
 
     private static volatile JawnNotificationListener instance;
-
-    private final Handler main = new Handler(Looper.getMainLooper());
-    private final Runnable pushCheck = new Runnable() {
-        @Override public void run() {
-            Context app = getApplicationContext();
-            if (app != null) JawnPhoneBridge.notifyHouse(app, "notification");
-        }
-    };
 
     @Override
     public void onListenerConnected() {
@@ -37,17 +30,15 @@ public class JawnNotificationListener extends NotificationListenerService {
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
-        if (sbn == null) return;
-        if (OWN_PACKAGE.equals(sbn.getPackageName())) return;
-        // Coalesce a burst of posts into one house check just after it settles.
-        main.removeCallbacks(pushCheck);
-        main.postDelayed(pushCheck, PUSH_DEBOUNCE_MS);
+        onNotificationPosted(sbn, null);
     }
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn,
                                      NotificationListenerService.RankingMap rankingMap) {
-        onNotificationPosted(sbn);
+        if (sbn == null) return;
+        if (OWN_PACKAGE.equals(sbn.getPackageName())) return;
+        JawnNotificationPolicy.onPosted(this, sbn, rankingMap);
     }
 
     @Override
@@ -57,7 +48,6 @@ public class JawnNotificationListener extends NotificationListenerService {
 
     @Override
     public void onDestroy() {
-        main.removeCallbacks(pushCheck);
         if (instance == this) instance = null;
         super.onDestroy();
     }
@@ -70,6 +60,29 @@ public class JawnNotificationListener extends NotificationListenerService {
             return service.getActiveNotifications();
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    /** The active set for the assistant's sweep; null when not connected. */
+    StatusBarNotification[] activeSnapshot() {
+        try {
+            return getActiveNotifications();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Snooze one notification by key. False when the platform refuses (not
+     * connected, key already gone), so the caller counts only real work.
+     */
+    boolean snoozeKey(String key, long millis) {
+        if (key == null || key.isEmpty()) return false;
+        try {
+            snoozeNotification(key, millis);
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
     }
 }

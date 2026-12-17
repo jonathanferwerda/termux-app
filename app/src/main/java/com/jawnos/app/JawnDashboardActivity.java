@@ -648,6 +648,10 @@ public class JawnDashboardActivity extends Activity {
         jawnDot.setBackground(dot(colour));
         bleState.setText("BLE bridge  —  " + (bleUp ? "running" : "stopped"));
         bleDot.setBackground(dot(bleUp ? GREEN : DIM));
+        // The widget and the house tile show this line from a pref, so a
+        // card drawn on a cold process tells the same truth as this panel.
+        // setStatus is a no-op (and sends no redraw) while the text holds.
+        JawnWidgets.setStatus(this, "jawn " + js + "  ·  BLE " + (bleUp ? "up" : "off"));
         // The tunnel changes state on its own; repaint its line with the rest.
         refreshTailnetStatus();
     }

@@ -925,12 +925,30 @@ public class JawnPhoneBridge {
      * now. The manager's check route reads the store and pushes the row to
      * Chat; the utility timer stays only as the fallback when this request
      * cannot land.
+     *
+     * {@code ble_presence} is the same kind of cue for a Bluetooth sighting
+     * (JawnBlePresence, JawnCompanionService): a wake for the manager, never a
+     * fact it has to trust - the app's {@code ble.presence_status} verb is the
+     * record. The Perl tree has no ingest route for it yet; a missing route
+     * answers 404, which only this app's log notes, so the cue still wakes the
+     * manager once the route is added.
      */
     public static void notifyHouse(Context context, String kind) {
         if (context == null) return;
         final Context app = context.getApplicationContext();
+        // "uwb" is a presence ping, not a message: it must not fall through to
+        // the sms check. The manager route is the house side's to add; until it
+        // exists the request 404s and the ranging session carries on.
         final String route = "mms".equals(kind) ? "mms_list_check"
-                : "notification".equals(kind) ? "notification_check" : "sms_list_check";
+                : "notification".equals(kind) ? "notification_check"
+
+                : "ble_presence".equals(kind) ? "ble_presence_check"
+                // Activity transitions get their own check; the Perl
+                // /manager/configure/activity_check route is a follow-up, so an
+                // older house answers 404 (logged, harmless).
+                : "activity".equals(kind) ? "activity_check"
+                : "uwb".equals(kind) ? "uwb_check" : "sms_list_check";
+
         new Thread(() -> {
             HttpURLConnection conn = null;
             try {

@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The home-screen dashboard: the house's header, its short status line and
+     three one-tap doors. Everything is a RemoteViews-safe view; the click
+     targets are set in JawnDashboardWidget. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/jawn_home_card"
+    android:orientation="vertical"
+    android:padding="10dp">
+
+    <TextView
+        android:id="@+id/jawn_dashboard_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="sans-serif-medium"
+        android:maxLines="1"
+        android:text="JawnOS"
+        android:textColor="#FFFFCC00"
+        android:textSize="15sp" />
+
+    <TextView
+        android:id="@+id/jawn_dashboard_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="1dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="Tap to open"
+        android:textColor="#FF8E8E8E"
+        android:textSize="12sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="8dp"
+        android:layout_weight="1"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/jawn_dashboard_ask"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginEnd="3dp"
+            android:layout_weight="1"
+            android:background="@drawable/jawn_home_chip"
+            android:backgroundTint="@null"
+            android:fontFamily="sans-serif-medium"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            android:text="Ask"
+            android:textAllCaps="false"
+            android:textColor="#FFEDEDED"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/jawn_dashboard_circle"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="3dp"
+            android:layout_marginEnd="3dp"
+            android:layout_weight="1"
+            android:background="@drawable/jawn_home_chip"
+            android:backgroundTint="@null"
+            android:fontFamily="sans-serif-medium"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            android:text="Circle"
+            android:textAllCaps="false"
+            android:textColor="#FFEDEDED"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/jawn_dashboard_open"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="3dp"
+            android:layout_weight="1"
+            android:background="@drawable/jawn_home_chip"
+            android:backgroundTint="@null"
+            android:fontFamily="sans-serif-medium"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            android:text="Open"
+            android:textAllCaps="false"
+            android:textColor="#FFEDEDED"
+            android:textSize="13sp" />
+    </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The dashboard card: header, status, Ask/Circle/Open. The host redraws it
+     every 30 minutes; a status write or JAWN_WIDGET_REFRESH redraws it at
+     once. There is no drawable logo in this tree, so the picker preview is
+     the app icon, as the printer card's is. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="250dp"
+    android:minHeight="110dp"
+    android:minResizeWidth="180dp"
+    android:minResizeHeight="110dp"
+    android:updatePeriodMillis="1800000"
+    android:initialLayout="@layout/jawn_dashboard_widget"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen"
+    android:previewImage="@mipmap/ic_launcher" />

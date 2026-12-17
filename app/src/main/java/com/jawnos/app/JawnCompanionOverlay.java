@@ -2833,6 +2833,9 @@ public final class JawnCompanionOverlay {
     /** The WebUI's listening view: a small top-right dot and a pulsing ring
      *  around the face, orange and faster while the person is speaking. */
     private static void showListeningRing(boolean on) {
+        // The QS listen tile reads the mic state from a pref, not a field:
+        // this is the one path every listening start and stop goes through.
+        JawnWidgets.setListening(app, on);
         if (app == null || window == null) { return; }
         if (!on) { hideListeningRing(); return; }
         if (listeningRing != null) { positionListeningRing(); return; }

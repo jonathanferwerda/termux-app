@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The house badge's card-emulation applet.
+
+     F04A41574E4F5301 is "JawnOS" plus a version byte: a custom, non-payment
+     AID. Android routes a custom AID straight to this service, while a payment
+     AID (category="payment") is routed to whichever payment app the person
+     chose - so this app never claims, and cannot break, tap-to-pay. -->
+<host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/jawn_aid_description"
+    android:requireDeviceUnlock="false">
+
+    <aid-group
+        android:category="other"
+        android:description="@string/jawn_aid_group">
+
+        <aid-filter android:name="F04A41574E4F5301" />
+    </aid-group>
+</host-apdu-service>

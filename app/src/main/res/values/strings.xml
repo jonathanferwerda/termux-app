@@ -44,6 +44,12 @@
     <string name="clock_alarm_fullscreen_permission">Allow over lock screen</string>
     <string name="clock_alarm_overlay_permission">Allow the alarm screen</string>
 
+    <!-- The dock dream and the second-display surface. -->
+    <string name="jawn_dream_label">JawnOS house display</string>
+    <string name="jawn_display_label">JawnOS display</string>
+    <string name="jawn_dream_brand">JawnOS</string>
+    <string name="jawn_display_dismiss">Tap to dismiss</string>
+
     <!-- JawnOS accessibility service (screen reading groundwork) -->
     <string name="jawn_accessibility_label">JawnOS accessibility</string>
     <string name="jawn_accessibility_description">JawnOS reads the text of apps you configure for the Configure pill and on-device probes. Screen text is kept in a short local ring buffer and never logged.</string>
@@ -76,5 +82,11 @@
 
     <!-- Donate Preference -->
     <string name="donate_preference_title">Donate</string>
+
+
+    <!-- NFC host card emulation: the JawnOS house badge (JawnHceService).
+         Shown by Android in the tap-and-pay / other-services settings. -->
+    <string name="jawn_aid_description">JawnOS house badge</string>
+    <string name="jawn_aid_group">JawnOS</string>
 
 </resources>

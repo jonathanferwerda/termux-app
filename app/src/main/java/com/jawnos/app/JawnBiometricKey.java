@@ -1,6 +1,7 @@
 package com.jawnos.app;
 
 import android.app.Activity;
+import android.content.pm.PackageManager;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
@@ -10,6 +11,7 @@ import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
 
+import java.security.InvalidAlgorithmParameterException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
@@ -67,27 +69,61 @@ public final class JawnBiometricKey {
         ks.load(null);
         if (!ks.containsAlias(ALIAS)) {
             if (!create) { return null; }
-            KeyPairGenerator kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
-            KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(ALIAS,
-                    KeyProperties.PURPOSE_SIGN | KeyProperties.PURPOSE_VERIFY)
-                .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
-                .setDigests(KeyProperties.DIGEST_SHA256)
-                .setUserAuthenticationRequired(true)
-                .setInvalidatedByBiometricEnrollment(true);
-            if (Build.VERSION.SDK_INT >= 30) {
-                spec.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG | KeyProperties.AUTH_DEVICE_CREDENTIAL);
+            if (strongBoxPresent()) {
+                try {
+                    return generate(true);
+                }
+                catch (android.security.keystore.StrongBoxUnavailableException e) {
+                    // The chip is advertised but will not hold this key shape.
+                }
+                catch (InvalidAlgorithmParameterException | RuntimeException e) {
+                    // ProviderException (a RuntimeException) is how StrongBox
+                    // refuses some parameter combinations; any other refusal of
+                    // the chip takes the same way out.
+                }
+                try { ks.deleteEntry(ALIAS); } catch (Throwable ignored) {}
             }
-            else {
-                // -1: every use of the key needs a fresh authentication, and the
-                // BiometricPrompt CryptoObject is what authorises this one.
-                spec.setUserAuthenticationValidityDurationSeconds(-1);
-            }
-            kpg.initialize(spec.build());
-            return kpg.generateKeyPair();
+            return generate(false);
         }
         KeyStore.PrivateKeyEntry entry = (KeyStore.PrivateKeyEntry) ks.getEntry(ALIAS, null);
         if (entry == null) { return null; }
         return new KeyPair(entry.getCertificate().getPublicKey(), entry.getPrivateKey());
+    }
+
+    /** True when the phone has a StrongBox keystore (API 28+). */
+    private boolean strongBoxPresent() {
+        if (Build.VERSION.SDK_INT < 28) { return false; }
+        PackageManager pm = activity.getPackageManager();
+        return pm != null && pm.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE);
+    }
+
+    /**
+     * One key generation attempt. StrongBox keeps the private key in the
+     * phone's secure element instead of the TEE; everything else about the key
+     * (the alias, the EC P-256 shape, the biometric binding) is identical, so
+     * the same enroll/sign contract survives a fallback.
+     */
+    private KeyPair generate(boolean strongBox) throws Exception {
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
+        KeyGenParameterSpec.Builder spec = new KeyGenParameterSpec.Builder(ALIAS,
+                KeyProperties.PURPOSE_SIGN | KeyProperties.PURPOSE_VERIFY)
+            .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
+            .setDigests(KeyProperties.DIGEST_SHA256)
+            .setUserAuthenticationRequired(true)
+            .setInvalidatedByBiometricEnrollment(true);
+        if (Build.VERSION.SDK_INT >= 30) {
+            spec.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG | KeyProperties.AUTH_DEVICE_CREDENTIAL);
+        }
+        else {
+            // -1: every use of the key needs a fresh authentication, and the
+            // BiometricPrompt CryptoObject is what authorises this one.
+            spec.setUserAuthenticationValidityDurationSeconds(-1);
+        }
+        if (strongBox) {
+            spec.setIsStrongBoxBacked(true);
+        }
+        kpg.initialize(spec.build());
+        return kpg.generateKeyPair();
     }
 
     private void prompt(String title, Signature sig, Runnable after) {

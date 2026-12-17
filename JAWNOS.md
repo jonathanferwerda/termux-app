@@ -1,3 +1,4 @@
+
 ## Triggers: arm only one-shot sensors, and take them from the location service (build 1497, 2026-12-17)
 
 - **A special-trigger sensor cannot be armed.** `requestTriggerSensor` takes a
@@ -21,6 +22,65 @@
   the mode beats the type list, and with no mode reported the two one-shot
   gestures stand in. `sensorIsTrigger` stays the wire flag ("only reports on an
   event"), so `sensor.list` is unchanged.
+
+## Fifteen device capabilities: media, presence, identity, ambient surfaces (build 1498, 2026-12-17)
+
+Fifteen capabilities landed together on the device bridge. Every verb is additive; older callers keep the previous behaviour.
+
+- **Media session and hardware controls.** `JawnMedia` is the one playback owner behind `media.player`; it carries a `MediaSession` (metadata, playback state, audio focus) and `JawnMediaBrowserService` exposes the session to the Assistant and the car. New verbs `media.nowplaying`, `media.control` (`play|pause|stop|toggle|next|prev|seek`). One clip has no queue, so `next`/`prev` are transport-shaped no-ops.
+- **BLE presence and companion devices.** `JawnBlePresence`/`JawnBlePresenceService` run a low-power filtered scan (no GPS) and cue `ble_presence_check`; `JawnCompanionActivity`/`JawnCompanionService` pair watches/bands. An empty filter is refused (`filters_required`) so a scan can never match every advertiser. Verbs `ble.presence_start|stop|status`, `ble.associate`, `ble.associations`.
+- **Widgets and tiles.** `JawnDashboardWidget` and `JawnQuickWidget` are RemoteViews cards; `JawnListenTileService` and `JawnHouseTileService` are QS tiles. The exported receivers take no payload, so no other app can set the status line; `JawnWidgets.setStatus` is the only writer.
+- **Health Connect and activity transitions.** `JawnHealth` reads steps, heart rate, sleep, distance and calories (`health.*`), with `JawnHealthActivity` for the permission screen. `JawnActivityRecognition`/`JawnActivityReceiver` deliver walk/run/cycle/still/vehicle transitions (`activity.*`) and cue `activity_check`. Both check routes are follow-ups in the Perl tree; a missing route answers 404 and is logged only.
+- **Passkeys and StrongBox.** `JawnPasskeys`/`JawnCredentialActivity` use `androidx.credentials` (Android 14+) for create/get passkeys (`auth.passkey_*`); `auth.strongbox_available` reports the keystore feature and `JawnBiometricKey` falls back from StrongBox to the TEE. A non-null `origin` still requires the app to be associated with that web origin (asset links) or a privileged build; omitting it is the working path.
+- **Notification policy, not a role.** `NotificationAssistantService` is `@SystemApi` and cannot be bound by a sideloaded app, so no component is declared. `JawnNotificationPolicy` keeps the usable half on the existing listener: the 1.5 s debounce cue and an optional ranking-gated snooze policy. The `notification.assistant_*` verbs answer `supported:false, reason:"notification_assistant_is_system_api"`.
+- **Self-managed house calls.** `JawnConnectionService`/`JawnConnection`/`JawnVoip` register a `CAPABILITY_SELF_MANAGED` account and expose `voip.*`. No media transport yet. An outgoing `placeCall` requires `confirm:true` and a verified self-managed account; otherwise it refuses, so a bug cannot dial the SIM.
+- **NFC badge and reader mode.** `JawnHceService` emulates one custom non-payment AID (`F04A41574E4F5301`) from `jawn_nfc_hce`; `JawnNfcReaderActivity` reads tags in reader mode. Payment AIDs are not claimed. Card tokens are never logged.
+- **Dock dream and second display.** `JawnDreamService` is a local clock/status screen saver (optional WebView via `jawn_dream_url`); `JawnDisplays`/`JawnDisplayActivity` list and launch on USB-C/HDMI displays (`display.*`).
+- **Device owner appliance mode.** `JawnDeviceAdminReceiver`/`JawnDeviceOwner` expose `device.owner_*` for lock-task, silent grants, CA install and reboot, every mutating verb gated on `isDeviceOwnerApp`. Provision deliberately: `adb shell dpm set-device-owner com.jawnos/.app.JawnDeviceAdminReceiver`. Nothing auto-provisions.
+- **Playback capture with consent.** `JawnPlaybackCapture` records media/game/unknown audio through MediaProjection (never voice calls), reports RMS/peak, and reuses `JawnCaptureService` for the Android 14 FGS. `audio.playback_capture`.
+- **Generic USB host bridge.** `JawnUsb`/`JawnUsbReceiver` enumerate devices and expose permission/open/bulk/control/close (`usb.*`), capped at 64 KiB and with no serial logging.
+- **On-device OCR.** `JawnOcr` uses the unbundled ML Kit text recognizer (`image.ocr`, `image.ocr_base64`); the first call may answer `model_downloading`.
+- **UWB ranging.** `JawnUwb` reports adapter/capabilities and runs a guarded API 36 ranging session (`uwb.*`). UWB is rare hardware; older or absent devices answer `supported:false`.
+- **Live update progress.** `JawnLiveUpdate` posts Android 16 `Notification.ProgressStyle` notices with a plain-progress fallback below 36 (`notification.progress_*`).
+
+Dependencies added: `androidx.health.connect:connect-client:1.1.0`, `org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3`, `androidx.credentials:credentials:1.3.0`, `com.google.android.gms:play-services-mlkit-text-recognition:19.0.0`; guava is forced to `31.1-jre` for Health Connect's coroutines edge. Version `1498` / `0.118.500`.
+
+## Playback capture with consent (build 1497, 2026-12-16)
+
+- **The phone's own media, not its microphone.** `JawnPlaybackCapture` builds
+  an `AudioPlaybackCaptureConfiguration` that matches `USAGE_MEDIA`,
+  `USAGE_GAME` and `USAGE_UNKNOWN` only, then reads 16 kHz mono PCM16 through
+  `AudioRecord` for `duration_ms` (default 250, clamped 100..5000) and reports
+  RMS and peak dBFS plus the sample count. `out` writes a RIFF/WAV at the same
+  rate through a `.part` + rename. The whole class is API 29+; older devices get
+  `error:"unsupported"` and never a crash.
+- **Consent is the platform's.** The existing screen-capture trampoline keeps
+  its token private for one frame, so playback gets its own translucent
+  `JawnPlaybackCaptureActivity` (declared in the manifest) that asks
+  `MediaProjectionManager.createScreenCaptureIntent()` and hands the result to
+  `JawnPlaybackCapture`. `JawnCaptureService` is reused on Android 14+ (a
+  `mediaProjection` FGS must be in the foreground before `getMediaProjection`),
+  with a `jawn_playback` channel whose notification says "listening to this
+  phone's media" rather than the screen-capture wording. A granted projection
+  is reused for 120 s after the last capture and then released - and the FGS
+  stopped - even with no further bridge call; the system's projection callback
+  drops it immediately on revocation.
+- **Two bridge verbs.** `audio.playback_capture` takes `{duration_ms?, out?}`
+  and answers `{ok:true, rms_dbfs, peak_dbfs, duration_ms, elapsed_ms, samples,
+  sample_rate, channels, usages, out?}` or `{ok:false, error:...}` with
+  `permission_denied`, `consent_required` (also returned while the consent
+  dialog is open), or `unsupported`, plus `no_audio` when the mix is silent.
+  The first call opens the consent dialog and answers `consent_required`; the
+  next one records. `audio.playback_capture_status` reports `available`,
+  `permission`, `consent_granted`/`consent_pending`, the session idle window and
+  the last error.
+- **Privacy limits are the platform's, and documented in the source.** A source
+  app may opt out of capture, DRM/protected audio is not captured, and voice
+  communication is never matched (the bridge never records a call). The bridge
+  reports levels, not audio; neither the log nor the result carries samples.
+- Not covered by a JVM test: the consent dialog, the projection and the audio
+  HAL need a device. The duration clamp is the only pure part.
+
 
 ## The sensor vocabulary is pinned, and an idle bridge stays idle (build 1496, 2026-12-17)
 

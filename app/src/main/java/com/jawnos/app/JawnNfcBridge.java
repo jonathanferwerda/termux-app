@@ -1,6 +1,7 @@
 package com.jawnos.app;
 
 import android.app.Activity;
+import android.content.Context;
 import android.nfc.NdefMessage;
 import android.nfc.NdefRecord;
 import android.nfc.NfcAdapter;
@@ -35,6 +36,39 @@ import java.util.Arrays;
  * encoding, data} with data base64 (the JS side turns it back into bytes).
  */
 public class JawnNfcBridge implements NfcAdapter.ReaderCallback {
+
+    // ---- taps from the native reader activity (no WebView up) ----
+    // JawnNfcReaderActivity posts one compact {id, tech, at} here; the device
+    // bridge reads it back with nfc.reader_status. The tap is held in memory
+    // and in prefs so a status call in another process still sees it. It holds
+    // a tag id, never an APDU payload or the badge token.
+    private static final String READER_PREFS = "jawn_nfc_reader";
+    private static final String READER_LAST = "last";
+    private static volatile JSONObject readerTap;
+
+    /** Record the tap the native reader activity discovered. */
+    public static void recordReaderTap(Context context, JSONObject tap) {
+        if (tap == null) return;
+        readerTap = tap;
+        try {
+            context.getApplicationContext()
+                .getSharedPreferences(READER_PREFS, Context.MODE_PRIVATE)
+                .edit().putString(READER_LAST, tap.toString()).apply();
+        } catch (Throwable ignored) { }
+    }
+
+    /** The last tap the native reader activity posted, or null. */
+    public static JSONObject lastReaderTap(Context context) {
+        JSONObject tap = readerTap;
+        if (tap != null) return tap;
+        try {
+            String raw = context.getApplicationContext()
+                .getSharedPreferences(READER_PREFS, Context.MODE_PRIVATE)
+                .getString(READER_LAST, "");
+            if (raw != null && !raw.isEmpty()) return new JSONObject(raw);
+        } catch (Throwable ignored) { }
+        return null;
+    }
 
     /** How the bridge pushes an event into the page (implemented by the WebView). */
     public interface Poster {

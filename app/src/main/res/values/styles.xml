@@ -76,4 +76,19 @@
         <item name="android:windowLightStatusBar">false</item>
     </style>
 
+    <!-- The second display's face: a translucent, full-screen dark surface
+         over the monitor's own ground. The shared jawn_dream layout supplies
+         the near-opaque background; the window itself adds no chrome. -->
+    <style name="Theme.Termux.JawnDisplay" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackground">#FF0B0D0C</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+
 </resources>

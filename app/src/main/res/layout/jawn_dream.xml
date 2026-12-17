@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The dock dream and the second display share one face: the house name, a
+     large local clock, the date and the widgets' status line. The ground is a
+     near-opaque dark so it reads the same on a phone in a stand and on an HDMI
+     monitor; the second-display activity draws it translucent over the screen. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/jawn_dream_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#F20B0D0C"
+    android:keepScreenOn="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingLeft="48dp"
+        android:paddingRight="48dp">
+
+        <TextView
+            android:id="@+id/jawn_dream_brand"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:letterSpacing="0.22"
+            android:text="@string/jawn_dream_brand"
+            android:textAllCaps="true"
+            android:textColor="#FFFFCC00"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/jawn_dream_clock"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-light"
+            android:includeFontPadding="false"
+            android:textColor="#FFF2F7F4"
+            android:textSize="112sp" />
+
+        <TextView
+            android:id="@+id/jawn_dream_date"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="#FFA8BDB4"
+            android:textSize="20sp" />
+
+        <TextView
+            android:id="@+id/jawn_dream_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="32dp"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:maxLines="2"
+            android:textColor="#FFEDEDED"
+            android:textSize="24sp" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/jawn_dream_footer"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="28dp"
+        android:textColor="#FF6E7B74"
+        android:textSize="12sp" />
+</FrameLayout>

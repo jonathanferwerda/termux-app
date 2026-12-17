@@ -7,11 +7,16 @@ repositories {
 }
 
 configurations.configureEach {
+    // Health Connect (1.1.0) and its kotlinx-coroutines-guava runtime pull
+    // guava 31.1-android. That flavor omits com.google.common.io.MoreFiles
+    // (it needs java.nio.file), which jawnos-shared uses; force the JRE jar of
+    // the version the health client expects so both needs share one guava.
+    resolutionStrategy.force "com.google.guava:guava:31.1-jre"
     // androidx.core 1.9.0 (see the dependency below) brings
     // com.google.guava:listenablefuture:1.0 through concurrent-futures. That
-    // stub exists for projects without guava; this app ships guava 24.1, whose
-    // ListenableFuture is the same class, and the two jars cannot both be
-    // dexed. Guava's copy wins.
+    // stub exists for projects without guava; this app ships guava 31.1-jre
+    // (forced above), whose ListenableFuture is the same class, and the two
+    // jars cannot both be dexed. Guava's copy wins.
     exclude group: "com.google.guava", module: "listenablefuture"
 }
 
@@ -66,6 +71,15 @@ android {
         // The saved-place wake hint uses the official GeofencingClient; a device
         // without Google Play services skips the hint (the server hold covers it).
         implementation "com.google.android.gms:play-services-location:21.3.0"
+        // Health Connect reads the OS's own steps/heart/sleep/distance/calories.
+        // Its API is suspend-only, so coroutines come along to bridge it from Java.
+        implementation "androidx.health.connect:connect-client:1.1.0"
+        implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3"
+        // Passkeys through Android 14's Credential Manager (supported library,
+        // not the private wire format).
+        implementation "androidx.credentials:credentials:1.3.0"
+        // Offline OCR: the unbundled text-recognition model comes from Play services.
+        implementation "com.google.android.gms:play-services-mlkit-text-recognition:19.0.0"
         implementation(name: 'libtailscale', ext: 'aar')
         // Oboe is the low-latency audio C++ library; the prefab package above
         // hands its headers and arm64-v8a library to app/src/main/cpp.
@@ -78,8 +92,8 @@ android {
         applicationId "com.jawnos"
         minSdk project.properties.minSdkVersion.toInteger()
         targetSdk project.properties.targetSdkVersion.toInteger()
-        versionCode 1497
-        versionName "0.118.499"
+        versionCode 1498
+        versionName "0.118.500"
 
         if (appVersionName) versionName = appVersionName
         validateVersionName(versionName)

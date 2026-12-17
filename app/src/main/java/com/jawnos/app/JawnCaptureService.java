@@ -32,6 +32,9 @@ import java.util.concurrent.TimeUnit;
 public final class JawnCaptureService extends Service {
 
     private static final String CHANNEL_ID = "jawn_capture";
+    /* A playback session gets its own channel and wording: the same
+       mediaProjection service, but the person is being heard, not looked at. */
+    private static final String CHANNEL_PLAYBACK = "jawn_playback";
     private static final int NOTIFICATION_ID = 0x4A43;
 
     private static volatile Context appContext;
@@ -43,13 +46,31 @@ public final class JawnCaptureService extends Service {
        it off the main thread. */
     private static volatile CountDownLatch readyLatch;
     private static volatile boolean foregroundReady;
+    /* True when the running FGS belongs to a playback capture; stopPlayback()
+       then leaves a screen capture's service alone. */
+    private static volatile boolean playbackOwner;
 
     /** Start the mediaProjection FGS. Returns false when it could not be
      *  started (caller must then fail the capture, not proceed). */
     public static boolean start(Context context) {
+        return start(context, false);
+    }
+
+    /** Start the same FGS for a playback capture: the notification says the
+     *  phone's media is being heard, and stopPlayback() only ends this one. */
+    public static boolean start(Context context, boolean playback) {
         if (context == null) { return false; }
+        /* An FGS already in the foreground (a screen capture, or an earlier
+           playback session) needs no second startForeground: it would reset
+           the latch and never count it down. Only the owner moves. */
+        if (foregroundReady) {
+            appContext = context.getApplicationContext();
+            playbackOwner = playback;
+            return true;
+        }
         try {
             appContext = context.getApplicationContext();
+            playbackOwner = playback;
             foregroundReady = false;
             readyLatch = new CountDownLatch(1);
             Intent intent = new Intent(appContext, JawnCaptureService.class);
@@ -82,10 +103,27 @@ public final class JawnCaptureService extends Service {
         return foregroundReady;
     }
 
+    /** True while this service is actually in the foreground. */
+    public static boolean isForeground() {
+        return foregroundReady;
+    }
+
     /** Stop the FGS (stopping it also ends any live projection). */
     public static void stopAny() {
+        stop();
+    }
+
+    /** Stop the FGS only when a playback capture owns it, so a screen
+     *  capture's release does not end a live playback session. */
+    public static void stopPlayback() {
+        if (playbackOwner) { stop(); }
+    }
+
+    private static void stop() {
         Context ctx = appContext;
         appContext = null;
+        playbackOwner = false;
+        foregroundReady = false;
         if (ctx == null) { return; }
         try { ctx.stopService(new Intent(ctx, JawnCaptureService.class)); }
         catch (Throwable ignored) { }
@@ -95,20 +133,27 @@ public final class JawnCaptureService extends Service {
     public void onCreate() {
         super.onCreate();
         try {
+            boolean playback = playbackOwner;
+            String channel = playback ? CHANNEL_PLAYBACK : CHANNEL_ID;
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (nm != null && nm.getNotificationChannel(CHANNEL_ID) == null) {
+            if (nm != null && nm.getNotificationChannel(channel) == null) {
                 NotificationChannel ch = new NotificationChannel(
-                    CHANNEL_ID, "jawn looking", NotificationManager.IMPORTANCE_LOW);
-                ch.setDescription("jawn is capturing the circled area");
+                    channel, playback ? "jawn listening" : "jawn looking",
+                    NotificationManager.IMPORTANCE_LOW);
+                ch.setDescription(playback
+                    ? "jawn is listening to this phone's media"
+                    : "jawn is capturing the circled area");
                 ch.setShowBadge(false);
                 nm.createNotificationChannel(ch);
             }
             PendingIntent open = PendingIntent.getActivity(this, 0,
                 new Intent(this, JawnDashboardActivity.class),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Notification n = new Notification.Builder(this, CHANNEL_ID)
+            Notification n = new Notification.Builder(this, channel)
                 .setContentTitle("jawn")
-                .setContentText("looking at the circled area")
+                .setContentText(playback
+                    ? "listening to this phone's media"
+                    : "looking at the circled area")
                 .setSmallIcon(com.jawnos.R.drawable.ic_service_notification)
                 .setOngoing(true)
                 .setShowWhen(false)
@@ -139,6 +184,8 @@ public final class JawnCaptureService extends Service {
 
     @Override
     public void onDestroy() {
+        foregroundReady = false;
+        playbackOwner = false;
         JawnLog.append("screen capture: mediaProjection FGS stopped");
         super.onDestroy();
     }

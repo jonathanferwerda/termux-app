@@ -25,7 +25,6 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.hardware.TriggerEvent;
 import android.hardware.TriggerEventListener;
-import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
@@ -33,7 +32,6 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.media.ExifInterface;
 import android.media.MediaMetadataRetriever;
-import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.location.Location;
 import android.location.LocationListener;
@@ -65,6 +63,7 @@ import android.net.Uri;
 import android.net.wifi.ScanResult;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.nfc.NfcAdapter;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
@@ -180,10 +179,14 @@ public class DeviceService extends Service {
 
     private String token = "";
 
+    /** UWB status and the one guarded ranging session, if the phone has the radio. */
+    private JawnUwb uwb;
+
     @Override
     public void onCreate() {
         super.onCreate();
         instance = this;
+        uwb = new JawnUwb(getApplicationContext());
         createChannel();
         startForegroundCompat(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
 
@@ -270,8 +273,11 @@ public class DeviceService extends Service {
         if (clients != null) clients.shutdownNow();
         try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) {}
         try { if (tts != null) { tts.stop(); tts.shutdown(); } } catch (Throwable ignored) {}
-        releaseMedia();
+        // The bridge is what owns playback; a stopped jawn leaves no session
+        // behind pretending the phone is still playing.
+        JawnMedia.releaseAll();
         stopRecording();
+        try { if (uwb != null) uwb.stop(); } catch (Throwable ignored) { }
         Log.i(LOG_TAG, "device bridge stopped");
         if (instance == this) instance = null;
         super.onDestroy();
@@ -480,6 +486,15 @@ public class DeviceService extends Service {
                     reply.put("result", made);
                 }
             }
+            else if ("image.ocr".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                String path = args == null ? "" : args.optString("path", "");
+                answerOcr(reply, JawnOcr.recognize(this, path));
+            }
+            else if ("image.ocr_base64".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                answerOcr(reply, imageOcrBase64(args == null ? new JSONObject() : args));
+            }
             else if ("battery.status".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", battery());
@@ -506,6 +521,64 @@ public class DeviceService extends Service {
                 notificationRemove(args == null ? "" : args.optString("id", ""));
                 reply.put("ok", true);
                 reply.put("result", new JSONObject());
+            }
+
+            // The notification assistant: the role is system API only (see
+            // JawnNotificationPolicy), so these verbs answer supported:false
+            // with a reason; the config is the usable half.
+            else if ("notification.assistant_status".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnNotificationPolicy.status(this));
+            }
+            else if ("notification.assistant_request_role".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnNotificationPolicy.requestRole());
+            }
+            else if ("notification.assistant_get".equals(method)) {
+                JSONObject result = new JSONObject();
+                result.put("config", JawnNotificationPolicy.getConfig(this));
+                reply.put("ok", true);
+                reply.put("result", result);
+            }
+            else if ("notification.assistant_set".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                Object raw = args == null ? null : args.opt("config");
+                JSONObject config;
+                if (raw == null) {
+                    config = new JSONObject();
+                }
+                else if (raw instanceof JSONObject) {
+                    config = (JSONObject) raw;
+                }
+                else if (raw instanceof String) {
+                    String text = ((String) raw).trim();
+                    config = text.isEmpty() ? new JSONObject() : new JSONObject(text);
+                }
+                else {
+                    throw new IllegalArgumentException("config must be a JSON object or JSON string");
+                }
+                JSONObject result = new JSONObject();
+                result.put("config", JawnNotificationPolicy.setConfig(this, config));
+                reply.put("ok", true);
+                reply.put("result", result);
+            }
+            // Android 16 live updates: a progress-centric notice promoted above
+            // ordinary ones while an appointment, a trip or a delivery runs.
+            else if ("notification.progress_start".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnLiveUpdate.start(this, args == null ? new JSONObject() : args));
+            }
+            else if ("notification.progress_update".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnLiveUpdate.update(this, args == null ? new JSONObject() : args));
+            }
+            else if ("notification.progress_end".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnLiveUpdate.end(this, args == null ? 0 : args.optInt("id", 0)));
+
             }
             else if ("clipboard.get".equals(method)) {
                 JSONObject result = new JSONObject();
@@ -614,9 +687,60 @@ public class DeviceService extends Service {
                 reply.put("ok", true);
                 reply.put("result", ivrState());
             }
+
+            // Self-managed house calls: a call the app carries itself, so the
+            // dialer, Bluetooth, the car and the call log all see it. This is a
+            // separate path from the default dialer's InCallService above, and
+            // every verb answers with a sentence instead of throwing.
+            else if ("voip.register".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnVoip.register(this));
+            }
+            else if ("voip.call".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                JSONObject result = JawnVoip.call(this, args == null ? new JSONObject() : args);
+                // A refused outgoing call must read as a refusal, not as a
+                // placed call with a note attached. The sentence still rides
+                // in result so the house always gets words.
+                String refusal = result.optString("error", "");
+                if (refusal.isEmpty()) {
+                    reply.put("ok", true);
+                }
+                else {
+                    reply.put("ok", false);
+                    reply.put("error", refusal);
+                }
+                reply.put("result", result);
+            }
+            else if ("voip.answer".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnVoip.answer());
+            }
+            else if ("voip.end".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnVoip.end());
+            }
+            else if ("voip.status".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnVoip.status(this));
+            }
             else if ("media.player".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", media(request.optJSONObject("args")));
+            }
+            // The session's own view: what the lockscreen, a car or the
+            // headset sees, and the transport those controls drive.
+            else if ("media.nowplaying".equals(method)) {
+                JawnMedia playing = JawnMedia.get(this);
+                reply.put("ok", true);
+                reply.put("result", playing == null ? new JSONObject() : playing.nowPlaying());
+            }
+            else if ("media.control".equals(method)) {
+                JawnMedia playing = JawnMedia.get(this);
+                reply.put("ok", true);
+                reply.put("result", playing == null
+                    ? new JSONObject()
+                    : playing.control(request.optJSONObject("args")));
             }
             else if ("share.send".equals(method)) {
                 reply.put("ok", true);
@@ -648,6 +772,27 @@ public class DeviceService extends Service {
             else if ("auth.fingerprint".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", fingerprint(request.optJSONObject("args")));
+            }
+            // Passkeys: Android 14's Credential Manager, reached through a
+            // translucent Activity. Every verb answers rather than crashes on an
+            // older phone (passkey_available reports unsupported).
+            else if ("auth.passkey_available".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", passkeyAvailable());
+            }
+            else if ("auth.passkey_create".equals(method) || "auth.passkey_get".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", passkeyRequest(request.optJSONObject("args"),
+                    "auth.passkey_create".equals(method)
+                        ? JawnPasskeys.MODE_CREATE : JawnPasskeys.MODE_GET));
+            }
+            else if ("auth.passkey_result".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", passkeyResult(request.optJSONObject("args")));
+            }
+            else if ("auth.strongbox_available".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", strongboxAvailable());
             }
             // Accessibility bridge: configure/probe/snapshot plus on-demand
             // context and actions; audit stays metadata-only.
@@ -723,6 +868,119 @@ public class DeviceService extends Service {
                 reply.put("ok", true);
                 reply.put("result", sensorSnapshot(args == null ? new JSONObject() : args));
             }
+
+
+            // Health Connect: the OS's own steps/heart/sleep/distance/calories,
+            // instead of inferring them from raw sensors.
+            else if ("health.status".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnHealth.sdkStatus(this));
+            }
+            else if ("health.permissions".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnHealth.permissions(this));
+            }
+            else if ("health.read".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnHealth.read(this, args == null ? new JSONObject() : args));
+            }
+            else if ("health.request_permissions".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", requestHealthPermissions());
+            }
+            else if ("health.open_settings".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnHealth.openSettings(this));
+            }
+            // Low-power activity transitions (in-vehicle, walking, running,
+            // cycling, still) through Play Services.
+            else if ("activity.start".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnActivityRecognition.start(this));
+            }
+            else if ("activity.stop".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnActivityRecognition.stop(this));
+            }
+            else if ("activity.status".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnActivityRecognition.status(this));
+            }
+            // Generic USB host bridge: enumerate, permission, open and
+            // bulk/control transfers. JawnUsb keeps its own connections; the
+            // audio paths (JawnUsbAudio/JawnUsbProbe) are untouched.
+            else if ("usb.list".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnUsb.shared(this).list());
+            }
+            else if ("usb.request_permission".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnUsb.shared(this)
+                    .requestPermission(usbInt(args, "device_id")));
+            }
+            else if ("usb.open".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                Integer index = args == null || !args.has("interface_index")
+                    ? null : args.optInt("interface_index", 0);
+                reply.put("ok", true);
+                reply.put("result", JawnUsb.shared(this)
+                    .open(usbInt(args, "device_id"), index));
+            }
+            else if ("usb.bulk".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnUsb.shared(this).bulk(
+                    usbInt(args, "device_id"),
+                    usbInt(args, "endpoint_address"),
+                    args == null ? "" : args.optString("data_hex", ""),
+                    args == null ? 0 : args.optInt("length", 0),
+                    args == null ? 0 : args.optInt("timeout_ms", 0)));
+            }
+            else if ("usb.control".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnUsb.shared(this).control(
+                    usbInt(args, "device_id"),
+                    usbInt(args, "request_type"),
+                    usbInt(args, "request"),
+                    usbInt(args, "value"),
+                    usbInt(args, "index"),
+                    args == null ? "" : args.optString("data_hex", ""),
+                    args == null ? 0 : args.optInt("length", 0),
+                    args == null ? 0 : args.optInt("timeout_ms", 0)));
+            }
+            else if ("usb.close".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnUsb.shared(this)
+                    .close(usbInt(args, "device_id")));
+            }
+
+
+            // UWB is optional hardware: all four verbs answer on a phone without it.
+            else if ("uwb.status".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", uwb.status());
+            }
+            else if ("uwb.range_start".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                JSONObject result = uwb.start(args == null ? new JSONObject() : args);
+                boolean started = result.optBoolean("started", false);
+                reply.put("ok", started);
+                if (!started) reply.put("error", result.optString("error", "unsupported"));
+                reply.put("result", result);
+            }
+            else if ("uwb.range_stop".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", uwb.stop());
+            }
+            else if ("uwb.range_status".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", uwb.rangeStatus());
+
+            }
             // Opens the app's own grant screen: ACTIVITY_RECOGNITION for the
             // step sensors, audio, camera and the special-access pages.
             else if ("permissions.open".equals(method) || "app.permissions".equals(method)) {
@@ -747,6 +1005,140 @@ public class DeviceService extends Service {
                 reply.put("ok", true);
                 reply.put("result", audioLevel(args == null ? new JSONObject() : args));
             }
+
+
+
+            // Room-level presence from BLE advertisements and the companion
+            // pairing that makes a watch/band/headset's arrival explicit.
+            else if ("ble.presence_start".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                JSONObject result = blePresenceStart(args == null ? new JSONObject() : args);
+                String error = result.optString("error", "");
+                reply.put("ok", error.isEmpty());
+                if (!error.isEmpty()) reply.put("error", error);
+                reply.put("result", result);
+            }
+            else if ("ble.presence_stop".equals(method)) {
+                JawnBlePresenceService.stop(this);
+                JSONObject result = new JSONObject();
+                result.put("scanning", false);
+                reply.put("ok", true);
+                reply.put("result", result);
+            }
+            else if ("ble.presence_status".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnBlePresence.statusOf(this));
+            }
+            else if ("ble.associate".equals(method)) {
+                JSONObject result = bleAssociate();
+                String error = result.optString("error", "");
+                reply.put("ok", error.isEmpty());
+                if (!error.isEmpty()) reply.put("error", error);
+                reply.put("result", result);
+            }
+            else if ("ble.associations".equals(method)) {
+                JSONObject result = new JSONObject();
+                result.put("associations", JawnCompanionActivity.associations(this));
+                reply.put("ok", true);
+                reply.put("result", result);
+            }
+            // NFC: the house badge as a card (host card emulation) and one
+            // native reader pass. Every verb answers {supported:false} on a
+            // phone without NFC instead of throwing.
+            else if ("nfc.hce_status".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", nfcHceStatus());
+            }
+            else if ("nfc.card_get".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", nfcCardGet());
+            }
+            else if ("nfc.card_set".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", nfcCardSet(args == null ? new JSONObject() : args));
+            }
+            else if ("nfc.card_clear".equals(method)) {
+                JawnHceService.clearCard(this);
+                JSONObject result = new JSONObject();
+                result.put("supported", nfcAdapter() != null);
+                result.put("card", JawnHceService.cardSummary(this));
+                reply.put("ok", true);
+                reply.put("result", result);
+            }
+            else if ("nfc.reader_start".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", nfcReaderStart());
+            }
+            else if ("nfc.reader_stop".equals(method)) {
+                JawnNfcReaderActivity.stop();
+                reply.put("ok", true);
+                reply.put("result", nfcReaderStatus());
+            }
+            else if ("nfc.reader_status".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", nfcReaderStatus());
+            }
+            // Displays and the dock dream. All local: DisplayManager's list,
+            // the house status on a chosen display, and whether the dream is
+            // declared and selected in Settings. No network.
+            else if ("display.list".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", displayList());
+            }
+            else if ("display.present".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", displayPresent(request.optJSONObject("args")));
+            }
+            else if ("display.dream_status".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnDreamService.status(this));
+            }
+            // Device owner appliance mode. status is read-only; every other
+            // verb gates on isDeviceOwnerApp inside JawnDeviceOwner before it
+            // touches a policy, and answers not_device_owner otherwise.
+            else if ("device.owner_status".equals(method)) {
+                JawnDeviceOwner.status(this, reply);
+            }
+            else if ("device.owner_lock_task".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                JawnDeviceOwner.lockTask(this, args != null && args.optBoolean("enter", false), reply);
+            }
+            else if ("device.owner_grant".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                JawnDeviceOwner.grant(this, args == null ? "" : args.optString("permission", ""), reply);
+            }
+            else if ("device.owner_revoke".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                JawnDeviceOwner.revoke(this, args == null ? "" : args.optString("permission", ""), reply);
+            }
+            else if ("device.owner_install_ca".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                JawnDeviceOwner.installCa(this, args == null ? "" : args.optString("pem", ""), reply);
+            }
+            else if ("device.owner_reboot".equals(method)) {
+                JawnDeviceOwner.reboot(this, reply);
+            }
+            else if ("device.owner_remove".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                JawnDeviceOwner.remove(this, args != null && args.optBoolean("confirm", false), reply);
+            }
+
+
+            // The phone's own media/game mix, through the platform's
+            // MediaProjection consent. The first call opens the consent
+            // trampoline and answers consent_required; the next one records.
+            else if ("audio.playback_capture".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnPlaybackCapture.capture(
+                    this, args == null ? new JSONObject() : args));
+            }
+            else if ("audio.playback_capture_status".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnPlaybackCapture.status(this));
+
+            }
             else {
                 reply.put("ok", false);
                 reply.put("error", "unknown method");
@@ -761,6 +1153,135 @@ public class DeviceService extends Service {
             } catch (Throwable ignored) {}
             return reply;
         }
+    }
+
+    // ---- NFC: the house badge and the native reader ----
+
+    private NfcAdapter nfcAdapter() {
+        try { return NfcAdapter.getDefaultAdapter(this); } catch (Throwable t) { return null; }
+    }
+
+    /** nfc.hce_status: NFC present, NFC on, and whether a badge card is stored. */
+    private JSONObject nfcHceStatus() {
+        JSONObject result = new JSONObject();
+        try {
+            NfcAdapter adapter = nfcAdapter();
+            result.put("supported", adapter != null);
+            result.put("enabled", adapter != null && adapter.isEnabled());
+            result.put("hce", getPackageManager()
+                .hasSystemFeature(PackageManager.FEATURE_NFC_HOST_CARD_EMULATION));
+            result.put("card", JawnHceService.cardSummary(this));
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "nfc status failed", t);
+        }
+        return result;
+    }
+
+    /** nfc.card_get: the stored card, token included (this socket is already
+     *  authenticated; the token is what lets the house re-pair a badge). */
+    private JSONObject nfcCardGet() {
+        JSONObject result = new JSONObject();
+        try {
+            NfcAdapter adapter = nfcAdapter();
+            result.put("supported", adapter != null);
+            JSONObject card = JawnHceService.readCard(this);
+            JSONObject out = new JSONObject();
+            String token = card == null ? "" : card.optString("token", "");
+            out.put("id", card == null ? "" : card.optString("id", ""));
+            out.put("label", card == null ? "" : card.optString("label", ""));
+            out.put("token", token);
+            out.put("has_token", !token.isEmpty());
+            result.put("card", out);
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "nfc card read failed", t);
+        }
+        return result;
+    }
+
+    /** nfc.card_set {id,label,token}: an empty token stores an inactive card. */
+    private JSONObject nfcCardSet(JSONObject args) {
+        JSONObject result = new JSONObject();
+        try {
+            result.put("supported", nfcAdapter() != null);
+            result.put("card", JawnHceService.writeCard(this,
+                args.optString("id", ""),
+                args.optString("label", ""),
+                args.optString("token", "")));
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "nfc card write failed", t);
+        }
+        return result;
+    }
+
+    /** nfc.reader_start: open the translucent reader for one tag. */
+    private JSONObject nfcReaderStart() {
+        JSONObject result = new JSONObject();
+        try {
+            NfcAdapter adapter = nfcAdapter();
+            boolean supported = adapter != null;
+            boolean enabled = supported && adapter.isEnabled();
+            result.put("supported", supported);
+            result.put("enabled", enabled);
+            boolean started = false;
+            if (enabled) {
+                Intent intent = new Intent(this, JawnNfcReaderActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                startActivity(intent);
+                started = true;
+            }
+            result.put("running", started);
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "reader could not start", t);
+        }
+        return result;
+    }
+
+    /** nfc.reader_status: whether a read is open and the last compact tap. */
+    private JSONObject nfcReaderStatus() {
+        JSONObject result = new JSONObject();
+        try {
+            NfcAdapter adapter = nfcAdapter();
+            result.put("supported", adapter != null);
+            result.put("enabled", adapter != null && adapter.isEnabled());
+            result.put("running", JawnNfcReaderActivity.isRunning());
+            JSONObject last = JawnNfcBridge.lastReaderTap(this);
+            result.put("last", last == null ? JSONObject.NULL : last);
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "nfc reader status failed", t);
+        }
+        return result;
+    }
+    // --- displays and the dock dream --------------------------------------
+
+    /** The logical displays DisplayManager lists, default first. */
+    private JSONObject displayList() {
+        JSONObject out = new JSONObject();
+        try {
+            JSONArray displays = JawnDisplays.list(this);
+            out.put("supported", JawnDisplays.supported());
+            out.put("default_id", Display.DEFAULT_DISPLAY);
+            out.put("count", displays.length());
+            out.put("displays", displays);
+        } catch (Throwable t) {
+            try { out.put("error", String.valueOf(t.getMessage())); } catch (Throwable ignored) { }
+        }
+        return out;
+    }
+
+    /**
+     * Start JawnDisplayActivity on one display. A missing or unknown
+     * display_id is the caller's error; a display that cannot take the launch
+     * reports launched=false rather than showing the status on the phone.
+     */
+    private JSONObject displayPresent(JSONObject args) throws Exception {
+        if (args == null || !args.has("display_id")) {
+            throw new IllegalArgumentException("display_id is required");
+        }
+        int id = args.optInt("display_id", Display.INVALID_DISPLAY);
+        JSONObject out = JawnDisplays.describe(this, id);
+        if (out == null) throw new IllegalArgumentException("unknown display_id " + id);
+        out.put("launched", JawnDisplays.present(this, id));
+        return out;
     }
 
     /** Shared shape for accessibility.get / accessibility.set / accessibility.status. */
@@ -796,6 +1317,25 @@ public class DeviceService extends Service {
         return result;
     }
 
+    /** Start JawnHealthActivity from the service, for the Health Connect grants. */
+    private JSONObject requestHealthPermissions() {
+        JSONObject result = new JSONObject();
+        try {
+            Intent intent = new Intent(this, JawnHealthActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            result.put("opened", true);
+            result.put("available", JawnHealth.isAvailable(this));
+            result.put("permissions", new JSONArray(JawnHealth.permissions()));
+        } catch (Throwable t) {
+            try {
+                result.put("opened", false);
+                result.put("error", String.valueOf(t.getMessage()));
+            } catch (Throwable ignored) { }
+        }
+        return result;
+    }
+
     private JSONObject accessibilitySettings() {
         JSONObject result = new JSONObject();
         try {
@@ -808,6 +1348,74 @@ public class DeviceService extends Service {
                 result.put("opened", false);
                 result.put("error", String.valueOf(t.getMessage()));
             } catch (Throwable ignored) {}
+        }
+        return result;
+    }
+
+    // --- BLE presence and companion devices --------------------------------
+
+    /**
+     * Start the presence scan. The filters are validated here so a bad address
+     * or UUID is a sentence in the reply, not a scan that silently matches
+     * nothing; the foreground service then owns the scanner. The reply says
+     * {@code scanning:true} once the start was handed over - the service
+     * re-checks the radio and permissions and posts a sentence if it refuses.
+     *
+     * A request with no filter that names an address, a name or a service UUID
+     * is refused with {@code error:"filters_required"}: an unfiltered
+     * always-on scan would collect every advertiser in range (battery and
+     * privacy), and no time-capped discovery mode is offered here.
+     */
+    private JSONObject blePresenceStart(JSONObject args) {
+        JSONObject result = new JSONObject();
+        try {
+            JSONArray filters = JawnBlePresence.normalizeFilters(args.optJSONArray("filters"));
+            boolean lowPower = args.optBoolean("low_power", true);
+            result.put("scanning", JawnBlePresence.isScanning());
+            result.put("filters", filters);
+            if (!JawnBlePresence.hasUsableFilter(filters)) {
+                result.put("error", JawnBlePresence.ERROR_FILTERS_REQUIRED);
+                result.put("message", JawnBlePresence.describeError(
+                        JawnBlePresence.ERROR_FILTERS_REQUIRED));
+                return result;
+            }
+            String problem = JawnBlePresence.precheck(this);
+            if (problem != null) {
+                result.put("error", problem);
+                return result;
+            }
+            if (!JawnBlePresenceService.start(this, filters.toString(), lowPower)) {
+                String error = JawnBlePresence.lastError(this);
+                result.put("error", error.isEmpty() ? "could_not_start" : error);
+                result.put("scanning", JawnBlePresence.isScanning());
+                return result;
+            }
+            JawnBlePresence.rememberFilters(this, filters);
+            result.put("scanning", true);
+            result.put("filters", filters);
+        } catch (Throwable t) {
+            try {
+                result.put("scanning", JawnBlePresence.isScanning());
+                result.put("filters", new JSONArray());
+                result.put("error", String.valueOf(t.getMessage()));
+            } catch (Throwable ignored) { }
+        }
+        return result;
+    }
+
+    /** Open the CompanionDeviceManager chooser for a watch, band or headset. */
+    private JSONObject bleAssociate() {
+        JSONObject result = new JSONObject();
+        try {
+            Intent intent = new Intent(this, JawnCompanionActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            result.put("opened", true);
+        } catch (Throwable t) {
+            try {
+                result.put("opened", false);
+                result.put("error", String.valueOf(t.getMessage()));
+            } catch (Throwable ignored) { }
         }
         return result;
     }
@@ -2257,6 +2865,44 @@ public class DeviceService extends Service {
         }
     }
 
+    /**
+     * auth.passkey_available: whether this phone can run the platform
+     * Credential Manager (API 34+) and whether it has a StrongBox keystore.
+     */
+    private JSONObject passkeyAvailable() throws Exception {
+        JSONObject result = new JSONObject();
+        boolean available = JawnPasskeys.available(this);
+        result.put("available", available);
+        result.put("strongbox", JawnPasskeys.strongboxAvailable(this));
+        if (!available) { result.put("error", "unsupported"); }
+        return result;
+    }
+
+    /**
+     * auth.passkey_create / auth.passkey_get: start the system selector and
+     * return the request id auth.passkey_result is polled with. The origin is
+     * the caller's when it sends one; it is optional and never invented here.
+     */
+    private JSONObject passkeyRequest(JSONObject args, String mode) throws Exception {
+        String json = args == null ? "" : args.optString("json", "");
+        String origin = args == null ? "" : args.optString("origin", "");
+        JSONObject result = new JSONObject();
+        result.put("request_id", JawnPasskeys.request(this, mode, json, origin));
+        return result;
+    }
+
+    /** auth.passkey_result: the stored WebAuthn response JSON for a request id. */
+    private JSONObject passkeyResult(JSONObject args) {
+        return JawnPasskeys.result(args == null ? null : args.optString("request_id", ""));
+    }
+
+    /** auth.strongbox_available: the secure element, reported on its own. */
+    private JSONObject strongboxAvailable() throws Exception {
+        JSONObject result = new JSONObject();
+        result.put("strongbox", JawnPasskeys.strongboxAvailable(this));
+        return result;
+    }
+
     /** termux-notification-list's shape, from the listener's active set. */
     private JSONObject notificationList() throws Exception {
         StatusBarNotification[] active = JawnNotificationListener.active();
@@ -2336,14 +2982,17 @@ public class DeviceService extends Service {
 
     // --- media, share, open ------------------------------------------------
 
-    private MediaPlayer mediaPlayer;
-
-    /** One player for jawn's clips (Piper's WAV, notification sounds). */
+    /** One player for jawn's clips (Piper's WAV, notification sounds). It now
+     *  belongs to JawnMedia, the process-wide owner that carries the media
+     *  session behind the lockscreen, Bluetooth and media.control; the reply
+     *  is unchanged, but playback is no longer private to this bridge. */
     private synchronized JSONObject media(JSONObject args) throws Exception {
         String action = args == null ? "play" : args.optString("action", "play");
         JSONObject result = new JSONObject();
+        JawnMedia playing = JawnMedia.get(this);
+        if (playing == null) throw new IllegalStateException("no media player");
         if ("stop".equals(action)) {
-            releaseMedia();
+            playing.stop();
             result.put("playing", false);
             return result;
         }
@@ -2357,25 +3006,16 @@ public class DeviceService extends Service {
 
         String path = args.optString("path", "");
         if (path.isEmpty()) throw new IllegalArgumentException("no path");
-        releaseMedia();
-        mediaPlayer = new MediaPlayer();
-        mediaPlayer.setAudioAttributes(new AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build());
-        mediaPlayer.setDataSource(path);
-        mediaPlayer.prepare();
-        mediaPlayer.start();
         result.put("playing", true);
-        result.put("duration_ms", mediaPlayer.getDuration());
+        result.put("duration_ms", playing.play(path));
         return result;
     }
 
+    /** Silence is king: stop whatever the house's player has going, but keep
+     *  the session (and its now-playing notice) for the next clip. */
     private synchronized void releaseMedia() {
-        if (mediaPlayer == null) return;
-        try { mediaPlayer.stop(); } catch (Throwable ignored) {}
-        try { mediaPlayer.release(); } catch (Throwable ignored) {}
-        mediaPlayer = null;
+        JawnMedia playing = JawnMedia.current();
+        if (playing != null) playing.stop();
     }
 
     private static final String FILE_AUTHORITY_SUFFIX = ".jawnupdates";
@@ -3143,6 +3783,11 @@ public class DeviceService extends Service {
     private static int limit(JSONObject args, int fallback) {
         int limit = args == null ? fallback : args.optInt("limit", fallback);
         return Math.max(1, Math.min(5000, limit));
+    }
+
+    /** A required USB arg: -1 when absent, so the verb can answer a sentence. */
+    private static int usbInt(JSONObject args, String key) {
+        return args == null || !args.has(key) ? -1 : args.optInt(key, -1);
     }
 
     private static String smsType(int type) {
@@ -4005,6 +4650,48 @@ public class DeviceService extends Service {
             for (Bitmap picture : pictures) picture.recycle();
             if (canvasBitmap != null) canvasBitmap.recycle();
         }
+    }
+
+    /** Answer an OCR call: the detail rides in `result`, and a failure in
+     *  `error` too, so the caller can branch without opening the object. */
+    private static void answerOcr(JSONObject reply, JSONObject made) throws org.json.JSONException {
+        boolean ok = made.optBoolean("ok", false);
+        reply.put("ok", ok);
+        if (!ok) reply.put("error", made.optString("error", "ocr failed"));
+        reply.put("result", made);
+    }
+
+    /** `image.ocr_base64`: decode in memory to a temp file, read it, delete it.
+     *  The bytes and the recognised text are never logged, and the file lives
+     *  only for the length of the call. */
+    private JSONObject imageOcrBase64(JSONObject args) {
+        File temp = null;
+        try {
+            String data = args.optString("data", "");
+            if (data.isEmpty()) return JawnOcr.failure("no_data");
+            String mime = args.optString("mime", "image/jpeg");
+            temp = File.createTempFile("jawn-ocr-", "." + ocrExtension(mime), getCacheDir());
+            byte[] bytes = Base64.decode(data, Base64.DEFAULT);
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                out.write(bytes);
+            }
+            return JawnOcr.recognize(this, temp.getAbsolutePath());
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "image.ocr_base64 failed: " + t.getClass().getSimpleName());
+            return JawnOcr.failure("could_not_read_image");
+        } finally {
+            if (temp != null) temp.delete();
+        }
+    }
+
+    /** A temp-file suffix from the caller's mime; the decoder sniffs content. */
+    private static String ocrExtension(String mime) {
+        String lower = mime == null ? "" : mime.toLowerCase(Locale.US);
+        if (lower.contains("png")) return "png";
+        if (lower.contains("webp")) return "webp";
+        if (lower.contains("bmp")) return "bmp";
+        if (lower.contains("gif")) return "gif";
+        return "jpg";
     }
 
     /** Raw dimensions of a video's picture, as the retriever reports them. */

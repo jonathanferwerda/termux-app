@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The policies a device owner may use, kept to what the appliance needs:
+    lock the house device now, wipe it if it is lost, require encrypted storage
+    and disable the camera. Nothing here is applied on its own - the DeviceService
+    verbs call the policy API explicitly, and only while this app is the owner.
+-->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-policies>
+        <force-lock />
+        <wipe-data />
+        <encrypted-storage />
+        <disable-camera />
+    </uses-policies>
+</device-admin>

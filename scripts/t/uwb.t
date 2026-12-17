@@ -1,0 +1,109 @@
+#!/usr/bin/perl
+# UWB address and word helpers, from the app's side. Run: perl scripts/t/uwb.t
+#
+# app/src/test/java/com/jawnos/app/JawnUwbSpecTest.java is a plain JUnit class:
+# it calls only JawnUwbSpec (address parsing, confidence words, peer UUID,
+# rounding), which names no platform type at all. So this compiles the helper
+# and its test with javac and runs JUnitCore, in about a second, with no Gradle
+# daemon, no device and no network. JawnUwb itself is NOT compiled here: its
+# ranging half is API 36 and would need the platform stubs to resolve.
+# `./gradlew :app:testDebugUnitTest` runs the same class during a build.
+#
+# java and android.jar are both needed: the JVM verifies the whole class when
+# it links it, so the stub types must be visible even though nothing calls one.
+#
+# Skips, rather than fails, when the JDK or the jars are not installed - this
+# test must run on a machine that has never built the app.
+
+use strict;
+use warnings;
+use File::Find ();
+use File::Temp qw(tempdir);
+use FindBin ();
+use IPC::Open3 qw(open3);
+use Symbol qw(gensym);
+use Test::More;
+
+my $repo = "$FindBin::Bin/../..";
+
+sub which {
+	my ($name) = @_;
+	my @dirs = ($ENV{'JAVA_HOME'} ? "$ENV{'JAVA_HOME'}/bin" : (),
+		split(/:/, $ENV{'PATH'} || ''));
+	for my $dir (@dirs) {
+		return "$dir/$name" if $dir && -x "$dir/$name";
+	}
+	return undef;
+}
+
+# The jars a build already fetched; a machine that never built has none.
+sub jar_under {
+	my ($root, $name) = @_;
+	my @found;
+	return undef unless $root && -d $root;
+	File::Find::find({ no_chdir => 1, wanted => sub {
+		push @found, $File::Find::name if -f $File::Find::name && m{(?:^|/)\Q$name\E-[\d.]+\.jar\z};
+	} }, $root);
+	return (sort @found)[-1];
+}
+
+sub sdk_dir {
+	my $props = "$repo/local.properties";
+	if (open(my $fh, '<', $props)) {
+		while (<$fh>) { return $1 if /^\s*sdk\.dir\s*=\s*(.+?)\s*$/; }
+	}
+	return $ENV{'ANDROID_SDK_ROOT'} || $ENV{'ANDROID_HOME'};
+}
+
+sub android_jar {
+	my $sdk = sdk_dir();
+	return undef unless $sdk;
+	my @plats = sort {
+		($b =~ m{android-(\d+)/android\.jar\z})[0] <=> ($a =~ m{android-(\d+)/android\.jar\z})[0]
+	} glob("$sdk/platforms/android-*/android.jar");
+	return $plats[0];
+}
+
+sub run {
+	my @cmd = @_;
+	my $err = gensym;
+	my $pid = open3(my $in, my $out, $err, @cmd);
+	close $in;
+	local $/;
+	my $stdout = <$out> // '';
+	my $stderr = <$err> // '';
+	waitpid $pid, 0;
+	return ($stdout . $stderr, $? >> 8);
+}
+
+my $javac = which('javac');
+my $java = which('java');
+my $android = android_jar();
+my $junit = jar_under("$ENV{'HOME'}/.gradle/caches/modules-2/files-2.1/junit/junit", 'junit');
+my $hamcrest = jar_under("$ENV{'HOME'}/.gradle/caches/modules-2/files-2.1/org.hamcrest/hamcrest-core", 'hamcrest-core');
+
+plan skip_all => 'no javac/java on PATH (set JAVA_HOME)' unless $javac && $java;
+plan skip_all => "no android.jar under " . (sdk_dir() || 'local.properties sdk.dir') unless $android;
+plan skip_all => 'no junit/hamcrest in the Gradle cache (run a build once)' unless $junit && $hamcrest;
+
+my $tmp = tempdir(CLEANUP => 1);
+my $classesDir = "$tmp/classes";
+my @sources = (
+	"$repo/app/src/main/java/com/jawnos/app/JawnUwbSpec.java",
+	"$repo/app/src/test/java/com/jawnos/app/JawnUwbSpecTest.java",
+);
+my @classes = qw(com.jawnos.app.JawnUwbSpecTest);
+my $classpath = join(':', $android, $junit, $hamcrest);
+
+my ($out, $rc) = run($javac, '-nowarn', '-d', $classesDir, '-cp', $classpath, @sources);
+ok($rc == 0, 'the UWB spec and its test compile') or diag($out);
+
+SKIP: {
+	skip 'compilation failed', 2 unless $rc == 0;
+	($out, $rc) = run($java, '-cp', join(':', $classesDir, $classpath),
+		'org.junit.runner.JUnitCore', @classes);
+	ok($rc == 0, 'the UWB spec tests are green') or diag($out);
+	like($out, qr{^OK \(\d+ tests?\)}m, 'JUnit ran every case') or diag($out);
+}
+
+done_testing();
