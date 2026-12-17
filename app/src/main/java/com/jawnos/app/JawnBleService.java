@@ -36,6 +36,9 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetAddress;
@@ -43,6 +46,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -166,6 +170,13 @@ public class JawnBleService extends Service {
     private volatile boolean running = true;
     private final CopyOnWriteArrayList<Socket> clients = new CopyOnWriteArrayList<Socket>();
     private final Object writeLock = new Object();
+    /** Connections that have not completed the hello yet. */
+    private final java.util.concurrent.atomic.AtomicInteger pending =
+        new java.util.concurrent.atomic.AtomicInteger();
+    private static final int MAX_PENDING = 16;
+    private static final String TOKEN_NAME = "ble.token";
+    /** The shared secret jawn reads from $HOME/.jawn/ble.token. */
+    private String token = "";
 
     private BluetoothAdapter adapter;
 
@@ -185,6 +196,34 @@ public class JawnBleService extends Service {
     private boolean scanning = false;
     /** Handler-thread owned (scan results are posted onto it). */
     private final List<String> scanSeen = new ArrayList<String>();
+
+    /** The token jawn reads from $HOME/.jawn/ble.token. Null when it cannot be secured. */
+    private String ensureToken() {
+        try {
+            File dir = new File(getFilesDir(), "home/.jawn");
+            if (!dir.exists() && !dir.mkdirs()) return null;
+            File file = new File(dir, TOKEN_NAME);
+            if (file.isFile()) {
+                try (BufferedReader in = new BufferedReader(
+                        new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+                    String existing = in.readLine();
+                    if (existing != null) {
+                        existing = existing.trim();
+                        if (JawnBleToken.valid(existing)) return existing;
+                    }
+                }
+            }
+            String fresh = JawnBleToken.newToken(new SecureRandom());
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                out.write((fresh + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+            try { android.system.Os.chmod(file.getAbsolutePath(), 0600); } catch (Throwable ignored) { }
+            return JawnBleToken.valid(fresh) ? fresh : null;
+        } catch (Throwable t) {
+            Logger.logError(LOG_TAG, "token setup failed: " + t);
+            return null;
+        }
+    }
 
     private boolean hasPerm(String perm) {
         return checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED;
@@ -222,6 +261,13 @@ public class JawnBleService extends Service {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
         Notification n = b.setContentTitle("JawnOS BLE bridge").setContentText("Bluetooth LE link running").setSmallIcon(R.drawable.jawn_logo).setOngoing(true).build();
         startForeground(NOTIFICATION_ID, n);
+
+        token = ensureToken();
+        if (token == null) {
+            Logger.logError(LOG_TAG, "no BLE bridge token; refusing to listen");
+            stopSelf();
+            return;
+        }
 
         thread = new HandlerThread("jawn-ble");
         thread.start();
@@ -322,12 +368,13 @@ public class JawnBleService extends Service {
         while (running) {
             try {
                 Socket c = serverSocket.accept();
-                clients.add(c);
-                Logger.logInfo(LOG_TAG, "client connected, total " + clients.size());
-                // tell the new client where things stand; links are handler-owned
-                handler.post(new Runnable() {
-                    public void run() { emitStatus(); }
-                });
+                if (pending.incrementAndGet() > MAX_PENDING) {
+                    pending.decrementAndGet();
+                    Logger.logInfo(LOG_TAG, "too many unauthenticated clients; refusing");
+                    try { c.close(); } catch (Throwable ignored) { }
+                    continue;
+                }
+                Logger.logInfo(LOG_TAG, "client connected; waiting for hello");
                 new Thread(new clientReader(c)).start();
             } catch (Throwable t) {
                 // A closed socket makes accept() throw "Socket closed" every
@@ -342,38 +389,101 @@ public class JawnBleService extends Service {
         }
     }
 
+    private void sendDirect(Socket c, JSONObject o) {
+        try {
+            OutputStream os = c.getOutputStream();
+            os.write((o.toString() + "\n").getBytes(StandardCharsets.UTF_8));
+            os.flush();
+        } catch (Throwable ignored) { }
+    }
+
+    private static JSONObject helloOk() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("event", "hello");
+            o.put("ok", true);
+            return o;
+        } catch (Throwable t) { return new JSONObject(); }
+    }
+
+    private static JSONObject denied() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("event", "error");
+            o.put("error", "denied");
+            return o;
+        } catch (Throwable t) { return new JSONObject(); }
+    }
+
+    private static JSONObject malformed(String why) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("event", "error");
+            o.put("error", "bad command: " + why);
+            return o;
+        } catch (Throwable t) { return new JSONObject(); }
+    }
+
     private class clientReader implements Runnable {
         private final Socket c;
         clientReader(Socket c) { this.c = c; }
         public void run() {
+            boolean authed = false;
             try {
+                try { c.setSoTimeout(5000); } catch (Throwable ignored) { }
                 BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
                 String line;
                 while ((line = r.readLine()) != null) {
                     if (line.length() > MAX_COMMAND_CHARS) {
-                        emitError("bad command: line too long (" + line.length() + " chars)");
+                        String why = "line too long (" + line.length() + " chars)";
+                        if (!authed) { sendDirect(c, malformed(why)); break; }
+                        emitError("bad command: " + why);
                         continue;
                     }
+                    final JSONObject o;
                     try {
-                        final JSONObject o = new JSONObject(line);
-                        handler.post(new Runnable() {
-                            public void run() { handleCommand(o); }
-                        });
+                        o = new JSONObject(line);
                     } catch (Throwable t) {
                         // JSONTokener's message includes the whole input; a
                         // truncated large command made this a multi-megabyte error
                         // event. Name the reason, never the payload.
                         String why = String.valueOf(t);
                         if (why.length() > 300) why = why.substring(0, 300) + "...";
+                        if (!authed) { sendDirect(c, malformed(why)); break; }
                         emitError("bad command: " + why);
+                        continue;
                     }
+                    if (!authed) {
+                        if (!"hello".equals(o.optString("cmd", ""))
+                                || !JawnBleToken.matches(token, o.optString("token", ""))) {
+                            Logger.logInfo(LOG_TAG, "client refused: no valid token");
+                            sendDirect(c, denied());
+                            break;
+                        }
+                        authed = true;
+                        try { c.setSoTimeout(0); } catch (Throwable ignored) { }
+                        clients.add(c);
+                        sendDirect(c, helloOk());
+                        // tell the new client where things stand; links are handler-owned
+                        handler.post(new Runnable() {
+                            public void run() { emitStatus(); }
+                        });
+                        continue;
+                    }
+                    handler.post(new Runnable() {
+                        public void run() { handleCommand(o); }
+                    });
                 }
             } catch (Throwable t) {
                 Logger.logInfo(LOG_TAG, "client read ended: " + t);
+            } finally {
+                pending.decrementAndGet();
+                if (authed) {
+                    clients.remove(c);
+                    Logger.logInfo(LOG_TAG, "client removed, total " + clients.size());
+                }
+                try { c.close(); } catch (Throwable t) { }
             }
-            clients.remove(c);
-            Logger.logInfo(LOG_TAG, "client removed, total " + clients.size());
-            try { c.close(); } catch (Throwable t) { }
         }
     }
 
