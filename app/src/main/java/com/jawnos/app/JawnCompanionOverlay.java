@@ -826,6 +826,7 @@ public final class JawnCompanionOverlay {
                     web = view;
                     startImePoll();
                     startScreenReceiver(application);
+                    refreshCompanionGreetings(application);
                     view.loadUrl(overlayUrl(application));
                     JawnLog.append("companion overlay: shown");
                 } catch (Throwable t) {
@@ -1892,31 +1893,53 @@ public final class JawnCompanionOverlay {
         return line;
     }
 
-    /** Canned openers for the speech bubble, by hour of day. Opening the
-     *  bubble shows one locally: no fetch and no model call. Mirrors
-     *  THEJAWN_GREETINGS in thejawn_companion.js and GREETINGS in the GTK
-     *  widget.py; keep the three in step. */
-    private static final String[][] GREETINGS = {
-        {"Hey.", "Hey. Quiet out.", "Hey. Still here."},
-        {"Morning!", "Morning. Good to see you.",
-            "Morning! What are we doing today?", "Hey, morning."},
-        {"Hey there.", "Hey. What is on your mind?", "Hello!",
-            "Hey there. I am here.", "Hi - what's on your mind?"},
-        {"Evening!", "Evening. Good to see you.", "Hey, evening."}
-    };
+    /** The server owns the canned openers (`Voice.pm`
+     *  voice_companion_greetings); the last overlay reading is cached here so
+     *  opening the bubble still shows a line at once, with no fetch on the
+     *  tap. The house's single opener is the pre-fetch fallback. */
+    private static volatile JSONObject companionGreetings;
+    private static volatile boolean greetingFetching;
     private static int greetingCount;
     private static String greetingLast = "";
+
+    private static void cacheGreetings(JSONObject reading) {
+        if (reading == null) { return; }
+        JSONObject pools = reading.optJSONObject("greetings");
+        if (pools != null) { companionGreetings = pools; }
+    }
+
+    private static void refreshCompanionGreetings(final Context context) {
+        if (context == null || greetingFetching || companionGreetings != null) { return; }
+        greetingFetching = true;
+        new Thread(() -> {
+            try {
+                String raw = managerGet(context, "/manager/sound/wake/companion?state=1");
+                cacheGreetings(new JSONObject(raw == null ? "{}" : raw));
+            } catch (Throwable ignored) {
+            } finally {
+                greetingFetching = false;
+            }
+        }, "jawn-companion-greetings").start();
+    }
 
     private static String greetingLine() {
         java.util.Calendar now = java.util.Calendar.getInstance();
         int hour = now.get(java.util.Calendar.HOUR_OF_DAY);
-        String[] pool = hour < 5 ? GREETINGS[0]
-            : hour < 12 ? GREETINGS[1]
-            : hour < 18 ? GREETINGS[2] : GREETINGS[3];
+        String key = hour < 5 ? "tired" : hour < 12 ? "morning"
+            : hour < 18 ? "day" : "evening";
+        JSONObject pools = companionGreetings;
+        JSONArray pool = pools == null ? null : pools.optJSONArray(key);
+        if (pool == null || pool.length() == 0) {
+            /* The reading has not landed yet: one house line now, and a
+               background fetch so the next tap has the pool. */
+            refreshCompanionGreetings(app);
+            return hour < 5 ? "Hey." : hour < 12 ? "Morning!"
+                : hour < 18 ? "Hey there." : "Evening!";
+        }
         greetingCount++;
-        String text = pool[Math.floorMod(hour + greetingCount, pool.length)];
-        if (text.equals(greetingLast) && pool.length > 1) {
-            text = pool[Math.floorMod(hour + greetingCount + 1, pool.length)];
+        String text = pool.optString(Math.floorMod(hour + greetingCount, pool.length()), "Hey.");
+        if (text.equals(greetingLast) && pool.length() > 1) {
+            text = pool.optString(Math.floorMod(hour + greetingCount + 1, pool.length()), text);
         }
         greetingLast = text;
         return text;
@@ -3471,6 +3494,7 @@ public final class JawnCompanionOverlay {
         try {
             JSONObject state = new JSONObject(stateRaw == null ? "{}" : stateRaw);
             contextMenuStatus = state.optString("status", "active");
+            cacheGreetings(state);
             String size = state.optString("size", "");
             if (size.equals("small") || size.equals("medium") || size.equals("large")
                     || size.equals("xl") || size.equals("gigantic") || size.equals("humungous")) {
