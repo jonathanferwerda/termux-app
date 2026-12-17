@@ -58,13 +58,23 @@ public class JawnActivityReceiver extends BroadcastReceiver {
 
         SharedPreferences prefs = context.getSharedPreferences(
             JawnActivityRecognition.PREFS, Context.MODE_PRIVATE);
+        String burstId = JawnActivityBurst.id(burst);
         prefs.edit()
             .putString(JawnActivityRecognition.KEY_LAST, record.toString())
             .putString(JawnActivityRecognition.KEY_BURST, JawnActivityBurst.encode(burst))
-            .putString(JawnActivityRecognition.KEY_BURST_ID, JawnActivityBurst.id(burst))
+            .putString(JawnActivityRecognition.KEY_BURST_ID, burstId)
             .putBoolean(JawnActivityRecognition.KEY_REGISTERED, true)
+            .putInt(JawnActivityRecognition.KEY_RECEIVED,
+                prefs.getInt(JawnActivityRecognition.KEY_RECEIVED, 0) + 1)
+            .putLong(JawnActivityRecognition.KEY_RECEIVED_AT, now)
             .remove(JawnActivityRecognition.KEY_ERROR)
             .apply();
+
+        // A drive is easy to miss when the only witness is a quiet broadcast;
+        // this line is what makes the probe (and a `tail` of the phone log)
+        // show that Play Services delivered it.
+        JawnLog.append("activity: " + burst.size() + " event(s) " + newest.type
+            + " " + newest.transition + " burst=" + burstId + " at=" + now);
 
         JawnPhoneBridge.notifyHouse(context, "activity");
     }

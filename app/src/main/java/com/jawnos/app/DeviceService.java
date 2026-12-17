@@ -203,6 +203,10 @@ public class DeviceService extends Service {
         acceptor = new Thread(this::acceptLoop, "jawn-device-accept");
         acceptor.start();
         Log.i(LOG_TAG, "device bridge listening on 127.0.0.1:" + PORT);
+        // Play Services keeps the activity registration, not this process. An
+        // update or force-stop drops it while the pref still says registered;
+        // re-ask here, where every process start passes.
+        JawnActivityRecognition.ensure(this);
         // A service that died mid-call can leave the route on the gateway; clear
         // it, and keep the phone's media off the gateway from now on.
         final Context app = getApplicationContext();
@@ -908,7 +912,7 @@ public class DeviceService extends Service {
             // cycling, still) through Play Services.
             else if ("activity.start".equals(method)) {
                 reply.put("ok", true);
-                reply.put("result", JawnActivityRecognition.start(this));
+                reply.put("result", JawnActivityRecognition.startNow(this));
             }
             else if ("activity.stop".equals(method)) {
                 reply.put("ok", true);
@@ -917,6 +921,10 @@ public class DeviceService extends Service {
             else if ("activity.status".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", JawnActivityRecognition.status(this));
+            }
+            else if ("activity.probe".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnActivityRecognition.probe(this));
             }
             // Generic USB host bridge: enumerate, permission, open and
             // bulk/control transfers. JawnUsb keeps its own connections; the

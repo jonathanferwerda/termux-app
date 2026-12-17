@@ -24,6 +24,15 @@ public class JawnUpdateReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         if (intent == null || !Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) return;
         Logger.logInfo(LOG_TAG, "MY_PACKAGE_REPLACED received");
+        // The update also drops the Play Services activity registration. The
+        // device service start below is not guaranteed when the tailnet is off,
+        // so ask here as well and keep the broadcast alive until the Task answers.
+        final PendingResult pending = goAsync();
+        new Thread(() -> {
+            try { JawnActivityRecognition.ensureNow(context); }
+            catch (Throwable ignored) {}
+            finally { pending.finish(); }
+        }, "jawn-activity-update").start();
         // The service re-reads the person's stored choices; this only nudges it
         // when the tailnet is both joined and set to heal itself.
         if (!JawnTailnetController.isEnabled(context)) return;
