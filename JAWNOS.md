@@ -1,4 +1,34 @@
 
+## Five security fixes (build 1505, 2026-12-17)
+
+- **Autofill never takes a web origin from a non-browser.** `JawnAutofillService`
+  sends `origin` only when the structure's package is one of the manager's
+  trusted browsers (`JawnAutofillScope`, the same list as
+  `%credential_browser_app`); any other app stays scoped by its package, so a
+  fake form cannot ask for a bank's saved login or poison it on save.
+  `JawnAutofillScopeTest` pins the rule.
+- **The house certificate is pinned.** `JawnHouseTls` accepts a manager leaf
+  only when it matches `server/fullchain.pem` or `server/peer-fullchain.pem`;
+  loopback keeps the permissive path, and no pin falls back to the platform CA
+  store, never trust-all. Applied to the autofill client, the phone/home/browser/
+  updater clients, and the WebView's SSL-error handler. `JawnHouseTlsTest`
+  covers the pure decisions.
+- **The BLE bridge requires a token.** `JawnBleService` writes
+  `$HOME/.jawn/ble.token` (mode 600) and refuses every connection until a
+  `{"cmd":"hello","token":...}` line matches; status and commands come only
+  after it. `scripts/jawn-bt` sends the hello (with a legacy fallback for an
+  older app). `JawnBleTokenTest` and t/153/t/486 cover it. **The app update and
+  the tree's `jawn-bt` must both reach a device**, or the bridge is unavailable
+  (not open) until they do.
+- **The device bridge fails closed.** If the token cannot be created or read,
+  `DeviceService` stops before binding instead of accepting an empty token;
+  comparison is constant-time (`JawnBridgeToken`). `JawnBridgeTokenTest`.
+- **House-only receivers require the signature permission.** `JawnMmsReceiver`
+  and `JawnClockReceiver` now require
+  `com.jawnos.app.permission.JAWN_INTERNAL`, so another app cannot forge an MMS
+  download or ring/dismiss an alarm. `JawnClockSound` also refuses a sound path
+  outside the jawn folder. `scripts/t/device-capabilities.t` pins both.
+
 ## A parked socket no longer starves the bridge (build 1502, 2026-12-17)
 
 - **A connection is a thread, so a fixed pool capped clients, not work.** The
