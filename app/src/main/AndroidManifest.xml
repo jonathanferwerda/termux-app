@@ -10,6 +10,17 @@
         android:name="android.software.leanback"
         android:required="false" />
 
+    <!-- Jawn's own signature-level permission: the notification receiver accepts
+         a broadcast only from a caller that holds it. jawn's notification_sender
+         runs `am broadcast` as the app's own SessionService (the app UID), so
+         the app holds the permission itself; no other app can post a
+         trusted-looking notification. Deliberately not on JawnWakeReceiver,
+         which adb must still reach. -->
+    <permission
+        android:name="com.jawnos.app.permission.JAWN_INTERNAL"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.jawnos.app.permission.JAWN_INTERNAL" />
+
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- The Network app suggests a Wi-Fi network (API 29+) or opens the
@@ -233,7 +244,10 @@
         <!-- Posts jawn's notifications from the app, so the badge lands on the
              app's own launcher icon (jawn's notification_sender broadcasts
              com.jawnos.app.JAWN_NOTIFY here). -->
-        <receiver android:name=".app.JawnNotifyReceiver" android:exported="true">
+        <receiver
+            android:name=".app.JawnNotifyReceiver"
+            android:exported="true"
+            android:permission="com.jawnos.app.permission.JAWN_INTERNAL">
             <intent-filter>
                 <action android:name="com.jawnos.app.JAWN_NOTIFY" />
                 <action android:name="com.jawnos.app.JAWN_NOTIFY_PRUNE" />

@@ -35,7 +35,9 @@ import androidx.core.view.WindowInsetsControllerCompat;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The JawnOS web app, full screen, in the app's own WebView.
@@ -63,7 +65,6 @@ public class JawnWebViewActivity extends Activity {
     private JawnAudioOboe audio;
     public static final String EXTRA_URL = "com.jawnos.app.EXTRA_URL";
     public static final String EXTRA_SHOW_WHEN_LOCKED = "com.jawnos.app.EXTRA_SHOW_WHEN_LOCKED";
-    private String houseHost = "";
     private boolean gateFallback = false;
     // A device with no seeded JawnOS is provisioned once, in the background,
     // before the manager opens. A device that already has the house never
@@ -77,6 +78,12 @@ public class JawnWebViewActivity extends Activity {
     private JawnNetwork network;
     private boolean networkAttached = false;
     private volatile boolean onLocalPage = false;
+    // Every native bridge is attached only while a house page is the main
+    // frame; an off-house page gets none of them (see onPageStarted and
+    // attachBridges/detachBridges). The map keeps each instance so it can
+    // be re-attached when the view returns to the house.
+    private final Map<String, Object> bridges = new LinkedHashMap<>();
+    private boolean bridgesAttached = false;
     // one-time move of the paired device id into loopback
     private boolean migrateThenLoopback = false;
     // The page says when a track is playing, so the activity can leave the
@@ -154,56 +161,60 @@ public class JawnWebViewActivity extends Activity {
         web.setWebViewClient(new HouseClient());
         web.setWebChromeClient(new HouseChrome());
         nfc = new JawnNfcBridge(this, this::runJs);
-        web.addJavascriptInterface(nfc, "JawnNFC");
         camera = new JawnCamera(this, this::runJs);
-        web.addJavascriptInterface(camera, "JawnCamera");
         contacts = new JawnContactsBridge(this, this::runJs);
-        web.addJavascriptInterface(contacts, "JawnContacts");
-        web.addJavascriptInterface(new JawnSms(this, this::runJs), "JawnSms");
-        web.addJavascriptInterface(new JawnScan(this, this::runJs), "JawnScan");
+        speech = new JawnSpeech(this, this::runJs);
+        recorder = new JawnRecorder(this, this::runJs);
+        sensors = new JawnSensors(this);
+        audio = new JawnAudioOboe(this, this::ensureAudioPermission);
+        network = new JawnNetwork(this);
+        // Register every bridge without attaching it yet: attachBridges below
+        // is the only place that binds them to the WebView, so onPageStarted
+        // can detach the whole set for an off-house document and re-attach it
+        // when the house loads.
+        bridges.put("JawnNFC", nfc);
+        bridges.put("JawnCamera", camera);
+        bridges.put("JawnContacts", contacts);
+        bridges.put("JawnSms", new JawnSms(this, this::runJs));
+        bridges.put("JawnScan", new JawnScan(this, this::runJs));
         // the music player keeps the WebView alive while a track plays
-        web.addJavascriptInterface(new JawnMedia(), "JawnMedia");
-        web.addJavascriptInterface(new JawnPhoneBridge(this), "JawnPhone");
-        web.addJavascriptInterface(new AdminBridge(), "JawnAdmin");
+        bridges.put("JawnMedia", new JawnMedia());
+        bridges.put("JawnPhone", new JawnPhoneBridge(this));
+        bridges.put("JawnAdmin", new AdminBridge());
         // A remote workspace opens another full-screen manager, not the browser.
-        web.addJavascriptInterface(new JawnRemoteBridge(this), "JawnRemote");
+        bridges.put("JawnRemote", new JawnRemoteBridge(this));
         // the remote_control panel's VPN button: the embedded tailnet client owns
         // the exit node, so the page reads and sets it through this bridge
-        web.addJavascriptInterface(new JawnVpnBridge(this), "JawnVPN");
-        web.addJavascriptInterface(new JawnBiometric(this, this::runJs), "JawnBiometric");
-        web.addJavascriptInterface(new JawnBiometricKey(this, this::runJs), "JawnBiometricKey");
+        bridges.put("JawnVPN", new JawnVpnBridge(this));
+        bridges.put("JawnBiometric", new JawnBiometric(this, this::runJs));
+        bridges.put("JawnBiometricKey", new JawnBiometricKey(this, this::runJs));
         // the on-screen keyboard's microphone: a WebView has no Web Speech API,
         // so dictation runs on the phone's own recognizer
-        speech = new JawnSpeech(this, this::runJs);
-        web.addJavascriptInterface(speech, "JawnSpeech");
+        bridges.put("JawnSpeech", speech);
         // The manager page's layout report goes straight to the floating
         // window in this same process; the overlay does not poll for it.
-        web.addJavascriptInterface(new CompanionLayoutBridge(), "JawnOverlay");
-        recorder = new JawnRecorder(this, this::runJs);
-        web.addJavascriptInterface(recorder, "JawnRecorder");
+        bridges.put("JawnOverlay", new CompanionLayoutBridge());
+        bridges.put("JawnRecorder", recorder);
         // the paired-device id survives an origin change (the view moving to
         // 127.0.0.1) because universal.js mirrors it here
-        web.addJavascriptInterface(new JawnAppStorage(this), "JawnAppStorage");
+        bridges.put("JawnAppStorage", new JawnAppStorage(this));
         // the manager's only source of place: a GPS-provider foreground service
-        web.addJavascriptInterface(new JawnLocationBridge(this), "JawnLocation");
+        bridges.put("JawnLocation", new JawnLocationBridge(this));
         // the phone's own compass: the Travel rose reads it at 50 Hz, with no
         // manager socket between the sensor and the page
-        sensors = new JawnSensors(this);
-        web.addJavascriptInterface(sensors, "JawnSensors");
-        web.addJavascriptInterface(new JawnBrowseBridge(this), "JawnBrowse");
+        bridges.put("JawnSensors", sensors);
+        bridges.put("JawnBrowse", new JawnBrowseBridge(this));
         // Studio's native audio path: a WebView's getUserMedia cannot ask for
         // an exclusive stream or read back the granted buffer, so the page
         // reads those facts from this bridge instead.
-        audio = new JawnAudioOboe(this, this::ensureAudioPermission);
-        web.addJavascriptInterface(audio, "JawnAudioOboe");
+        bridges.put("JawnAudioOboe", audio);
         // The Rust take's page control: the engine's own start/stop and the
         // service that keeps the process alive (see JawnAudioEngineBridge).
-        web.addJavascriptInterface(new JawnAudioEngineBridge(this), "JawnAudioEngine");
+        bridges.put("JawnAudioEngine", new JawnAudioEngineBridge(this));
         // the Network app: Wi-Fi/SSID/signal, interfaces, VPN and the connect
         // path. Only the local manager page may use it (see onPageStarted).
-        network = new JawnNetwork(this);
-        web.addJavascriptInterface(network, "JawnNetwork");
-        networkAttached = true;
+        bridges.put("JawnNetwork", network);
+        attachBridges();
         // a service the person already turned on resumes with the view
         JawnLocationService.ensureStarted(this);
         // Opening the app is also a chance to re-arm the next clock alarm.
@@ -260,10 +271,13 @@ public class JawnWebViewActivity extends Activity {
         lp.preferredRefreshRate = 60f;
         getWindow().setAttributes(lp);
 
+        // An EXTRA_URL arrives from another app through the exported launcher
+        // alias, so it is trusted only when it is an http(s) URL on a host the
+        // house answers on. Anything else - a javascript:/data:/file: URL, a
+        // userinfo trick, an arbitrary host - is ignored and the normal
+        // destination (or first-run setup) opens instead.
         String extraUrl = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_URL);
-        if (extraUrl != null && !extraUrl.isEmpty()) {
-            try { houseHost = new URI(extraUrl).getHost(); } catch (Exception e) { houseHost = ""; }
-            if (houseHost == null) houseHost = "";
+        if (extraUrl != null && !extraUrl.isEmpty() && JawnWebGuard.allowed(this, extraUrl)) {
             web.loadUrl(extraUrl);
             return;
         }
@@ -281,8 +295,6 @@ public class JawnWebViewActivity extends Activity {
         // should not show the last setup line again.
         lastSplashStatus = null;
         String url = destination();
-        try { houseHost = new URI(url).getHost(); } catch (Exception e) { houseHost = ""; }
-        if (houseHost == null) houseHost = "";
         loadWhenReady(url);
     }
 
@@ -316,6 +328,38 @@ public class JawnWebViewActivity extends Activity {
                 || host.equals("::1") || host.equals("[::1]")) return true;
         String domain = JawnLauncher.getJawnDomain(this);
         return !domain.isEmpty() && host.equalsIgnoreCase(domain);
+    }
+
+    /** Attach every page bridge. Called for a house (or the app's own splash)
+     *  page and again whenever the view returns to the house. */
+    private void attachBridges() {
+        if (web == null || bridgesAttached) return;
+        for (Map.Entry<String, Object> bridge : bridges.entrySet()) {
+            web.addJavascriptInterface(bridge.getValue(), bridge.getKey());
+        }
+        bridgesAttached = true;
+        networkAttached = true;
+    }
+
+    /** Remove every page bridge. The next loaded document sees none of them,
+     *  so an off-house page (or a hostile URL) cannot reach SMS, contacts,
+     *  camera, location, admin, VPN or the rest. */
+    private void detachBridges() {
+        if (web == null || !bridgesAttached) return;
+        for (String name : bridges.keySet()) {
+            web.removeJavascriptInterface(name);
+        }
+        bridgesAttached = false;
+        networkAttached = false;
+        onLocalPage = false;
+    }
+
+    /** True for a house main frame (which needs every bridge) or the app's own
+     *  bundled splash (which needs JawnAdmin). */
+    private boolean isHousePage(String url) {
+        if (url == null) return false;
+        if (url.startsWith("file:///android_asset/")) return true;
+        return JawnWebGuard.allowed(this, url);
     }
 
     /** First launch on a device with no house: show the splash and provision
@@ -1396,9 +1440,7 @@ public class JawnWebViewActivity extends Activity {
             // for /phone?connect=me, say - wins over "you are already on the
             // manager": the whole point is to go somewhere else.
             String asked = intent.getStringExtra(EXTRA_URL);
-            if (asked != null && !asked.isEmpty()) {
-                try { houseHost = new URI(asked).getHost(); } catch (Exception e) { houseHost = ""; }
-                if (houseHost == null) houseHost = "";
+            if (asked != null && !asked.isEmpty() && JawnWebGuard.allowed(this, asked)) {
                 web.loadUrl(asked);
                 return;
             }
@@ -1406,8 +1448,6 @@ public class JawnWebViewActivity extends Activity {
             String current = web.getUrl();
             if (current != null && current.startsWith(JawnLauncher.getManagerUrl(this, JawnLauncher.getJawnPort(this)))) return;
             String url = destination();
-            try { houseHost = new URI(url).getHost(); } catch (Exception e) { houseHost = ""; }
-            if (houseHost == null) houseHost = "";
             loadWhenReady(url);
         }
     }
@@ -1469,13 +1509,9 @@ public class JawnWebViewActivity extends Activity {
     }
 
     private boolean inHouse(String url) {
-        try {
-            String host = new URI(url).getHost();
-            if (host == null) return false;
-            return host.equals(houseHost) || host.equals("127.0.0.1") || host.equals("localhost");
-        } catch (Exception e) {
-            return false;
-        }
+        // The same trusted set the view loads: the house domain, the manager
+        // host and loopback. Never the host of an incoming EXTRA_URL.
+        return JawnWebGuard.allowed(this, url);
     }
 
     /** Lets the page use the device's own camera and microphone: the web app
@@ -1617,6 +1653,14 @@ public class JawnWebViewActivity extends Activity {
             // The page that opened the native monitor is gone with it; a new
             // document must ask again rather than inherit a live microphone.
             if (audio != null) audio.stop();
+            // The bridges belong to the house. An off-house main frame (a link
+            // the manager opened, or a hostile URL) starts with none of them;
+            // returning to the house re-attaches them.
+            if (isHousePage(url)) {
+                if (!bridgesAttached) attachBridges();
+            } else {
+                detachBridges();
+            }
             updateNetworkAccess(view, url);
             super.onPageStarted(view, url, favicon);
         }
@@ -1743,9 +1787,9 @@ public class JawnWebViewActivity extends Activity {
         @Override
         public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
             // The house serves its own certificate (a wildcard, or self-signed
-            // on a name of its own); trust it rather than block the app.
-            String host = Uri.parse(error.getUrl()).getHost();
-            if (host != null && (host.equals(houseHost) || host.equals("127.0.0.1") || host.equals("localhost"))) {
+            // on a name of its own); trust it only for a host the app already
+            // trusts, never for a host taken from the incoming URL.
+            if (JawnWebGuard.allowed(JawnWebViewActivity.this, error.getUrl())) {
                 handler.proceed();
             } else {
                 handler.cancel();

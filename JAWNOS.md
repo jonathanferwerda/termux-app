@@ -1,4 +1,37 @@
 
+## Validate WebView destinations and lock the notify receiver (build 1500, 2026-12-17)
+
+- **A hostile `EXTRA_URL` can no longer ride the launcher.** `JawnWebViewActivity`
+  added every JavaScript bridge to the `WebView` and loaded `EXTRA_URL` without
+  checking it; the exported `.JawnUiLauncher` alias let any installed app start it
+  with a `javascript:`/`data:`/`file:` URL or an arbitrary host, and `houseHost`
+  came from that URL so `onReceivedSslError` trusted the attacker's certificate.
+  A pure helper, `JawnWebUrl`, accepts only http(s) URLs whose host is the
+  configured domain, the manager host or loopback. `onCreate`/`onNewIntent`
+  ignore a URL it rejects and fall through to the destination; `onReceivedSslError`
+  and `inHouse` use the same check instead of a `houseHost` taken from the URL
+  (the field is gone).
+- **Bridges follow the house, not the page.** `attachBridges()`/`detachBridges()`
+  bind and remove the whole set; `HouseClient.onPageStarted` detaches them for an
+  off-house main frame (a sponsor link, a hostile URL) and re-attaches on the
+  house (and on the bundled `file:///android_asset/` splash, which needs
+  `JawnAdmin`). `JawnNetwork` keeps its local-origin guard.
+- **The notify receiver is signature-gated.** `JawnNotifyReceiver` is exported
+  and built a `PendingIntent` from a caller-supplied `url`, so any app could post
+  a trusted-looking notice that opened its page. A signature permission,
+  `com.jawnos.app.permission.JAWN_INTERNAL`, now protects it (jawn's
+  `notification_sender` broadcasts as the app's own UID, so the app holds it);
+  API 34+ also checks `getSentFromUid`, and the receiver drops a `url` the gate
+  rejects. `JawnWakeReceiver` keeps no permission so adb can still reach it.
+- `JawnWebUrl` is JVM-pure and pinned by `JawnWebUrlTest` (allowed house/loopback
+  http(s); `javascript:`, `data:`, `file:`, `intent:`, `//host`, `user@host` and
+  arbitrary hosts rejected). The device's trusted hosts come from
+  `JawnWebGuard`, kept apart so the helper stays testable.
+
+**Behaviour change:** an `EXTRA_URL` on a host that is not the house is ignored,
+so a deep link to an outside host no longer loads in the bridged view. Version
+`1500` / `0.118.502`.
+
 ## Triggers: arm only one-shot sensors, and take them from the location service (build 1497, 2026-12-17)
 
 - **A special-trigger sensor cannot be armed.** `requestTriggerSensor` takes a

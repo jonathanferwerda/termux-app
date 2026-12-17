@@ -35,6 +35,11 @@ public class JawnNotifyReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        // The receiver is exported for jawn's own broadcast (notification_sender
+        // runs `am broadcast` from the app's SessionService). The manifest puts a
+        // signature permission on it; on API 34+ also require the sending UID to
+        // be the app (or adb shell, for a manual test).
+        if (!senderTrusted(this)) return;
         if (ACTION_PRUNE.equals(intent.getAction())) {
             JawnNotify.pruneSummaries(context, intent.getStringExtra("group"), intent.getStringExtra("tag"));
             return;
@@ -63,12 +68,16 @@ public class JawnNotifyReceiver extends BroadcastReceiver {
         if (nm == null) return;
 
         // A notice that names an app opens that app on its own, full screen,
-        // the way the Home row does. The older fallback carries no app, so it
-        // keeps the WebView (and its url when the sender gave one).
+        // the way the Home row does; that path builds its own house URL from
+        // the app name, never a caller-supplied one. The older fallback keeps
+        // the WebView, but only for a URL the same gate the launcher uses
+        // accepts: an untrusted url is dropped and the house destination opens
+        // instead of a page the caller chose.
         String timestamp = intent.getStringExtra("timestamp");
         String url = intent.getStringExtra("url");
         timestamp = timestamp == null ? "" : timestamp.trim();
         url = url == null ? "" : url;
+        if (!url.isEmpty() && !JawnWebGuard.allowed(context, url)) url = "";
         Intent open;
         if (!app.isEmpty()) {
             open = new Intent(context, JawnAppActivity.class);
@@ -101,5 +110,15 @@ public class JawnNotifyReceiver extends BroadcastReceiver {
         if (!group.isEmpty()) {
             JawnNotify.refreshSummary(context, app, appLabel, channelId, group, icon, 0, notifyTag);
         }
+    }
+
+    /** API 34+ reports the sending UID. Accept the app itself and adb shell
+     *  (UID 2000); an unknown sender falls back to the manifest's signature
+     *  permission, which is the primary gate. */
+    private static boolean senderTrusted(BroadcastReceiver receiver) {
+        if (android.os.Build.VERSION.SDK_INT < 34) return true;
+        int uid = receiver.getSentFromUid();
+        if (uid < 0) return true;
+        return uid == android.os.Process.myUid() || uid == 2000;
     }
 }
