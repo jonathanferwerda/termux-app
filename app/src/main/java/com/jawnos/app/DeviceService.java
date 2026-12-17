@@ -194,6 +194,11 @@ public class DeviceService extends Service {
         startForegroundCompat(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
 
         token = ensureToken();
+        if (token == null) {
+            Log.e(LOG_TAG, "no device bridge token; refusing to listen");
+            stopSelf();
+            return;
+        }
         clients = new JawnBridgeClients(MAX_CONNECTIONS);
         acceptor = new Thread(this::acceptLoop, "jawn-device-accept");
         acceptor.start();
@@ -355,7 +360,7 @@ public class DeviceService extends Service {
             id = request.optLong("id", 0);
             JSONObject reply = new JSONObject();
             reply.put("id", id);
-            if (!token.equals(request.optString("token", ""))) {
+            if (!JawnBridgeToken.matches(token, request.optString("token", ""))) {
                 reply.put("ok", false);
                 reply.put("error", "denied");
                 return reply;
@@ -3984,28 +3989,20 @@ public class DeviceService extends Service {
                     String existing = in.readLine();
                     if (existing != null) {
                         existing = existing.trim();
-                        if (existing.matches("[0-9a-f]{32,}")) return existing;
+                        if (JawnBridgeToken.valid(existing)) return existing;
                     }
                 }
             }
-            String fresh = newToken();
+            String fresh = JawnBridgeToken.randomHex(new SecureRandom());
             try (FileOutputStream out = new FileOutputStream(file)) {
                 out.write((fresh + "\n").getBytes(StandardCharsets.UTF_8));
             }
             try { android.system.Os.chmod(file.getAbsolutePath(), 0600); } catch (Throwable ignored) {}
-            return fresh;
+            return JawnBridgeToken.valid(fresh) ? fresh : null;
         } catch (Throwable t) {
             Log.w(LOG_TAG, "token setup failed", t);
-            return "";
+            return null;
         }
-    }
-
-    private static String newToken() {
-        byte[] bytes = new byte[16];
-        new SecureRandom().nextBytes(bytes);
-        StringBuilder out = new StringBuilder();
-        for (byte b : bytes) out.append(String.format("%02x", b));
-        return out.toString();
     }
 
     private void createChannel() {
