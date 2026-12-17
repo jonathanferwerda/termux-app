@@ -359,16 +359,8 @@ public class JawnAutofillService extends AutofillService {
             URL url = new URL("https://" + host + ":" + port + "/manager" + path);
             connection = (HttpURLConnection) url.openConnection();
             if (connection instanceof HttpsURLConnection) {
-                HttpsURLConnection https = (HttpsURLConnection) connection;
-                // the house's own certificate, the same one the app's WebView trusts
-                SSLContext context = SSLContext.getInstance("TLS");
-                context.init(null, new TrustManager[] { new X509TrustManager() {
-                    public void checkClientTrusted(X509Certificate[] chain, String authType) { }
-                    public void checkServerTrusted(X509Certificate[] chain, String authType) { }
-                    public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-                } }, null);
-                https.setSSLSocketFactory(context.getSocketFactory());
-                https.setHostnameVerifier((hostName, session) -> true);
+                // pinned house leaf; loopback stays permissive
+                JawnHouseTls.apply((HttpsURLConnection) connection, this, host);
             }
             connection.setConnectTimeout(2000);
             connection.setReadTimeout(4000);
@@ -417,15 +409,8 @@ public class JawnAutofillService extends AutofillService {
             URL url = new URL(ticket);
             connection = (HttpURLConnection) url.openConnection();
             if (connection instanceof HttpsURLConnection) {
-                HttpsURLConnection https = (HttpsURLConnection) connection;
-                SSLContext context = SSLContext.getInstance("TLS");
-                context.init(null, new TrustManager[] { new X509TrustManager() {
-                    public void checkClientTrusted(X509Certificate[] chain, String authType) { }
-                    public void checkServerTrusted(X509Certificate[] chain, String authType) { }
-                    public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-                } }, null);
-                https.setSSLSocketFactory(context.getSocketFactory());
-                https.setHostnameVerifier((hostName, session) -> true);
+                // pinned house leaf; loopback stays permissive
+                JawnHouseTls.apply((HttpsURLConnection) connection, this, host);
             }
             connection.setConnectTimeout(2000);
             connection.setReadTimeout(4000);

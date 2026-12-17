@@ -3906,7 +3906,7 @@ public final class JawnCompanionOverlay {
             int port = JawnLauncher.getJawnPort(context);
             String origin = "https://" + JawnLauncher.managerHost(context) + ":" + port;
             conn = (HttpURLConnection) new URL(origin + path).openConnection();
-            JawnPhoneBridge.trustHouse(conn);
+            JawnPhoneBridge.trustHouse(conn, context);
             conn.setConnectTimeout(3000);
             conn.setReadTimeout(Math.max(3000, timeoutMs));
             conn.setRequestProperty("Accept", "application/json");

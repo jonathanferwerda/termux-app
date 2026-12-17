@@ -1874,10 +1874,11 @@ public class JawnWebViewActivity extends Activity {
 
         @Override
         public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-            // The house serves its own certificate (a wildcard, or self-signed
-            // on a name of its own); trust it only for a host the app already
-            // trusts, never for a host taken from the incoming URL.
-            if (isTrustedHost(error.getUrl())) {
+            // The house serves its own certificate. Proceed only for a trusted
+            // host whose leaf is the pinned house leaf (loopback excepted), never
+            // for a host taken from the incoming URL or a substituted cert.
+            if (isTrustedHost(error.getUrl())
+                    && JawnHouseTls.shouldProceed(JawnWebViewActivity.this, error.getUrl(), error)) {
                 handler.proceed();
             } else {
                 handler.cancel();

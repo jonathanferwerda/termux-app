@@ -135,19 +135,8 @@ public class JawnHomeActivity extends Activity implements NfcAdapter.ReaderCallb
     private static final int TEXT = 0xFFF2F2F2;
     private static final int DIM = 0xFF8E8E8E;
 
-    /**
-     * The house serves a self-signed wildcard certificate and this client has
-     * no other way to learn its chain. Only the manager URL built by
-     * JawnLauncher is ever opened with this context; the browse surface keeps
-     * its own strict TLS (docs/internet-contract.md, security invariants).
-     */
-    private static final TrustManager[] MANAGER_TRUST = new TrustManager[] {
-        new X509TrustManager() {
-            public void checkClientTrusted(X509Certificate[] chain, String authType) { }
-            public void checkServerTrusted(X509Certificate[] chain, String authType) { }
-            public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-        }
-    };
+    /** The house leaf is pinned in JawnHouseTls; only the manager URL built by
+     *  JawnLauncher is ever opened with this client. */
 
     private static volatile boolean sAlive;
     private static boolean sCrashHandlerInstalled;
@@ -1326,14 +1315,7 @@ public class JawnHomeActivity extends Activity implements NfcAdapter.ReaderCallb
             return;
         }
         if (!isHouseHost(host)) return;
-        try {
-            SSLContext sc = SSLContext.getInstance("TLS");
-            sc.init(null, MANAGER_TRUST, new SecureRandom());
-            ((HttpsURLConnection) conn).setSSLSocketFactory(sc.getSocketFactory());
-            ((HttpsURLConnection) conn).setHostnameVerifier((h, session) -> true);
-        } catch (Throwable ignored) {
-            // the platform chain is still the fallback
-        }
+        JawnHouseTls.apply((HttpsURLConnection) conn, this, host);
     }
 
     private boolean isHouseHost(String host) {
