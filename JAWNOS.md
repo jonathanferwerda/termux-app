@@ -1,3 +1,26 @@
+## Triggers: arm only one-shot sensors, and take them from the location service (build 1497, 2026-12-17)
+
+- **A special-trigger sensor cannot be armed.** `requestTriggerSensor` takes a
+  one-shot sensor only, and tilt detector reports
+  `REPORTING_MODE_SPECIAL_TRIGGER` on the Samsungs, so every snapshot of it
+  answered `"armed": false`. It is read through a listener now - a normal
+  stream that may time out, as the step detector (also special-trigger) always
+  was - and it still answers `timeout` with `trigger: true`, so Configure's
+  "Waiting for motion" word did not change.
+- **The location service owns the one-shot sensors.** It arms significant
+  motion, tilt and pick-up for the GPS motion watch and holds them at rest, and
+  the platform allows one trigger listener per sensor, so `sensor.read` and
+  `sensor.snapshot` answered `trigger_unavailable` for significant motion and
+  pick-up for as long as the watch was up - which is always. They now call
+  `JawnLocationService.releaseTriggers()` before arming, and the existing
+  `rearmTriggers()` in `finally` puts the watch back. The release is
+  synchronous so it cannot race the arm.
+- **The decision is a pure helper.** `JawnSensorSpecs.armsTrigger(mode, type)`
+  is pinned by `JawnSensorSpecsTest`: one-shot arms, special-trigger does not,
+  the mode beats the type list, and with no mode reported the two one-shot
+  gestures stand in. `sensorIsTrigger` stays the wire flag ("only reports on an
+  event"), so `sensor.list` is unchanged.
+
 ## The sensor vocabulary is pinned, and an idle bridge stays idle (build 1496, 2026-12-17)
 
 - **The type table and the snapshot keys are testable.** The bridge's
