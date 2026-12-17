@@ -122,8 +122,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 import androidx.core.content.FileProvider;
 
@@ -155,13 +153,18 @@ public class DeviceService extends Service {
     private static final String TOKEN_NAME = "device.token";
     private static final String CHANNEL_DEFAULT = JawnNotify.DEFAULT_CHANNEL;
     private static final String CHANNEL_SILENT = JawnNotify.SILENT_CHANNEL;
-    private static final int MAX_CLIENTS = 8;
+    // Connections the bridge will serve at once. A connection keeps a thread for
+    // as long as its client holds the socket, so this caps threads; the pool
+    // itself grows with the connections instead of capping them (see
+    // JawnBridgeClients).
+    private static final int MAX_CONNECTIONS = 32;
+    private static final int BACKLOG = 8;
 
     private volatile boolean running = true;
     private static volatile DeviceService instance;
     private ServerSocket serverSocket;
     private Thread acceptor;
-    private ExecutorService clients;
+    private JawnBridgeClients clients;
     /**
      * Calls are the gateway's business; media is not. Pairing brings A2DP up as
      * well, and then every sound the phone makes is sent to the laptop. The
@@ -191,7 +194,7 @@ public class DeviceService extends Service {
         startForegroundCompat(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
 
         token = ensureToken();
-        clients = Executors.newFixedThreadPool(MAX_CLIENTS);
+        clients = new JawnBridgeClients(MAX_CONNECTIONS);
         acceptor = new Thread(this::acceptLoop, "jawn-device-accept");
         acceptor.start();
         Log.i(LOG_TAG, "device bridge listening on 127.0.0.1:" + PORT);
@@ -270,7 +273,7 @@ public class DeviceService extends Service {
         running = false;
         try { unregisterReceiver(mediaOff); } catch (Throwable ignored) { }
         try { if (serverSocket != null) serverSocket.close(); } catch (Throwable ignored) {}
-        if (clients != null) clients.shutdownNow();
+        if (clients != null) clients.shutdown();
         try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) {}
         try { if (tts != null) { tts.stop(); tts.shutdown(); } } catch (Throwable ignored) {}
         // The bridge is what owns playback; a stopped jawn leaves no session
@@ -309,11 +312,14 @@ public class DeviceService extends Service {
         try {
             serverSocket = new ServerSocket();
             serverSocket.setReuseAddress(true);
-            serverSocket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT), MAX_CLIENTS);
+            serverSocket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT), BACKLOG);
             while (running) {
                 final Socket client = serverSocket.accept();
+                // At the connection limit the socket is closed now: a caller
+                // learns the bridge is full at once instead of waiting for a
+                // thread behind a client that is only holding its socket.
                 try {
-                    clients.execute(() -> serve(client));
+                    if (!clients.serve(() -> serve(client))) closeQuietly(client);
                 } catch (Throwable t) {
                     closeQuietly(client);
                 }
