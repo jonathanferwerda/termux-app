@@ -179,6 +179,42 @@ public class JawnAccessibilityService extends AccessibilityService {
         }
     }
 
+    /**
+     * The active window when it belongs to the tracked app, otherwise the first
+     * non-overlay window for that package. Roots that are not chosen are put in
+     * spare so the caller can recycle them.
+     */
+    private AccessibilityNodeInfo captureRootFor(String pkg, List<AccessibilityNodeInfo> spare) {
+        AccessibilityNodeInfo active = null;
+        try { active = getRootInActiveWindow(); } catch (Throwable ignored) {}
+        if (active != null) {
+            if (JawnAccessibilityWindows.belongsTo(pkg, str(active.getPackageName()))) return active;
+            spare.add(active);
+        }
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo w : windows) {
+                    if (w == null) continue;
+                    int type = 0;
+                    try { type = w.getType(); } catch (Throwable ignored) {}
+                    if (JawnAccessibilityWindows.isOverlay(type, AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY)) continue;
+                    AccessibilityNodeInfo r = null;
+                    try { r = w.getRoot(); } catch (Throwable ignored) {}
+                    if (r == null) continue;
+                    boolean dup = false;
+                    for (AccessibilityNodeInfo existing : spare) {
+                        if (existing == r) { dup = true; break; }
+                    }
+                    if (dup) continue;
+                    if (JawnAccessibilityWindows.belongsTo(pkg, str(r.getPackageName()))) return r;
+                    spare.add(r);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     private void captureSnapshot(String pkg) {
         if (!connected) return;
         Context app = getApplicationContext();
@@ -198,16 +234,20 @@ public class JawnAccessibilityService extends AccessibilityService {
         final int retention = cfg.optInt("retention_minutes", 0);
 
         AccessibilityNodeInfo root = null;
+        final List<AccessibilityNodeInfo> spare = new ArrayList<>();
         try {
             if (!connected) return;
-            root = getRootInActiveWindow();
+            root = captureRootFor(pkg, spare);
             if (root == null) {
-                recordError(app, "no_active_window");
-                recordAudit(app, pkg, mode, false, "no_active_window");
+                recordAudit(app, pkg, mode, false, "not_in_foreground");
                 return;
             }
             String rootPkg = str(root.getPackageName());
-            if (isBlockedPackage(cfg, pkg) || (!rootPkg.isEmpty() && isBlockedPackage(cfg, rootPkg))) {
+            if (!JawnAccessibilityWindows.belongsTo(pkg, rootPkg)) {
+                recordAudit(app, pkg, mode, false, "wrong_window");
+                return;
+            }
+            if (isBlockedPackage(cfg, pkg) || isBlockedPackage(cfg, rootPkg)) {
                 return;
             }
             CaptureResult result = captureRoot(root, includeText, redactFields, maxNodes);
@@ -253,6 +293,9 @@ public class JawnAccessibilityService extends AccessibilityService {
         } finally {
             if (root != null) {
                 try { root.recycle(); } catch (Throwable ignored) {}
+            }
+            for (AccessibilityNodeInfo extra : spare) {
+                try { extra.recycle(); } catch (Throwable ignored) {}
             }
         }
     }
