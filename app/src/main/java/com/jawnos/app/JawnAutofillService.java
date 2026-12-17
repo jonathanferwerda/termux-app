@@ -209,11 +209,14 @@ public class JawnAutofillService extends AutofillService {
             }
         }
         if (!password) { return null; }
+        // A domain is trusted only from a browser package; an app that names a
+        // site on a fake form is scoped by its package instead.
+        String origin = JawnAutofillScope.originFor(screen.pkg, screen.domain);
         try {
             JSONArray hintArray = new JSONArray();
             for (String h : hints) { hintArray.put(h); }
             String status = request("/credentials/status?app=" + enc(screen.pkg)
-                + "&origin=" + enc(screen.domain) + "&hints=" + enc(hintArray.toString()), null);
+                + "&origin=" + enc(origin) + "&hints=" + enc(hintArray.toString()), null);
             if (status == null) { return null; }
             JSONObject answer = new JSONObject(status);
             if (answer.optInt("locked", 0) == 1 || answer.optInt("ok", 0) != 1) { return null; }
@@ -236,7 +239,7 @@ public class JawnAutofillService extends AutofillService {
                 String secret = values.optString("password", "");
                 String value = values.optString("value", "");
                 RemoteViews presentation = presentation(match.optString("label", "JawnOS"),
-                    screen.domain.length() > 0 ? screen.domain : screen.pkg);
+                    origin.isEmpty() ? screen.pkg : origin);
                 Dataset.Builder dataset = new Dataset.Builder(presentation);
                 boolean filledOne = false;
                 for (Field f : active) {
@@ -302,6 +305,7 @@ public class JawnAutofillService extends AutofillService {
         AssistStructure structure = request.getFillContexts()
             .get(request.getFillContexts().size() - 1).getStructure();
         final Screen screen = read(structure);
+        final String origin = JawnAutofillScope.originFor(screen.pkg, screen.domain);
         final Handler main = new Handler(Looper.getMainLooper());
         new Thread(new Runnable() {
             @Override
@@ -320,9 +324,9 @@ public class JawnAutofillService extends AutofillService {
                     if (password.length() > 0) {
                         JSONArray hintArray = new JSONArray();
                         for (String h : hints) { hintArray.put(h); }
-                        String label = screen.domain.length() > 0 ? screen.domain : screen.pkg;
+                        String label = origin.isEmpty() ? screen.pkg : origin;
                         String form = "app=" + enc(screen.pkg)
-                            + "&origin=" + enc(screen.domain)
+                            + "&origin=" + enc(origin)
                             + "&label=" + enc(label)
                             + "&password=" + enc(password)
                             + "&hints=" + enc(hintArray.toString());
