@@ -656,7 +656,7 @@ public class JawnPhoneBridge {
                             + "&gateway=" + Uri.encode(gateway == null ? "" : gateway);
                     byte[] bytes = body.getBytes("UTF-8");
                     conn = (HttpURLConnection) new URL(origin + "/manager/phone/call").openConnection();
-                    trustHouse(conn);
+                    trustHouse(conn, app);
                     conn.setConnectTimeout(2000);
                     conn.setReadTimeout(6000);
                     conn.setRequestMethod("POST");
@@ -762,7 +762,7 @@ public class JawnPhoneBridge {
                 HttpURLConnection conn = null;
                 try {
                     conn = (HttpURLConnection) new URL(origin + "/manager/sco/cancel").openConnection();
-                    trustHouse(conn);
+                    trustHouse(conn, app);
                     conn.setConnectTimeout(2000);
                     conn.setReadTimeout(4000);
                     conn.setRequestMethod("POST");
@@ -820,7 +820,7 @@ public class JawnPhoneBridge {
             if (!gateway.isEmpty()) body += "&machine=" + Uri.encode(gateway);
             byte[] bytes = body.getBytes("UTF-8");
             conn = (HttpURLConnection) new URL(origin + "/manager/sco/rtc").openConnection();
-            trustHouse(conn);
+            trustHouse(conn, app);
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(6000);
             conn.setRequestMethod("POST");
@@ -885,7 +885,7 @@ public class JawnPhoneBridge {
             if (!gateway.isEmpty()) body += "&machine=" + Uri.encode(gateway);
             byte[] bytes = body.getBytes("UTF-8");
             conn = (HttpURLConnection) new URL(origin + "/manager/sco/hold").openConnection();
-            trustHouse(conn);
+            trustHouse(conn, app);
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(6000);
             conn.setRequestMethod("POST");
@@ -955,7 +955,7 @@ public class JawnPhoneBridge {
                 int port = JawnLauncher.getJawnPort(app);
                 String origin = "https://" + JawnLauncher.managerHost(app) + ":" + port;
                 conn = (HttpURLConnection) new URL(origin + "/manager/configure/" + route).openConnection();
-                trustHouse(conn);
+                trustHouse(conn, app);
                 conn.setConnectTimeout(2000);
                 conn.setReadTimeout(8000);
                 conn.setRequestMethod("GET");
@@ -989,7 +989,7 @@ public class JawnPhoneBridge {
         try {
             byte[] bytes = encodeForm(fields).getBytes("UTF-8");
             conn = (HttpURLConnection) new URL(origin + "/manager/appointment/writer").openConnection();
-            trustHouse(conn);
+            trustHouse(conn, app);
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(6000);
             conn.setRequestMethod("POST");
@@ -1106,7 +1106,7 @@ public class JawnPhoneBridge {
             if (!gateway.isEmpty()) body += "&machine=" + Uri.encode(gateway);
             byte[] bytes = body.getBytes("UTF-8");
             conn = (HttpURLConnection) new URL(origin + "/manager/sco/voicemail").openConnection();
-            trustHouse(conn);
+            trustHouse(conn, app);
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(6000);
             conn.setRequestMethod("POST");
@@ -1201,7 +1201,7 @@ public class JawnPhoneBridge {
             if (!gateway.isEmpty()) body += "&machine=" + Uri.encode(gateway);
             byte[] bytes = body.getBytes("UTF-8");
             conn = (HttpURLConnection) new URL(origin + "/manager/sco/flow").openConnection();
-            trustHouse(conn);
+            trustHouse(conn, app);
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(3000);
             conn.setRequestMethod("POST");
@@ -1266,7 +1266,7 @@ public class JawnPhoneBridge {
             }
             String suffix = query.length() == 0 ? "" : "?" + query;
             conn = (HttpURLConnection) new URL(origin + "/manager/sco/status" + suffix).openConnection();
-            trustHouse(conn);
+            trustHouse(conn, app);
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(4000);
             conn.setRequestMethod("GET");
@@ -1356,7 +1356,7 @@ public class JawnPhoneBridge {
             String ticket = JawnLauncher.getUiUrl(app, port);
             if (ticket == null || !ticket.contains("/box_office/")) return null;
             conn = (HttpURLConnection) new URL(ticket).openConnection();
-            trustHouse(conn);
+            trustHouse(conn, app);
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(4000);
             conn.getResponseCode();
@@ -1377,20 +1377,10 @@ public class JawnPhoneBridge {
         return null;
     }
 
-    /** The house serves its own certificate; trust it for this loopback call. */
-    static void trustHouse(HttpURLConnection conn) {
+    /** The house's pinned leaf, or the platform CA store when none is readable. */
+    static void trustHouse(HttpURLConnection conn, Context context) {
         if (!(conn instanceof HttpsURLConnection)) return;
-        try {
-            SSLContext sc = SSLContext.getInstance("TLS");
-            sc.init(null, new TrustManager[] { new X509TrustManager() {
-                public void checkClientTrusted(X509Certificate[] chain, String auth) { }
-                public void checkServerTrusted(X509Certificate[] chain, String auth) { }
-                public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-            } }, new SecureRandom());
-            HttpsURLConnection https = (HttpsURLConnection) conn;
-            https.setSSLSocketFactory(sc.getSocketFactory());
-            https.setHostnameVerifier((h, session) -> true);
-        } catch (Throwable ignored) { }
+        JawnHouseTls.apply((HttpsURLConnection) conn, context);
     }
 
     /** The ringtone this phone chose, from the facts /manager/phone/sync hands
@@ -1424,7 +1414,7 @@ public class JawnPhoneBridge {
                             + "&direction=incoming&timestamp=" + System.currentTimeMillis();
                     byte[] bytes = body.getBytes("UTF-8");
                     conn = (HttpURLConnection) new URL(origin + "/manager/phone/call").openConnection();
-                    trustHouse(conn);
+                    trustHouse(conn, app);
                     conn.setConnectTimeout(2000);
                     conn.setReadTimeout(3000);
                     conn.setRequestMethod("POST");

@@ -137,16 +137,8 @@ public class JawnUpdater {
         HttpsURLConnection conn = null;
         try {
             conn = (HttpsURLConnection) new URL(manager + "/app_release_sync").openConnection();
-            // the house serves a self-signed wildcard cert; trust it for this
-            // loopback call only
-            SSLContext sc = SSLContext.getInstance("TLS");
-            sc.init(null, new TrustManager[] { new X509TrustManager() {
-                public void checkClientTrusted(X509Certificate[] chain, String auth) {}
-                public void checkServerTrusted(X509Certificate[] chain, String auth) {}
-                public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-            } }, new java.security.SecureRandom());
-            conn.setSSLSocketFactory(sc.getSocketFactory());
-            conn.setHostnameVerifier((host, session) -> true);
+            // pin the house leaf (loopback stays permissive); never trust any cert
+            JawnHouseTls.apply(conn, context, new URL(manager).getHost());
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(20000);

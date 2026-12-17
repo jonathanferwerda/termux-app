@@ -146,14 +146,6 @@ public class JawnBrowserActivity extends Activity {
         for (String s : suffixes) TWO_LEVEL_SUFFIXES.add(s);
     }
 
-    private static final TrustManager[] MANAGER_TRUST = new TrustManager[] {
-        new X509TrustManager() {
-            public void checkClientTrusted(X509Certificate[] chain, String auth) { }
-            public void checkServerTrusted(X509Certificate[] chain, String auth) { }
-            public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-        }
-    };
-
     // ------------------------------------------------------------------ setup
 
     @Override
@@ -1042,17 +1034,19 @@ public class JawnBrowserActivity extends Activity {
         }
 
         HttpURLConnection conn = (HttpURLConnection) new URL(urlText).openConnection();
+        String requestHost = new URL(urlText).getHost();
         if (conn instanceof HttpsURLConnection) {
-            SSLContext sc = SSLContext.getInstance("TLS");
-            sc.init(null, MANAGER_TRUST, new SecureRandom());
-            ((HttpsURLConnection) conn).setSSLSocketFactory(sc.getSocketFactory());
-            ((HttpsURLConnection) conn).setHostnameVerifier((host, session) -> true);
+            JawnHouseTls.apply((HttpsURLConnection) conn, this, requestHost);
         }
         conn.setConnectTimeout(10_000);
         conn.setReadTimeout(60_000);
         conn.setRequestMethod(method);
         conn.setRequestProperty("Accept", "application/json");
-        if (authCookie != null && !authCookie.isEmpty()) {
+        // the session cookie belongs to the manager host only
+        String managerHost = "";
+        try { managerHost = managerBase == null ? "" : new URL(managerBase).getHost(); } catch (Throwable ignored) { }
+        if (authCookie != null && !authCookie.isEmpty()
+                && managerHost != null && managerHost.equalsIgnoreCase(requestHost)) {
             conn.setRequestProperty("Cookie", authCookie);
         }
 
