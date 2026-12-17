@@ -1,4 +1,26 @@
 
+## A parked socket no longer starves the bridge (build 1502, 2026-12-17)
+
+- **A connection is a thread, so a fixed pool capped clients, not work.** The
+  bridge served every connection on one of eight fixed threads, and a
+  connection holds its thread for as long as its client keeps the socket - the
+  manager keeps one open per worker. A few idle sockets plus one slow call
+  filled the pool, and everybody else queued: on the phone ten calls in a row
+  were lost over about thirty seconds, then a burst of answers, which the
+  Configure panel showed as "phone bridge unavailable" while the app was
+  healthy (and it was the reason one sensor's reading surfaced under another
+  sensor's key).
+- **The pool grows, the connections are capped.** `JawnBridgeClients` runs
+  connections on a cached pool and admits 32 at once; a connection over the
+  limit is closed immediately rather than queued, so its caller learns the
+  bridge is full as fast as a timeout would tell it. `JawnBridgeClientsTest`
+  pins both halves on a plain JVM - twelve parked connections all run, and a
+  thirteenth is still served - and the test fails against the old fixed pool.
+- **The stable release is not debuggable any more**, so `adb run-as` probes
+  (`app_migrate.pl`, the device probes) no longer read the app's files on a
+  stable build; the bridge token is the app's own. Use a working build for
+  those probes.
+
 ## Working and stable products from one codebase (build 1500, 2026-12-17)
 
 - **Two build types, one version.** `release` is the stable product:
