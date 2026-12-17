@@ -113,7 +113,21 @@ public final class JawnClockSound {
         }
         stop();
         if (relativePath == null || relativePath.isEmpty()) return;
-        File file = new File(JawnLauncher.getJawnDirPath(context), relativePath);
+        File base = new File(JawnLauncher.getJawnDirPath(context));
+        File file = new File(base, relativePath);
+        // A caller may name ../../data/... ; only a sound below the jawn folder
+        // is ever opened.
+        try {
+            String root = base.getCanonicalPath();
+            String sound = file.getCanonicalPath();
+            if (!sound.equals(root) && !sound.startsWith(root + File.separator)) {
+                Log.w(LOG_TAG, "sound outside the jawn folder: " + relativePath);
+                return;
+            }
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "unreadable sound path: " + relativePath);
+            return;
+        }
         if (!file.exists()) {
             Log.w(LOG_TAG, "sound missing: " + file.getAbsolutePath());
             return;
