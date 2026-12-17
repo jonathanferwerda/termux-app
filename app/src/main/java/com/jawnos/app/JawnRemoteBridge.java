@@ -1,7 +1,6 @@
 package com.jawnos.app;
 
 import android.app.Activity;
-import android.content.Intent;
 import android.webkit.JavascriptInterface;
 
 import java.util.Locale;
@@ -30,9 +29,10 @@ public class JawnRemoteBridge {
         if (target.isEmpty()) return;
         activity.runOnUiThread(() -> {
             try {
-                Intent intent = new Intent(activity, JawnWebViewActivity.class);
-                intent.putExtra(JawnWebViewActivity.EXTRA_URL, target);
-                activity.startActivity(intent);
+                // A peer's Manager is a different host than the house, so it
+                // needs the one-time token only in-app code can mint. This
+                // bridge lives on a house page, so the URL is house-chosen.
+                JawnWebViewActivity.launchTrusted(activity, target);
             } catch (Throwable ignored) {
                 // no activity to take it; the page keeps its current view
             }

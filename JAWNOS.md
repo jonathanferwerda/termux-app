@@ -16,6 +16,15 @@
   off-house main frame (a sponsor link, a hostile URL) and re-attaches on the
   house (and on the bundled `file:///android_asset/` splash, which needs
   `JawnAdmin`). `JawnNetwork` keeps its local-origin guard.
+- **In-app launches keep a one-time token.** A peer's Manager is a different
+  host, so `JawnWebViewActivity.launchTrusted()` mints a random token, holds it
+  in a process-local set and puts it in `EXTRA_TRUSTED`; the activity accepts
+  `EXTRA_URL` when the token matches and is removed, and otherwise requires the
+  house gate. External apps cannot read the token, so the exported alias is no
+  weaker. `JawnRemoteBridge` uses it. The Headscale/tailscale approval URL
+  (`JawnTailnetService.notifyLogin`, `JawnDashboardActivity.openTailnetLogin`)
+  is the control server's, not the house, so it opens in the bridgeless
+  `JawnBrowserActivity`; notification and live-update URLs stay on the host gate.
 - **The notify receiver is signature-gated.** `JawnNotifyReceiver` is exported
   and built a `PendingIntent` from a caller-supplied `url`, so any app could post
   a trusted-looking notice that opened its page. A signature permission,
@@ -28,9 +37,10 @@
   arbitrary hosts rejected). The device's trusted hosts come from
   `JawnWebGuard`, kept apart so the helper stays testable.
 
-**Behaviour change:** an `EXTRA_URL` on a host that is not the house is ignored,
-so a deep link to an outside host no longer loads in the bridged view. Version
-`1500` / `0.118.502`.
+**Behaviour change:** an `EXTRA_URL` from another app on a host that is not the
+house is ignored, so a deep link to an outside host no longer loads in the
+bridged view. In-app launches that need an outside host use `launchTrusted`, and
+the tailnet approval page opens in the app browser. Version `1500` / `0.118.502`.
 
 ## Triggers: arm only one-shot sensors, and take them from the location service (build 1497, 2026-12-17)
 

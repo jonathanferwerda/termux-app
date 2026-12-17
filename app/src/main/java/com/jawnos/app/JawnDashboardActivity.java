@@ -422,8 +422,10 @@ public class JawnDashboardActivity extends Activity {
             toast("No login link yet - start the tailnet first");
             return;
         }
-        android.content.Intent i = new android.content.Intent(this, JawnWebViewActivity.class);
-        i.putExtra(JawnWebViewActivity.EXTRA_URL, url);
+        // The approval page is the control server's, not the house; open it in
+        // the bridgeless app browser rather than the manager WebView.
+        android.content.Intent i = new android.content.Intent(this, JawnBrowserActivity.class);
+        i.putExtra(JawnBrowserActivity.EXTRA_URL, url);
         startActivity(i);
     }
 

@@ -712,8 +712,11 @@ public class JawnTailnetService extends VpnService implements IPNService {
     /** Called from the Go notification watcher when Headscale needs approval.
      *  The approval itself is the controller's: this only shows where to tap. */
     public void notifyLogin(String url) {
-        Intent open = new Intent(this, JawnWebViewActivity.class)
-                .putExtra(JawnWebViewActivity.EXTRA_URL, url);
+        // The approval page is the control server's (a Headscale/tailscale
+        // login URL), not the house: it opens in the bridgeless app browser,
+        // never the manager WebView with its device bridges.
+        Intent open = new Intent(this, JawnBrowserActivity.class)
+                .putExtra(JawnBrowserActivity.EXTRA_URL, url);
         PendingIntent pi = PendingIntent.getActivity(this, 2, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification n = new NotificationCompat.Builder(this, LOGIN_CHANNEL)

@@ -2,6 +2,7 @@ package com.jawnos.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -36,8 +37,11 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 /**
  * The JawnOS web app, full screen, in the app's own WebView.
@@ -65,6 +69,14 @@ public class JawnWebViewActivity extends Activity {
     private JawnAudioOboe audio;
     public static final String EXTRA_URL = "com.jawnos.app.EXTRA_URL";
     public static final String EXTRA_SHOW_WHEN_LOCKED = "com.jawnos.app.EXTRA_SHOW_WHEN_LOCKED";
+    /** One-time proof that an in-app caller asked for this URL; see
+     *  launchTrusted(). Never logged. */
+    public static final String EXTRA_TRUSTED = "com.jawnos.app.EXTRA_TRUSTED";
+    /** Tokens minted by launchTrusted(), removed when their intent arrives. A
+     *  static set suffices because every caller that needs a trusted non-house
+     *  launch runs in this process; an external app cannot read it. */
+    private static final Set<String> trustedTokens = new LinkedHashSet<>();
+    private static final int MAX_TRUSTED_TOKENS = 32;
     private boolean gateFallback = false;
     // A device with no seeded JawnOS is provisioned once, in the background,
     // before the manager opens. A device that already has the house never
@@ -271,13 +283,14 @@ public class JawnWebViewActivity extends Activity {
         lp.preferredRefreshRate = 60f;
         getWindow().setAttributes(lp);
 
-        // An EXTRA_URL arrives from another app through the exported launcher
-        // alias, so it is trusted only when it is an http(s) URL on a host the
-        // house answers on. Anything else - a javascript:/data:/file: URL, a
-        // userinfo trick, an arbitrary host - is ignored and the normal
-        // destination (or first-run setup) opens instead.
-        String extraUrl = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_URL);
-        if (extraUrl != null && !extraUrl.isEmpty() && JawnWebGuard.allowed(this, extraUrl)) {
+        // An EXTRA_URL may arrive from another app through the exported launcher
+        // alias, so it is accepted only when it is an http(s) URL on a host the
+        // house answers on - or when it carries the one-time token an in-app
+        // caller minted with launchTrusted() for a deliberate non-house launch
+        // (a peer's Manager). Anything else is ignored and the destination (or
+        // first-run setup) opens instead.
+        String extraUrl = trustedExtraUrl(getIntent());
+        if (extraUrl != null) {
             web.loadUrl(extraUrl);
             return;
         }
@@ -360,6 +373,62 @@ public class JawnWebViewActivity extends Activity {
         if (url == null) return false;
         if (url.startsWith("file:///android_asset/")) return true;
         return JawnWebGuard.allowed(this, url);
+    }
+
+    /** Load {@code url} on behalf of an in-app caller that deliberately targets
+     *  a host the house gate would reject (a peer's Manager). The intent carries
+     *  a random one-time token this activity accepts and removes; an external
+     *  app cannot guess it, and it is never logged. */
+    public static void launchTrusted(Context context, String url) {
+        if (context == null) return;
+        String target = url == null ? "" : url.trim();
+        if (target.isEmpty()) return;
+        String token = UUID.randomUUID().toString();
+        synchronized (trustedTokens) {
+            trustedTokens.add(token);
+            // A launch that never arrives (the activity could not start) must
+            // not grow the set: drop the oldest tokens first.
+            while (trustedTokens.size() > MAX_TRUSTED_TOKENS) {
+                java.util.Iterator<String> oldest = trustedTokens.iterator();
+                oldest.next();
+                oldest.remove();
+            }
+        }
+        Intent intent = new Intent(context, JawnWebViewActivity.class);
+        intent.putExtra(EXTRA_URL, target);
+        intent.putExtra(EXTRA_TRUSTED, token);
+        if (!(context instanceof Activity)) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        try {
+            context.startActivity(intent);
+        } catch (Throwable ignored) {
+            synchronized (trustedTokens) {
+                trustedTokens.remove(token);
+            }
+        }
+    }
+
+    /** Remove and return true when {@code token} came from launchTrusted(), so
+     *  a token authorizes exactly one navigation. */
+    private static boolean consumeTrusted(String token) {
+        if (token == null || token.isEmpty()) return false;
+        synchronized (trustedTokens) {
+            return trustedTokens.remove(token);
+        }
+    }
+
+    /** The URL to load from this intent, or null. A house host stands on its
+     *  own; any other host needs the one-time token and a real http(s) URL, so
+     *  a token can never carry javascript:/file:/data:. */
+    private String trustedExtraUrl(Intent intent) {
+        if (intent == null) return null;
+        String url = intent.getStringExtra(EXTRA_URL);
+        if (url == null || url.isEmpty()) return null;
+        if (consumeTrusted(intent.getStringExtra(EXTRA_TRUSTED))) {
+            return JawnWebUrl.hostOf(url).isEmpty() ? null : url;
+        }
+        return JawnWebGuard.allowed(this, url) ? url : null;
     }
 
     /** First launch on a device with no house: show the splash and provision
@@ -1439,8 +1508,8 @@ public class JawnWebViewActivity extends Activity {
             // An explicit destination from the app itself - a deep link asking
             // for /phone?connect=me, say - wins over "you are already on the
             // manager": the whole point is to go somewhere else.
-            String asked = intent.getStringExtra(EXTRA_URL);
-            if (asked != null && !asked.isEmpty() && JawnWebGuard.allowed(this, asked)) {
+            String asked = trustedExtraUrl(intent);
+            if (asked != null) {
                 web.loadUrl(asked);
                 return;
             }
