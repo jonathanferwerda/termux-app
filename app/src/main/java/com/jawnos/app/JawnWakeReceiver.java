@@ -22,6 +22,11 @@ import androidx.core.content.ContextCompat;
  * app's own shell child, because the tool reports the shell's package and not
  * ours ("package=com.android.shell does not belong to uid=10321"). A broadcast
  * to this exported receiver is allowed, and the start then happens in-process.
+ *
+ * The tailnet and permission actions exist only in the working build
+ * (BuildConfig.SHIPPED is false). A shipped build refuses both, so no stable
+ * install accepts a caller-supplied control_url or auth_key; JAWN_WAKE stays
+ * available because starting jawn is low risk.
  */
 public class JawnWakeReceiver extends BroadcastReceiver {
 
@@ -39,6 +44,10 @@ public class JawnWakeReceiver extends BroadcastReceiver {
         if (intent == null) return;
         String action = intent.getAction();
         if (PERMISSIONS_ACTION.equals(action)) {
+            if (com.jawnos.BuildConfig.SHIPPED) {
+                JawnLog.append("permissions: refused in a shipped build");
+                return;
+            }
             if (!allowed()) return;
             JawnLog.append("permissions: opening the grant screen");
             Intent open = new Intent(context, JawnPermissionsActivity.class);
@@ -47,6 +56,10 @@ public class JawnWakeReceiver extends BroadcastReceiver {
             return;
         }
         if (TAILNET_ACTION.equals(action)) {
+            if (com.jawnos.BuildConfig.SHIPPED) {
+                JawnLog.append("tailnet: refused in a shipped build");
+                return;
+            }
             if (!allowed()) return;
             String key = intent.getStringExtra("auth_key");
             String server = intent.getStringExtra("control_url");

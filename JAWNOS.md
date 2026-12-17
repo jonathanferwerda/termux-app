@@ -1,4 +1,30 @@
 
+## Working and stable products from one codebase (build 1500, 2026-12-17)
+
+- **Two build types, one version.** `release` is the stable product:
+  `debuggable false`, `SHIPPED true`, `CHANNEL "stable"`. A new `working` build
+  type (`initWith release`, `debuggable true`, `SHIPPED false`,
+  `CHANNEL "working"`, the release signing config when `keystore.properties`
+  exists) has the same applicationId and versionName and keeps minify/proguard.
+  `debug` stays `SHIPPED false` and reads `CHANNEL "stable"`, so it never looks
+  like working. No version bump: `1500` / `0.118.502` is the unreleased
+  security build.
+- **The updater never crosses channels.** `JawnUpdateChannel` maps a channel to
+  the staged APK name - `jawnos-app-<vc>-<vn>.apk` for stable,
+  `jawnos-working-<vc>-<vn>.apk` for working - and `JawnUpdater.newestRelease`
+  compiles that pattern from `BuildConfig.CHANNEL`, so a working build cannot
+  offer a stable APK or the reverse. The mapping is JVM-pure and pinned by
+  `JawnUpdateChannelTest`.
+- **Stable refuses adb tailnet/permission provisioning.** `JawnWakeReceiver`
+  gates `JAWN_TAILNET` and `JAWN_PERMISSIONS` on `!BuildConfig.SHIPPED` and logs
+  the refusal; a stable build therefore never accepts a caller-supplied
+  `control_url` or `auth_key`. The working build keeps the documented adb
+  provisioning (it is debuggable for `adb run-as`), and `JAWN_WAKE` is unchanged.
+
+**Behaviour change:** the stable build is no longer debuggable, so `adb run-as`
+maintenance targets the working build; the two products stage under separate APK
+names and update independently.
+
 ## Validate WebView destinations and lock the notify receiver (build 1500, 2026-12-17)
 
 - **A hostile `EXTRA_URL` can no longer ride the launcher.** `JawnWebViewActivity`

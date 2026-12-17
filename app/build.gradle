@@ -33,10 +33,10 @@ if (keystoreFile.exists()) {
 
 android {
     namespace 'com.jawnos'
-    // BuildConfig.DEBUG is the only reliable "this is a release build" flag:
-    // the release variant is debuggable on purpose (run-as), so the manifest
-    // flag cannot distinguish it. Enabling the class lets the app keep the
-    // WebView inspector off in a shipped build.
+    // BuildConfig carries the app's product flags: SHIPPED (a capacity that
+    // must be off in a build people install) and CHANNEL (which staged APK it
+    // updates from). The working variant is debuggable; the stable release is
+    // not; the manifest flag alone cannot tell them apart.
     buildFeatures {
         buildConfig true
         // Oboe ships its headers and .so files as a prefab package, so the
@@ -176,29 +176,43 @@ android {
     }
 
     buildTypes {
+        // The stable product: what a device installs from the public release.
+        // Non-debuggable and SHIPPED, so maintenance-only capabilities
+        // (adb-provisioned tailnet/permissions) are refused.
         release {
             if (keystoreFile.exists()) {
                 signingConfig signingConfigs.release
             }
-            // JawnOS is sideloaded onto machines its owner controls, and every
-            // maintenance path - scripts/app_migrate.pl, app_ticket.pl, the
-            // device probes - reaches the house through `adb run-as`. A
-            // non-debuggable build closes that door, so the signed build keeps
-            // the flag. This is also why the Play channel (which forbids it) is
-            // not the distribution route; see docs/leaving-termux.md M5.
-            debuggable true
-            // debuggable is kept for `adb run-as`, so BuildConfig.DEBUG is true
-            // in this variant too. SHIPPED is the release-only flag the app
-            // uses for anything that must be off in a build people install.
+            debuggable false
             buildConfigField "boolean", "SHIPPED", "true"
+            buildConfigField "String", "CHANNEL", "\"stable\""
             minifyEnabled true
             shrinkResources false // Reproducible builds
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
 
+        // The working product: the same applicationId and version, debuggable
+        // so `adb run-as` maintenance (scripts/app_migrate.pl, app_ticket.pl,
+        // the device probes) and the documented adb tailnet/permission
+        // provisioning still work. It stages under its own APK name and updater
+        // channel, so it never offers or installs the stable build, or the
+        // reverse. initWith release keeps the minify/proguard behaviour.
+        working {
+            initWith release
+            debuggable true
+            buildConfigField "boolean", "SHIPPED", "false"
+            buildConfigField "String", "CHANNEL", "\"working\""
+            if (keystoreFile.exists()) {
+                signingConfig signingConfigs.release
+            }
+        }
+
         debug {
             signingConfig signingConfigs.debug
             buildConfigField "boolean", "SHIPPED", "false"
+            // A debug build is not the working product; it reads the stable
+            // updater channel so it never masquerades as working.
+            buildConfigField "String", "CHANNEL", "\"stable\""
         }
     }
 

@@ -28,11 +28,13 @@ import javax.net.ssl.X509TrustManager;
  * &lt;jawn dir&gt;/releases.
  *
  * jawn (on this device, or on any peer via the app-release pull) drops the
- * newest jawnos-app-&lt;versionCode&gt;-&lt;versionName&gt;.apk there. This
- * compares its versionCode against the installed package and, when it is newer,
- * hands the file to the system installer - the same one-tap prompt a sideload
- * gives. The retired API app is not a product any more: the device bridge lives
- * in this APK.
+ * newest APK there: jawnos-app-&lt;versionCode&gt;-&lt;versionName&gt;.apk for a
+ * stable build and jawnos-working-&lt;versionCode&gt;-&lt;versionName&gt;.apk
+ * for a working build. Each channel reads only its own, so a working build
+ * never offers a stable install (or the reverse). This compares its versionCode
+ * against the installed package and, when it is newer, hands the file to the
+ * system installer - the same one-tap prompt a sideload gives. The retired API
+ * app is not a product any more: the device bridge lives in this APK.
  */
 public class JawnUpdater {
 
@@ -47,7 +49,11 @@ public class JawnUpdater {
         }
     }
 
-    private static final Pattern APK = Pattern.compile("^jawnos-app-(\\d+)-(.+)\\.apk$");
+    // A build updates only from its own product: the stable build reads the
+    // stable APK name, the working build the working one. The prefix lives in
+    // JawnUpdateChannel so the rule is unit-tested off-device.
+    private static final Pattern APK =
+            JawnUpdateChannel.pattern(com.jawnos.BuildConfig.CHANNEL);
     private static final String AUTHORITY_SUFFIX = ".jawnupdates";
 
     public static File releasesDir(Context context) {
