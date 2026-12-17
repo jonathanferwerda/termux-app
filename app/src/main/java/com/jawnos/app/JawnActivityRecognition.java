@@ -13,6 +13,7 @@ import com.google.android.gms.location.ActivityTransition;
 import com.google.android.gms.location.ActivityTransitionRequest;
 import com.google.android.gms.location.DetectedActivity;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -34,6 +35,8 @@ public final class JawnActivityRecognition {
     public static final String PREFS = "jawn_activity";
     public static final String KEY_REGISTERED = "activity_registered";
     public static final String KEY_LAST = "activity_last";
+    public static final String KEY_BURST = "activity_burst";
+    public static final String KEY_BURST_ID = "activity_burst_id";
     public static final String KEY_ERROR = "activity_error";
 
     private static final int REQUEST_CODE = 46100;
@@ -104,7 +107,7 @@ public final class JawnActivityRecognition {
         return out;
     }
 
-    /** Whether a registration took, plus the last transition the receiver saw. */
+    /** Whether a registration took, plus the last transition and the whole burst. */
     public static JSONObject status(Context context) {
         JSONObject out = new JSONObject();
         try {
@@ -114,6 +117,12 @@ public final class JawnActivityRecognition {
             if (last != null && !last.isEmpty()) {
                 try { out.put("last", new JSONObject(last)); } catch (Throwable ignored) {}
             }
+            String burst = prefs.getString(KEY_BURST, null);
+            if (burst != null && !burst.isEmpty()) {
+                try { out.put("burst", new JSONArray(burst)); } catch (Throwable ignored) {}
+            }
+            String burstId = prefs.getString(KEY_BURST_ID, null);
+            if (burstId != null && !burstId.isEmpty()) out.put("burst_id", burstId);
             String error = prefs.getString(KEY_ERROR, null);
             if (error != null && !error.isEmpty()) out.put("error", error);
         } catch (Throwable ignored) {}

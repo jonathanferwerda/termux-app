@@ -98,9 +98,11 @@ my @sources = (
 	"$repo/app/src/main/java/com/jawnos/app/JawnUpdateChannel.java",
 	"$repo/app/src/test/java/com/jawnos/app/JawnUpdateChannelTest.java",
 	"$repo/app/src/test/java/com/jawnos/app/JawnBridgeClientsTest.java",
+	"$repo/app/src/main/java/com/jawnos/app/JawnActivityBurst.java",
+	"$repo/app/src/test/java/com/jawnos/app/JawnActivityBurstTest.java",
 );
 my @classes = qw(com.jawnos.app.JawnSensorsTest com.jawnos.app.JawnSensorSpecsTest com.jawnos.app.JawnWebUrlTest com.jawnos.app.JawnUpdateChannelTest
-	com.jawnos.app.JawnBridgeClientsTest);
+	com.jawnos.app.JawnBridgeClientsTest com.jawnos.app.JawnActivityBurstTest);
 my $classpath = join(':', $android, $junit, $hamcrest);
 
 my ($out, $rc) = run($javac, '-nowarn', '-d', $classesDir, '-cp', $classpath, @sources);
