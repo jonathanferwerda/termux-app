@@ -6,6 +6,7 @@ import android.view.Surface;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 
 /**
@@ -61,6 +62,21 @@ public class JawnSensorsTest {
                         (base + turns[i]) % 360, screenHeading(base, rotations[i]), TOLERANCE);
             }
         }
+    }
+
+    @Test public void aPhoneWithoutTheSensorStaysIdle() {
+        // A null context is the honest no-platform case: no sensor service,
+        // no window. It is what a tablet with no rotation vector looks like to
+        // the page, and the page hides the compass on available() == false.
+        JawnSensors sensors = new JawnSensors(null);
+        assertFalse("no sensor service", sensors.available());
+        assertFalse("nothing to start", sensors.start());
+        assertFalse(sensors.running());
+        assertEquals("no heading until an event", -1.0, sensors.heading(), 0.0);
+        sensors.stop();
+        sensors.destroy();
+        assertFalse(sensors.running());
+        assertEquals(-1.0, sensors.heading(), 0.0);
     }
 
     @Test public void theHeadingWrapsIntoZeroToThreeSixty() {

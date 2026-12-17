@@ -86,21 +86,24 @@ plan skip_all => "no android.jar under " . (sdk_dir() || 'local.properties sdk.d
 plan skip_all => 'no junit/hamcrest in the Gradle cache (run a build once)' unless $junit && $hamcrest;
 
 my $tmp = tempdir(CLEANUP => 1);
-my $classes = "$tmp/classes";
+my $classesDir = "$tmp/classes";
 my @sources = (
 	"$repo/app/src/main/java/com/jawnos/app/JawnSensors.java",
+	"$repo/app/src/main/java/com/jawnos/app/JawnSensorSpecs.java",
 	"$repo/app/src/test/java/com/jawnos/app/JawnSensorsTest.java",
+	"$repo/app/src/test/java/com/jawnos/app/JawnSensorSpecsTest.java",
 );
+my @classes = qw(com.jawnos.app.JawnSensorsTest com.jawnos.app.JawnSensorSpecsTest);
 my $classpath = join(':', $android, $junit, $hamcrest);
 
-my ($out, $rc) = run($javac, '-nowarn', '-d', $classes, '-cp', $classpath, @sources);
-ok($rc == 0, 'JawnSensors and its test compile') or diag($out);
+my ($out, $rc) = run($javac, '-nowarn', '-d', $classesDir, '-cp', $classpath, @sources);
+ok($rc == 0, 'the sensor classes and their tests compile') or diag($out);
 
 SKIP: {
 	skip 'compilation failed', 2 unless $rc == 0;
-	($out, $rc) = run($java, '-cp', join(':', $classes, $classpath),
-		'org.junit.runner.JUnitCore', 'com.jawnos.app.JawnSensorsTest');
-	ok($rc == 0, 'JawnSensorsTest is green') or diag($out);
+	($out, $rc) = run($java, '-cp', join(':', $classesDir, $classpath),
+		'org.junit.runner.JUnitCore', @classes);
+	ok($rc == 0, 'the sensor tests are green') or diag($out);
 	like($out, qr{^OK \(\d+ tests?\)}m, 'JUnit ran every case') or diag($out);
 }
 

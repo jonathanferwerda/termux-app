@@ -814,14 +814,8 @@ public class DeviceService extends Service {
 
     // --- sensor bridge / wifi / device state / audio level ----------------
 
-    // Public SDK stubs omit these Sensor type constants (the platform still
-    // reports the sensors); keep their documented numeric ids here.
-    private static final int JAWN_TYPE_TILT_DETECTOR = 22;
-    private static final int JAWN_TYPE_WAKE_GESTURE = 23;
-    private static final int JAWN_TYPE_GLANCE_GESTURE = 24;
-    private static final int JAWN_TYPE_PICK_UP_GESTURE = 25;
-    private static final int JAWN_TYPE_WRIST_TILT_GESTURE = 26;
-    private static final int JAWN_TYPE_DEVICE_ORIENTATION = 27;
+    // The type ids, bridge names, permissions and snapshot keys live in
+    // JawnSensorSpecs, where JawnSensorSpecsTest pins them.
 
     /** Reporting-mode names for sensor.list; the mode decides how a value arrives. */
     private static String sensorReportingModeName(int mode) {
@@ -854,11 +848,11 @@ public class DeviceService extends Service {
         if (type == Sensor.TYPE_STEP_DETECTOR) return false;
         switch (type) {
             case Sensor.TYPE_SIGNIFICANT_MOTION:  // 17
-            case JAWN_TYPE_TILT_DETECTOR:         // 22
-            case JAWN_TYPE_WAKE_GESTURE:          // 23
-            case JAWN_TYPE_GLANCE_GESTURE:        // 24
-            case JAWN_TYPE_PICK_UP_GESTURE:       // 25
-            case JAWN_TYPE_WRIST_TILT_GESTURE:    // 26
+            case JawnSensorSpecs.JAWN_TYPE_TILT_DETECTOR:         // 22
+            case JawnSensorSpecs.JAWN_TYPE_WAKE_GESTURE:          // 23
+            case JawnSensorSpecs.JAWN_TYPE_GLANCE_GESTURE:        // 24
+            case JawnSensorSpecs.JAWN_TYPE_PICK_UP_GESTURE:       // 25
+            case JawnSensorSpecs.JAWN_TYPE_WRIST_TILT_GESTURE:    // 26
                 return true;
             default:
                 break;
@@ -883,67 +877,6 @@ public class DeviceService extends Service {
         return defaultSensor(manager, type) != null;
     }
 
-    private static String sensorRequiredPermission(int type) {
-        if (type == Sensor.TYPE_STEP_COUNTER || type == Sensor.TYPE_STEP_DETECTOR) {
-            return Manifest.permission.ACTIVITY_RECOGNITION;
-        }
-        if (type == Sensor.TYPE_HEART_RATE) return Manifest.permission.BODY_SENSORS;
-        return "";
-    }
-
-    private static String sensorTypeName(int type) {
-        switch (type) {
-            case Sensor.TYPE_ACCELEROMETER: return "accelerometer";
-            case Sensor.TYPE_MAGNETIC_FIELD: return "magnetic_field";
-            case Sensor.TYPE_ORIENTATION: return "orientation";
-            case Sensor.TYPE_GYROSCOPE: return "gyroscope";
-            case Sensor.TYPE_LIGHT: return "light";
-            case Sensor.TYPE_PRESSURE: return "pressure";
-            case Sensor.TYPE_TEMPERATURE: return "temperature";
-            case Sensor.TYPE_PROXIMITY: return "proximity";
-            case Sensor.TYPE_GRAVITY: return "gravity";
-            case Sensor.TYPE_LINEAR_ACCELERATION: return "linear_acceleration";
-            case Sensor.TYPE_ROTATION_VECTOR: return "rotation_vector";
-            case Sensor.TYPE_RELATIVE_HUMIDITY: return "relative_humidity";
-            case Sensor.TYPE_AMBIENT_TEMPERATURE: return "ambient_temperature";
-            case Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED: return "magnetic_field_uncalibrated";
-            case Sensor.TYPE_GAME_ROTATION_VECTOR: return "game_rotation_vector";
-            case Sensor.TYPE_GYROSCOPE_UNCALIBRATED: return "gyroscope_uncalibrated";
-            case Sensor.TYPE_SIGNIFICANT_MOTION: return "significant_motion";
-            case Sensor.TYPE_STEP_DETECTOR: return "step_detector";
-            case Sensor.TYPE_STEP_COUNTER: return "step_counter";
-            case Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR: return "geomagnetic_rotation_vector";
-            case Sensor.TYPE_HEART_RATE: return "heart_rate";
-            case JAWN_TYPE_TILT_DETECTOR: return "tilt_detector";
-            case JAWN_TYPE_WAKE_GESTURE: return "wake_gesture";
-            case JAWN_TYPE_GLANCE_GESTURE: return "glance_gesture";
-            case JAWN_TYPE_PICK_UP_GESTURE: return "pick_up_gesture";
-            case JAWN_TYPE_WRIST_TILT_GESTURE: return "wrist_tilt_gesture";
-            case JAWN_TYPE_DEVICE_ORIENTATION: return "device_orientation";
-            case Sensor.TYPE_POSE_6DOF: return "pose_6dof";
-            case Sensor.TYPE_STATIONARY_DETECT: return "stationary_detect";
-            case Sensor.TYPE_MOTION_DETECT: return "motion_detect";
-            case Sensor.TYPE_HEART_BEAT: return "heart_beat";
-            case Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT: return "low_latency_offbody_detect";
-            case Sensor.TYPE_ACCELEROMETER_UNCALIBRATED: return "accelerometer_uncalibrated";
-            case Sensor.TYPE_HINGE_ANGLE: return "hinge_angle";
-            case Sensor.TYPE_HEAD_TRACKER: return "head_tracker";
-            case Sensor.TYPE_HEADING: return "heading";
-            default: return "type_" + type;
-        }
-    }
-
-    private static String sensorTypeName(Sensor sensor) {
-        if (sensor == null) return "";
-        String friendly = sensorTypeName(sensor.getType());
-        if (!friendly.startsWith("type_")) return friendly;
-        try {
-            String s = sensor.getStringType();
-            if (s != null && !s.isEmpty()) return s;
-        } catch (Throwable ignored) { }
-        return friendly;
-    }
-
     private JSONObject sensorList() {
         JSONObject result = new JSONObject();
         JSONArray sensors = new JSONArray();
@@ -962,9 +895,9 @@ public class DeviceService extends Service {
             for (Sensor s : all) {
                 if (s == null) continue;
                 JSONObject o = new JSONObject();
-                String permission = sensorRequiredPermission(s.getType());
+                String permission = JawnSensorSpecs.requiredPermission(s.getType());
                 o.put("type", s.getType());
-                o.put("type_name", sensorTypeName(s));
+                o.put("type_name", JawnSensorSpecs.typeName(s));
                 o.put("name", String.valueOf(s.getName()));
                 o.put("vendor", String.valueOf(s.getVendor()));
                 o.put("version", s.getVersion());
@@ -1001,15 +934,6 @@ public class DeviceService extends Service {
         return Math.round(value * 1000.0) / 1000.0;
     }
 
-    private static String normSensorType(String raw) {
-        if (raw == null) return "";
-        String s = raw.trim().toLowerCase(Locale.ROOT);
-        if (s.startsWith("android.sensor.")) s = s.substring("android.sensor.".length());
-        if (s.startsWith("type_")) s = s.substring("type_".length());
-        s = s.replace(' ', '_').replace('-', '_');
-        return s;
-    }
-
     private static JSONArray sensorValues(float[] values) {
         JSONArray out = new JSONArray();
         if (values == null) return out;
@@ -1025,7 +949,7 @@ public class DeviceService extends Service {
         try {
             out.put("ok", true);
             out.put("type", sensor.getType());
-            out.put("type_name", sensorTypeName(sensor));
+            out.put("type_name", JawnSensorSpecs.typeName(sensor));
             out.put("name", String.valueOf(sensor.getName()));
             out.put("values", sensorValues(values));
             out.put("accuracy", accuracy);
@@ -1064,7 +988,7 @@ public class DeviceService extends Service {
 
     private boolean sensorPermissionDenied(Sensor sensor) {
         if (sensor == null) return false;
-        return !sensorPermissionGranted(sensorRequiredPermission(sensor.getType()));
+        return !sensorPermissionGranted(JawnSensorSpecs.requiredPermission(sensor.getType()));
     }
 
     private static Sensor resolveSensor(SensorManager manager, JSONObject args) {
@@ -1085,7 +1009,7 @@ public class DeviceService extends Service {
                 try {
                     wantedInt = Integer.parseInt(text);
                 } catch (NumberFormatException e) {
-                    wantedType = normSensorType(text);
+                    wantedType = JawnSensorSpecs.normType(text);
                 }
             }
         }
@@ -1094,8 +1018,8 @@ public class DeviceService extends Service {
             if (s == null) continue;
             if (wantedInt != null && s.getType() != wantedInt.intValue()) continue;
             if (wantedType != null && !wantedType.isEmpty()) {
-                String st = normSensorType(sensorTypeName(s));
-                String friendly = normSensorType(sensorTypeName(s.getType()));
+                String st = JawnSensorSpecs.normType(JawnSensorSpecs.typeName(s));
+                String friendly = JawnSensorSpecs.normType(JawnSensorSpecs.typeName(s.getType()));
                 if (!wantedType.equals(st) && !wantedType.equals(friendly)) continue;
             }
             if (!name.isEmpty()
@@ -1132,9 +1056,9 @@ public class DeviceService extends Service {
     private static String sensorRequestedTypeName(JSONObject args) {
         Object raw = args == null ? null : args.opt("type");
         if (raw == null || raw == JSONObject.NULL) return "";
-        if (raw instanceof Number) return sensorTypeName(((Number) raw).intValue());
+        if (raw instanceof Number) return JawnSensorSpecs.typeName(((Number) raw).intValue());
         String text = String.valueOf(raw).trim();
-        try { return sensorTypeName(Integer.parseInt(text)); } catch (Throwable ignored) { }
+        try { return JawnSensorSpecs.typeName(Integer.parseInt(text)); } catch (Throwable ignored) { }
         return text;
     }
 
@@ -1152,9 +1076,9 @@ public class DeviceService extends Service {
         }
         if (sensorPermissionDenied(sensor)) {
             JSONObject denied = sensorError("permission_denied", sensor.getType(),
-                sensorTypeName(sensor), String.valueOf(sensor.getName()));
+                JawnSensorSpecs.typeName(sensor), String.valueOf(sensor.getName()));
             try {
-                denied.put("permission", sensorRequiredPermission(sensor.getType()));
+                denied.put("permission", JawnSensorSpecs.requiredPermission(sensor.getType()));
                 denied.put("permission_granted", false);
                 denied.put("present", true);
             } catch (Throwable ignored) { }
@@ -1194,7 +1118,7 @@ public class DeviceService extends Service {
         }
         synchronized (values) {
             if (values[0] == null) {
-                return sensorError("timeout", sensor.getType(), sensorTypeName(sensor),
+                return sensorError("timeout", sensor.getType(), JawnSensorSpecs.typeName(sensor),
                     String.valueOf(sensor.getName()));
             }
             return readingJson(sensor, values[0], accuracy[0], timestamp[0], wall[0]);
@@ -1236,7 +1160,7 @@ public class DeviceService extends Service {
         }
         if (!armed) {
             JSONObject out = sensorError("trigger_unavailable", sensor.getType(),
-                sensorTypeName(sensor), String.valueOf(sensor.getName()));
+                JawnSensorSpecs.typeName(sensor), String.valueOf(sensor.getName()));
             try { out.put("trigger", true); out.put("present", true); }
             catch (Throwable ignored) { }
             return out;
@@ -1248,7 +1172,7 @@ public class DeviceService extends Service {
             catch (Throwable ignored) { }
             return out;
         }
-        JSONObject out = sensorError("timeout", sensor.getType(), sensorTypeName(sensor),
+        JSONObject out = sensorError("timeout", sensor.getType(), JawnSensorSpecs.typeName(sensor),
             String.valueOf(sensor.getName()));
         try { out.put("trigger", true); out.put("waiting", true); out.put("present", true); }
         catch (Throwable ignored) { }
@@ -1283,87 +1207,25 @@ public class DeviceService extends Service {
         };
     }
 
-    /** A snapshot target: a numeric Android type, a friendly type name or a name. */
-    private static int sensorTypeFromSpec(SensorManager manager, Object raw) {
-        if (raw == null || raw == JSONObject.NULL) return Sensor.TYPE_ALL;
-        if (raw instanceof Number) return ((Number) raw).intValue();
-        String text = String.valueOf(raw).trim();
-        if (text.isEmpty()) return Sensor.TYPE_ALL;
-        try { return Integer.parseInt(text); } catch (NumberFormatException ignored) { }
-        String wanted = normSensorType(text);
-        if (wanted.isEmpty()) return Sensor.TYPE_ALL;
-        // Friendly bridge names first (device_orientation, tilt_detector, ...),
-        // then whatever the platform and the vendor call the same type.
-        for (int type = 0; type <= 40; type++) {
-            if (wanted.equals(normSensorType(sensorTypeName(type)))) return type;
-        }
-        if (manager != null) {
-            List<Sensor> all = manager.getSensorList(Sensor.TYPE_ALL);
-            if (all != null) {
-                for (Sensor s : all) {
-                    if (s == null) continue;
-                    if (wanted.equals(normSensorType(sensorTypeName(s)))) return s.getType();
-                    String platform = "";
-                    try { platform = s.getStringType(); } catch (Throwable ignored) { }
-                    if (wanted.equals(normSensorType(platform))) return s.getType();
-                }
-            }
-        }
-        return Sensor.TYPE_ALL;
-    }
-
     /**
-     * Fill the (key, type) targets for a snapshot: the default house list, or
-     * the caller's optional keys array of numeric types and/or type names. A
-     * name that matches no type stays in the answer as sensor_unavailable.
+     * The JSON face of JawnSensorSpecs.snapshotTargets: a number stays an
+     * Integer and a JSON null becomes a plain null, so the specs class needs
+     * no JSON dependency.
      */
     private static void snapshotTargets(SensorManager manager, JSONObject args,
                                         List<String> keys, List<Integer> types) {
         JSONArray requested = args == null ? null : args.optJSONArray("keys");
-        if (requested == null || requested.length() == 0) {
-            String[] defaultKeys = {
-                "light", "proximity", "pressure", "accelerometer", "linear_acceleration",
-                "gravity", "gyroscope", "rotation_vector", "game_rotation_vector",
-                "magnetic_field", "magnetic_field_uncalibrated", "gyroscope_uncalibrated",
-                "accelerometer_uncalibrated", "orientation", "ambient_temperature",
-                "relative_humidity", "step_counter", "step_detector", "device_orientation",
-                "tilt_detector", "pick_up_gesture", "significant_motion",
-                "geomagnetic_rotation_vector", "stationary_detect", "motion_detect",
-                "pose_6dof", "hinge_angle"
-            };
-            int[] defaultTypes = {
-                Sensor.TYPE_LIGHT, Sensor.TYPE_PROXIMITY, Sensor.TYPE_PRESSURE,
-                Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_LINEAR_ACCELERATION,
-                Sensor.TYPE_GRAVITY, Sensor.TYPE_GYROSCOPE, Sensor.TYPE_ROTATION_VECTOR,
-                Sensor.TYPE_GAME_ROTATION_VECTOR, Sensor.TYPE_MAGNETIC_FIELD,
-                Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED, Sensor.TYPE_GYROSCOPE_UNCALIBRATED,
-                Sensor.TYPE_ACCELEROMETER_UNCALIBRATED, Sensor.TYPE_ORIENTATION,
-                Sensor.TYPE_AMBIENT_TEMPERATURE, Sensor.TYPE_RELATIVE_HUMIDITY,
-                Sensor.TYPE_STEP_COUNTER, Sensor.TYPE_STEP_DETECTOR,
-                JAWN_TYPE_DEVICE_ORIENTATION, JAWN_TYPE_TILT_DETECTOR,
-                JAWN_TYPE_PICK_UP_GESTURE, Sensor.TYPE_SIGNIFICANT_MOTION,
-                Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR, Sensor.TYPE_STATIONARY_DETECT,
-                Sensor.TYPE_MOTION_DETECT, Sensor.TYPE_POSE_6DOF, Sensor.TYPE_HINGE_ANGLE
-            };
-            for (int i = 0; i < defaultKeys.length; i++) {
-                keys.add(defaultKeys[i]);
-                types.add(defaultTypes[i]);
+        Object[] specs = null;
+        if (requested != null && requested.length() > 0) {
+            specs = new Object[requested.length()];
+            for (int i = 0; i < requested.length(); i++) {
+                Object spec = requested.opt(i);
+                if (spec instanceof Number) specs[i] = Integer.valueOf(((Number) spec).intValue());
+                else if (spec == null || spec == JSONObject.NULL) specs[i] = null;
+                else specs[i] = String.valueOf(spec);
             }
-            return;
         }
-        for (int i = 0; i < requested.length(); i++) {
-            Object spec = requested.opt(i);
-            int type = sensorTypeFromSpec(manager, spec);
-            String key = type == Sensor.TYPE_ALL
-                ? normSensorType(spec == null ? "" : String.valueOf(spec))
-                : sensorTypeName(type);
-            if (key.isEmpty()) key = "sensor_" + i;
-            String unique = key;
-            int suffix = 2;
-            while (keys.contains(unique)) unique = key + "_" + (suffix++);
-            keys.add(unique);
-            types.add(type);
-        }
+        JawnSensorSpecs.snapshotTargets(manager, specs, keys, types);
     }
 
     private JSONObject sensorSnapshot(JSONObject args) {
@@ -1397,14 +1259,14 @@ public class DeviceService extends Service {
                     if (sensor == null) {
                         readings.put(key, sensorError("sensor_unavailable",
                             type == Sensor.TYPE_ALL ? null : Integer.valueOf(type),
-                            type == Sensor.TYPE_ALL ? null : sensorTypeName(type), ""));
+                            type == Sensor.TYPE_ALL ? null : JawnSensorSpecs.typeName(type), ""));
                         missing.put(key);
                         continue;
                     }
                     if (sensorPermissionDenied(sensor)) {
-                        String permission = sensorRequiredPermission(sensor.getType());
+                        String permission = JawnSensorSpecs.requiredPermission(sensor.getType());
                         JSONObject denied = sensorError("permission_denied", sensor.getType(),
-                            sensorTypeName(sensor), String.valueOf(sensor.getName()));
+                            JawnSensorSpecs.typeName(sensor), String.valueOf(sensor.getName()));
                         denied.put("permission", permission);
                         denied.put("permission_granted", false);
                         denied.put("reporting_mode",
@@ -1417,7 +1279,7 @@ public class DeviceService extends Service {
                         // Event-driven: arm it and answer now. Waiting the full
                         // timeout could never produce a value from a one-shot.
                         JSONObject waiting = sensorError("waiting", sensor.getType(),
-                            sensorTypeName(sensor), String.valueOf(sensor.getName()));
+                            JawnSensorSpecs.typeName(sensor), String.valueOf(sensor.getName()));
                         waiting.put("trigger", true);
                         waiting.put("waiting", true);
                         waiting.put("reporting_mode",
@@ -1457,7 +1319,7 @@ public class DeviceService extends Service {
                     } catch (Throwable t) {
                         Log.w(LOG_TAG, "sensor.snapshot register failed for " + key, t);
                         readings.put(key, sensorError("sensor_unavailable", sensor.getType(),
-                            sensorTypeName(sensor), String.valueOf(sensor.getName())));
+                            JawnSensorSpecs.typeName(sensor), String.valueOf(sensor.getName())));
                         missing.put(key);
                         latch.countDown();
                     }
@@ -1479,7 +1341,7 @@ public class DeviceService extends Service {
                         Sensor sensor = keySensor.get(key);
                         int type = sensor == null ? Sensor.TYPE_ALL : sensor.getType();
                         readings.put(key, sensorError("timeout", type,
-                            type == Sensor.TYPE_ALL ? "" : sensorTypeName(type),
+                            type == Sensor.TYPE_ALL ? "" : JawnSensorSpecs.typeName(type),
                             sensor == null ? "" : String.valueOf(sensor.getName())));
                         missing.put(key);
                     }
@@ -1490,7 +1352,7 @@ public class DeviceService extends Service {
                     int type = types.get(i);
                     readings.put(keys.get(i), sensorError("sensor_unavailable",
                         type == Sensor.TYPE_ALL ? null : Integer.valueOf(type),
-                        type == Sensor.TYPE_ALL ? null : sensorTypeName(type), ""));
+                        type == Sensor.TYPE_ALL ? null : JawnSensorSpecs.typeName(type), ""));
                     missing.put(keys.get(i));
                 }
             }
@@ -1532,7 +1394,7 @@ public class DeviceService extends Service {
                     reading.put("present", type != Sensor.TYPE_ALL && sensorPresent(manager, type));
                 }
                 if (!reading.has("permission_granted")) {
-                    String permission = sensorRequiredPermission(type);
+                    String permission = JawnSensorSpecs.requiredPermission(type);
                     if (!permission.isEmpty()) {
                         reading.put("permission_granted", sensorPermissionGranted(permission));
                     }

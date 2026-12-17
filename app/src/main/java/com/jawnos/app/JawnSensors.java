@@ -26,7 +26,7 @@ public class JawnSensors {
     /** SENSOR_DELAY_GAME: 50 Hz, the rate the compass needs. */
     private static final int INTERVAL_US = SensorManager.SENSOR_DELAY_GAME;
 
-    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Handler main;
     private final SensorManager sensors;
     private final Sensor rotation;
     private final WindowManager windows;
@@ -38,10 +38,17 @@ public class JawnSensors {
     private volatile double heading = -1;
     private volatile long stamped;
 
+    /**
+     * Reads the sensor service and the window at construction. A context with
+     * neither - a null one, in the test - leaves the bridge unavailable rather
+     * than throwing: available() is the page's only question.
+     */
     public JawnSensors(Context context) {
         SensorManager service = null;
         Sensor sensor = null;
+        Handler handler = null;
         try {
+            handler = new Handler(Looper.getMainLooper());
             Context app = context.getApplicationContext();
             service = (SensorManager) app.getSystemService(Context.SENSOR_SERVICE);
             if (service != null) sensor = service.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
@@ -50,6 +57,7 @@ public class JawnSensors {
         }
         sensors = service;
         rotation = sensor;
+        main = handler;
         windows = (context instanceof Activity) ? ((Activity) context).getWindowManager() : null;
     }
 
@@ -113,7 +121,7 @@ public class JawnSensors {
     public void destroy() {
         stop();
         // Sensor events already queued on the looper would outlive the view.
-        main.removeCallbacksAndMessages(null);
+        if (main != null) main.removeCallbacksAndMessages(null);
     }
 
     /**

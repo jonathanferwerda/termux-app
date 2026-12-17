@@ -116,15 +116,16 @@ If you build with gradlew directly, **bump `versionCode`/`versionName` in
 Java tests live in `app/src/test/java/com/jawnos/app/`. They run on a plain
 JVM, so they may use the android `public static final` constants (compile-time
 values, inlined) but must never call a platform method - the stub jar throws.
-Keep the logic to be tested behind a pure helper on the class, as
-`JawnSensors.displayAxes`/`wrapHeading` do, and test that. Robolectric is on
-the test classpath but nothing depends on it; do not add a test that needs a
-device or an emulator.
+Keep the logic to be tested behind a pure helper, or in a small pure class, as
+`JawnSensors.displayAxes`/`wrapHeading` and `JawnSensorSpecs` are. Robolectric
+is on the test classpath but nothing depends on it; do not add a test that
+needs a device or an emulator.
 
-`scripts/t/sensors.t` compiles the class under test and its test with `javac`
+`scripts/t/sensors.t` compiles the sensor classes and their tests with `javac`
 against the SDK's `android.jar` (from `local.properties` `sdk.dir`) and the
-JUnit jars in the Gradle cache, then runs `JUnitCore`: about a second, offline,
-no daemon. It skips with its reason when the JDK, the SDK or the jars are
+JUnit jars in the Gradle cache, then runs `JUnitCore`: a few seconds, offline,
+no daemon. Its source and class lists are explicit - add a line for a new
+class it should cover. It skips with its reason when the JDK, the SDK or the jars are
 missing, so a machine that never built the app still gets a clean run. A test
 source is not APK content - it needs no version bump; the class it tests does.
 

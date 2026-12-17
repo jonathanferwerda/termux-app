@@ -1,3 +1,20 @@
+## The sensor vocabulary is pinned, and an idle bridge stays idle (build 1496, 2026-12-17)
+
+- **The type table and the snapshot keys are testable.** The bridge's
+  vocabulary - `typeName`, `normType`, `requiredPermission`, `typeFromSpec` and
+  the default (key, type) list - lived as private statics on `DeviceService`,
+  where no test could reach them. They are `JawnSensorSpecs` now; `DeviceService`
+  keeps the JSON face and the sensor plumbing. `JawnSensorSpecsTest` pins every
+  default key to its type's own name, so a key the house stores cannot be
+  renamed or dropped by accident, and it covers the duplicate suffix (`light_2`),
+  an unknown name, and numeric and named specs.
+- **A phone with no rotation vector stays idle.** `JawnSensors` builds its
+  handler in the constructor instead of a field initializer, so a context with
+  no sensor service (a null one in the test) leaves the bridge unavailable
+  rather than throwing. `JawnSensorsTest` pins `available() == false`,
+  `start() == false`, `heading() == -1` and a safe `stop()`/`destroy()` - the
+  page hides the compass on exactly that answer.
+
 ## A native heading bridge for the manager page (build 1492, 2026-12-16)
 
 - **One listener, read each frame.** `JawnSensors` keeps a single
