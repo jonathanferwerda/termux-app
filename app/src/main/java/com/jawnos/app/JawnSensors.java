@@ -126,6 +126,41 @@ public class JawnSensors {
         }
     }
 
+    /**
+     * The device axes that carry the screen's X and Y for a display rotation,
+     * or null when the screen is already in the device's natural frame.
+     *
+     * remapCoordinateSystem's second and third arguments name the device axes
+     * that become the screen's X and Y, so each rotation is one signed
+     * permutation: 90 is +Y/-X, 180 is -X/-Y, 270 is -Y/+X. Not a JS method.
+     * {@code JawnSensorsTest} pins the table and the turn it produces.
+     */
+    static int[] displayAxes(int turn) {
+        switch (turn) {
+            case Surface.ROTATION_90:
+                return new int[] { SensorManager.AXIS_Y, SensorManager.AXIS_MINUS_X };
+            case Surface.ROTATION_180:
+                return new int[] { SensorManager.AXIS_MINUS_X, SensorManager.AXIS_MINUS_Y };
+            case Surface.ROTATION_270:
+                return new int[] { SensorManager.AXIS_MINUS_Y, SensorManager.AXIS_X };
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * getOrientation's azimuth is -180..180; the compass wants 0..360, so a
+     * negative one wraps. A residue a hair below zero rounds to 360.0 once 360
+     * is added, and a compass that reads 360 is a compass that reads 0, so the
+     * top of the range folds to zero. Not a JS method; {@code JawnSensorsTest}
+     * pins it.
+     */
+    static double wrapHeading(double degrees) {
+        double wrapped = degrees % 360;
+        if (wrapped < 0) wrapped += 360;
+        return wrapped >= 360 ? 0 : wrapped;
+    }
+
     @SuppressWarnings("deprecation")
     private void read(SensorEvent event) {
         try {
@@ -138,32 +173,16 @@ public class JawnSensors {
                 try { turn = windows.getDefaultDisplay().getRotation(); } catch (Throwable ignored) {}
             }
             float[] axes = matrix;
-            if (turn == Surface.ROTATION_90 || turn == Surface.ROTATION_180 || turn == Surface.ROTATION_270) {
-                int axisX = SensorManager.AXIS_X;
-                int axisY = SensorManager.AXIS_Y;
-                if (turn == Surface.ROTATION_90) {
-                    axisX = SensorManager.AXIS_Y;
-                    axisY = SensorManager.AXIS_MINUS_X;
-                }
-                else if (turn == Surface.ROTATION_180) {
-                    axisX = SensorManager.AXIS_MINUS_X;
-                    axisY = SensorManager.AXIS_MINUS_Y;
-                }
-                else {
-                    axisX = SensorManager.AXIS_MINUS_Y;
-                    axisY = SensorManager.AXIS_X;
-                }
-                SensorManager.remapCoordinateSystem(matrix, axisX, axisY, remapped);
+            int[] pair = displayAxes(turn);
+            if (pair != null) {
+                SensorManager.remapCoordinateSystem(matrix, pair[0], pair[1], remapped);
                 axes = remapped;
             }
             SensorManager.getOrientation(axes, orientation);
         } catch (Throwable t) {
             return; // a malformed vector is not a heading
         }
-        double degrees = Math.toDegrees(orientation[0]);
-        // getOrientation's azimuth is -180..180; the compass wants 0..360.
-        if (degrees < 0) degrees += 360;
-        heading = degrees;
+        heading = wrapHeading(Math.toDegrees(orientation[0]));
         stamped = System.currentTimeMillis();
     }
 }

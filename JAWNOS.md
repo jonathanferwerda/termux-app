@@ -12,6 +12,14 @@
   device's natural frame; `read()` remaps its axes with
   `SensorManager.remapCoordinateSystem` from `Display.getRotation()`, so the
   azimuth is the top of the screen in landscape and portrait alike.
+- **The frame maths is pinned, and it folds 360 to 0.**
+  `JawnSensors.displayAxes` names the signed device axes for each rotation and
+  `JawnSensors.wrapHeading` lands the azimuth in 0..360.
+  `app/src/test/java/com/jawnos/app/JawnSensorsTest.java` drives both through a
+  full turn in every rotation, on a plain JVM in about a second
+  (`perl scripts/t/sensors.t`). It caught the heading reporting **360.0** where
+  a compass means 0: an azimuth a hair below zero wraps to 360 once 360 is
+  added, so the top of the range now folds to zero.
 - **The manager view registers it too.** The full-screen manager is
   `JawnWebViewActivity` (the `.JawnUiLauncher` alias), not `JawnAppActivity`;
   `JawnSensors` is registered beside `JawnLocation` in both activities, under
