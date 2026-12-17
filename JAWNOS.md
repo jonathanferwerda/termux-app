@@ -5,8 +5,9 @@
   `REPORTING_MODE_SPECIAL_TRIGGER` on the Samsungs, so every snapshot of it
   answered `"armed": false`. It is read through a listener now - a normal
   stream that may time out, as the step detector (also special-trigger) always
-  was - and it still answers `timeout` with `trigger: true`, so Configure's
-  "Waiting for motion" word did not change.
+  was. It answers `timeout` when the phone has not been tilted, the snapshot
+  still flags it `trigger: true`, and the page names it in its trigger list, so
+  Configure's "Waiting for motion" word did not change.
 - **The location service owns the one-shot sensors.** It arms significant
   motion, tilt and pick-up for the GPS motion watch and holds them at rest, and
   the platform allows one trigger listener per sensor, so `sensor.read` and
