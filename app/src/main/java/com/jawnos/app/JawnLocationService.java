@@ -229,6 +229,32 @@ public class JawnLocationService extends Service {
         });
     }
 
+    /** Give up the wake-up triggers so another in-process reader can arm them.
+     *  The platform allows one trigger listener per sensor, and DeviceService
+     *  arms the same three, so without this its request answers false for as
+     *  long as the motion watch holds them - which is always, at rest. The
+     *  listeners stay in the map and rearmTriggers() puts them back.
+     *  Synchronous on purpose: the caller arms straight after, so a posted
+     *  release would race the request. A no-op when the service is not running. */
+    public static void releaseTriggers(Context context) {
+        JawnLocationService service = instance;
+        if (service == null) return;
+        service.releaseMotionTriggers();
+    }
+
+    private void releaseMotionTriggers() {
+        if (sensorManager == null) return;
+        synchronized (triggerListeners) {
+            for (Map.Entry<Sensor, TriggerEventListener> entry : triggerListeners.entrySet()) {
+                try {
+                    sensorManager.cancelTriggerSensor(entry.getValue(), entry.getKey());
+                } catch (Exception ignored) {
+                    // Whatever could not be cancelled cannot be cancelled later.
+                }
+            }
+        }
+    }
+
     // ------------------------------------------------------- scheduled wake
 
     /**
@@ -746,11 +772,13 @@ public class JawnLocationService extends Service {
 
     private void rearmMotionTriggers() {
         if (sensorManager == null || !motionWatchStarted) return;
-        for (Map.Entry<Sensor, TriggerEventListener> entry : triggerListeners.entrySet()) {
-            try {
-                sensorManager.requestTriggerSensor(entry.getValue(), entry.getKey());
-            } catch (Exception ignored) {
-                // Best effort: whatever the hardware accepts stays armed.
+        synchronized (triggerListeners) {
+            for (Map.Entry<Sensor, TriggerEventListener> entry : triggerListeners.entrySet()) {
+                try {
+                    sensorManager.requestTriggerSensor(entry.getValue(), entry.getKey());
+                } catch (Exception ignored) {
+                    // Best effort: whatever the hardware accepts stays armed.
+                }
             }
         }
     }
@@ -782,8 +810,10 @@ public class JawnLocationService extends Service {
                     }
                 };
                 if (sensorManager.requestTriggerSensor(listener, sensor)) {
-                    armedTriggers.add(sensor);
-                    triggerListeners.put(sensor, listener);
+                    synchronized (triggerListeners) {
+                        armedTriggers.add(sensor);
+                        triggerListeners.put(sensor, listener);
+                    }
                     motionWatchActive = true;
                 }
             } catch (Exception ignored) {
@@ -822,10 +852,12 @@ public class JawnLocationService extends Service {
 
     private void stopMotionWatch() {
         if (sensorManager != null) {
-            for (Map.Entry<Sensor, TriggerEventListener> entry : triggerListeners.entrySet()) {
-                try {
-                    sensorManager.cancelTriggerSensor(entry.getValue(), entry.getKey());
-                } catch (Exception ignored) {
+            synchronized (triggerListeners) {
+                for (Map.Entry<Sensor, TriggerEventListener> entry : triggerListeners.entrySet()) {
+                    try {
+                        sensorManager.cancelTriggerSensor(entry.getValue(), entry.getKey());
+                    } catch (Exception ignored) {
+                    }
                 }
             }
             if (stepRegistered && stepListener != null) {
@@ -835,8 +867,10 @@ public class JawnLocationService extends Service {
                 }
             }
         }
-        armedTriggers.clear();
-        triggerListeners.clear();
+        synchronized (triggerListeners) {
+            armedTriggers.clear();
+            triggerListeners.clear();
+        }
         stepListener = null;
         stepRegistered = false;
         motionWatchActive = false;

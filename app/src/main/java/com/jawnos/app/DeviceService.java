@@ -862,6 +862,18 @@ public class DeviceService extends Service {
             || mode == Sensor.REPORTING_MODE_SPECIAL_TRIGGER;
     }
 
+    /**
+     * True when the sensor must be armed with requestTriggerSensor. A
+     * special-trigger sensor (tilt detector) cannot be armed that way; it
+     * delivers its one event through a normal listener, so it is read as a
+     * stream that may time out. sensorIsTrigger above stays the wire flag that
+     * says a reading only arrives on an event.
+     */
+    private static boolean sensorArmsTrigger(Sensor sensor) {
+        if (sensor == null) return false;
+        return JawnSensorSpecs.armsTrigger(sensorReportingMode(sensor), sensor.getType());
+    }
+
     /** The list lookup first: getDefaultSensor can answer null for some types. */
     private static Sensor defaultSensor(SensorManager manager, int type) {
         if (manager == null || type == Sensor.TYPE_ALL) return null;
@@ -1084,7 +1096,7 @@ public class DeviceService extends Service {
             } catch (Throwable ignored) { }
             return denied;
         }
-        if (sensorIsTrigger(sensor)) return sensorTriggerRead(manager, sensor, timeout);
+        if (sensorArmsTrigger(sensor)) return sensorTriggerRead(manager, sensor, timeout);
 
         final CountDownLatch latch = new CountDownLatch(1);
         final float[][] values = new float[1][];
@@ -1146,6 +1158,10 @@ public class DeviceService extends Service {
         };
         boolean armed = false;
         try {
+            // One trigger listener per sensor, and the location service holds
+            // the one-shot sensors at rest: let go of them first or the request
+            // answers false. The finally below hands them back.
+            JawnLocationService.releaseTriggers(getApplicationContext());
             armed = manager.requestTriggerSensor(listener, sensor);
             if (armed) latch.await(timeout, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) {
@@ -1252,6 +1268,7 @@ public class DeviceService extends Service {
         Handler handler = new Handler(Looper.getMainLooper());
         try {
             if (manager != null) {
+                boolean triggersReleased = false;
                 for (int i = 0; i < keys.size(); i++) {
                     String key = keys.get(i);
                     int type = types.get(i);
@@ -1275,9 +1292,15 @@ public class DeviceService extends Service {
                         missing.put(key);
                         continue;
                     }
-                    if (sensorIsTrigger(sensor)) {
+                    if (sensorArmsTrigger(sensor)) {
                         // Event-driven: arm it and answer now. Waiting the full
                         // timeout could never produce a value from a one-shot.
+                        if (!triggersReleased) {
+                            // The location service owns these sensors at rest;
+                            // the finally below re-arms it.
+                            JawnLocationService.releaseTriggers(getApplicationContext());
+                            triggersReleased = true;
+                        }
                         JSONObject waiting = sensorError("waiting", sensor.getType(),
                             JawnSensorSpecs.typeName(sensor), String.valueOf(sensor.getName()));
                         waiting.put("trigger", true);
@@ -1398,6 +1421,13 @@ public class DeviceService extends Service {
                     if (!permission.isEmpty()) {
                         reading.put("permission_granted", sensorPermissionGranted(permission));
                     }
+                }
+                if (!reading.has("trigger") && type != Sensor.TYPE_ALL) {
+                    // A special-trigger sensor (tilt) is read as a listener now,
+                    // but it is still event-driven, and the page says "Waiting
+                    // for motion" from this flag.
+                    Sensor sensor = defaultSensor(manager, type);
+                    if (sensor != null && sensorIsTrigger(sensor)) reading.put("trigger", true);
                 }
             } catch (Throwable ignored) { }
         }

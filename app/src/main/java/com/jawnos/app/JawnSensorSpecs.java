@@ -103,6 +103,21 @@ final class JawnSensorSpecs {
     }
 
     /**
+     * True when the bridge arms the sensor with requestTriggerSensor, which
+     * takes only a one-shot sensor.
+     *
+     * A special-trigger sensor is read through a normal listener instead: tilt
+     * detector reports special-trigger on the Samsungs, and arming one answers
+     * false, which is why every tilt snapshot used to come back "armed": false.
+     * Step detector is special-trigger too and already read as a listener. When
+     * the platform reports no mode (-1), the two one-shot gestures stand in.
+     */
+    static boolean armsTrigger(int reportingMode, int type) {
+        if (reportingMode >= 0) return reportingMode == Sensor.REPORTING_MODE_ONE_SHOT;
+        return type == Sensor.TYPE_SIGNIFICANT_MOTION || type == JAWN_TYPE_PICK_UP_GESTURE;
+    }
+
+    /**
      * A snapshot target: a numeric Android type, a friendly type name or a name.
      * A null spec is the caller's "nothing usable" and answers TYPE_ALL; the
      * JSON side normalises JSONObject.NULL to null before it gets here.

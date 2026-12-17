@@ -60,6 +60,28 @@ public class JawnSensorSpecsTest {
         assertEquals("", JawnSensorSpecs.requiredPermission(Sensor.TYPE_ROTATION_VECTOR));
     }
 
+    @Test public void onlyAOneShotSensorIsArmed() {
+        assertTrue("significant motion is one-shot",
+                JawnSensorSpecs.armsTrigger(Sensor.REPORTING_MODE_ONE_SHOT,
+                        Sensor.TYPE_SIGNIFICANT_MOTION));
+        assertTrue(JawnSensorSpecs.armsTrigger(Sensor.REPORTING_MODE_ONE_SHOT,
+                JawnSensorSpecs.JAWN_TYPE_PICK_UP_GESTURE));
+        assertFalse("tilt is special-trigger on this phone, and arming one answers false",
+                JawnSensorSpecs.armsTrigger(Sensor.REPORTING_MODE_SPECIAL_TRIGGER,
+                        JawnSensorSpecs.JAWN_TYPE_TILT_DETECTOR));
+        assertFalse("the mode decides, not the type: a special-trigger gesture is not armed",
+                JawnSensorSpecs.armsTrigger(Sensor.REPORTING_MODE_SPECIAL_TRIGGER,
+                        Sensor.TYPE_SIGNIFICANT_MOTION));
+        assertFalse(JawnSensorSpecs.armsTrigger(Sensor.REPORTING_MODE_ON_CHANGE,
+                Sensor.TYPE_STEP_COUNTER));
+        assertFalse(JawnSensorSpecs.armsTrigger(Sensor.REPORTING_MODE_CONTINUOUS,
+                Sensor.TYPE_LIGHT));
+        assertTrue("no mode reported: the one-shot gestures stand in",
+                JawnSensorSpecs.armsTrigger(-1, Sensor.TYPE_SIGNIFICANT_MOTION));
+        assertFalse(JawnSensorSpecs.armsTrigger(-1, JawnSensorSpecs.JAWN_TYPE_TILT_DETECTOR));
+        assertFalse(JawnSensorSpecs.armsTrigger(-1, Sensor.TYPE_LIGHT));
+    }
+
     @Test public void aSpecIsANumberOrATypeName() {
         assertEquals(Sensor.TYPE_LIGHT,
                 JawnSensorSpecs.typeFromSpec(null, Integer.valueOf(Sensor.TYPE_LIGHT)));
