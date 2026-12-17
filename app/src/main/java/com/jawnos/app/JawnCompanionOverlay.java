@@ -1020,7 +1020,10 @@ public final class JawnCompanionOverlay {
             // server's greeting pools so the first bubble tap uses them.
             try {
                 JSONObject pools = new JSONObject(json == null ? "{}" : json);
-                if (pools.length() > 0) { companionGreetings = pools; }
+                if (pools.length() > 0) {
+                    companionGreetings = pools;
+                    JawnLog.append("companion greetings: bridge pools");
+                }
             } catch (Throwable ignored) { }
         }
 
@@ -1917,7 +1920,10 @@ public final class JawnCompanionOverlay {
     private static void cacheGreetings(JSONObject reading) {
         if (reading == null) { return; }
         JSONObject pools = reading.optJSONObject("greetings");
-        if (pools != null) { companionGreetings = pools; }
+        if (pools != null) {
+            companionGreetings = pools;
+            JawnLog.append("companion greetings: reading pools");
+        }
     }
 
     private static void refreshCompanionGreetings(final Context context) {
@@ -1941,6 +1947,9 @@ public final class JawnCompanionOverlay {
             : hour < 18 ? "day" : "evening";
         JSONObject pools = companionGreetings;
         JSONArray pool = pools == null ? null : pools.optJSONArray(key);
+        JawnLog.append("companion greeting: "
+            + (pool == null || pool.length() == 0 ? "fallback " : "pool ")
+            + key + " h=" + hour);
         if (pool == null || pool.length() == 0) {
             /* The reading has not landed yet: one house line now, and a
                background fetch so the next tap has the pool. */
