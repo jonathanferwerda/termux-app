@@ -64,4 +64,21 @@ like($voip, qr/not_self_managed/, 'VoIP refuses a non-self-managed account');
 like($nfc, qr/public String write\(String json\)/, 'the NFC bridge still exposes write');
 like($nfc, qr/writeTag\(/, 'and writes an NDEF message');
 
+# The exported receivers that accept house-only traffic (a forged MMS file, an
+# alarm ring/dismiss) must require the app's signature permission. JawnWakeReceiver
+# is deliberately absent: adb must still reach it.
+my $receiver_block = sub {
+	my ($name) = @_;
+	for my $part (split /<receiver/, $manifest) {
+		return $part if $part =~ /android:name="\.app\.\Q$name\E"/;
+	}
+	return '';
+};
+for my $name (qw(JawnMmsReceiver JawnClockReceiver)) {
+	my $block = $receiver_block->($name);
+	like($block,
+		qr/android:permission="com\.jawnos\.app\.permission\.JAWN_INTERNAL"/,
+		"$name requires the internal signature permission");
+}
+
 done_testing();

@@ -595,7 +595,8 @@
         </receiver>
         <receiver
             android:name=".app.JawnMmsReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:permission="com.jawnos.app.permission.JAWN_INTERNAL">
             <intent-filter>
                 <action android:name="com.klinker.android.messaging.MMS_RECEIVED" />
             </intent-filter>
@@ -1140,7 +1141,8 @@
              terminal side. -->
         <receiver
             android:name=".app.JawnClockReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:permission="com.jawnos.app.permission.JAWN_INTERNAL">
             <intent-filter>
                 <action android:name="com.jawnos.app.JAWN_CLOCK_SYNC" />
                 <action android:name="com.jawnos.app.JAWN_CLOCK_RING" />
