@@ -202,6 +202,9 @@ android {
             debuggable true
             buildConfigField "boolean", "SHIPPED", "false"
             buildConfigField "String", "CHANNEL", "\"working\""
+            // :jawnos-shared publishes only release/debug; the working consumer
+            // resolves its release variant instead of failing on BuildTypeAttr.
+            matchingFallbacks = ['release']
             if (keystoreFile.exists()) {
                 signingConfig signingConfigs.release
             }
