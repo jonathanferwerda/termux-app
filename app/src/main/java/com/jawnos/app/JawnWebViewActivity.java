@@ -78,6 +78,10 @@ public class JawnWebViewActivity extends Activity {
     private static final Set<String> trustedTokens = new LinkedHashSet<>();
     private static final int MAX_TRUSTED_TOKENS = 32;
     private boolean gateFallback = false;
+    // The one peer host this activity instance may treat as the house, set only
+    // from a URL that arrived with a valid launchTrusted() token. Any other
+    // off-gate host stays untrusted (bridges detached, TLS cancelled).
+    private String trustedExtraHost = "";
     // A device with no seeded JawnOS is provisioned once, in the background,
     // before the manager opens. A device that already has the house never
     // enters this path, so its launches are unchanged.
@@ -372,6 +376,16 @@ public class JawnWebViewActivity extends Activity {
     private boolean isHousePage(String url) {
         if (url == null) return false;
         if (url.startsWith("file:///android_asset/")) return true;
+        return isTrustedHost(url);
+    }
+
+    /** True for a host this activity trusts: the local gate (the house domain,
+     *  the manager host, loopback) or the one peer host that arrived with a
+     *  valid launchTrusted() token for this instance. http(s) only. */
+    private boolean isTrustedHost(String url) {
+        String host = JawnWebUrl.hostOf(url);
+        if (host.isEmpty()) return false;
+        if (!trustedExtraHost.isEmpty() && host.equalsIgnoreCase(trustedExtraHost)) return true;
         return JawnWebGuard.allowed(this, url);
     }
 
@@ -426,7 +440,12 @@ public class JawnWebViewActivity extends Activity {
         String url = intent.getStringExtra(EXTRA_URL);
         if (url == null || url.isEmpty()) return null;
         if (consumeTrusted(intent.getStringExtra(EXTRA_TRUSTED))) {
-            return JawnWebUrl.hostOf(url).isEmpty() ? null : url;
+            String host = JawnWebUrl.hostOf(url);
+            if (host.isEmpty()) return null;
+            // The token names exactly one peer host to trust for this activity
+            // instance (a remote workspace); a later token replaces it.
+            trustedExtraHost = host;
+            return url;
         }
         return JawnWebGuard.allowed(this, url) ? url : null;
     }
@@ -1578,9 +1597,9 @@ public class JawnWebViewActivity extends Activity {
     }
 
     private boolean inHouse(String url) {
-        // The same trusted set the view loads: the house domain, the manager
-        // host and loopback. Never the host of an incoming EXTRA_URL.
-        return JawnWebGuard.allowed(this, url);
+        // The house/loopback, plus the one peer host a valid launchTrusted()
+        // token named for this activity instance. Never an unvalidated EXTRA_URL.
+        return isTrustedHost(url);
     }
 
     /** Lets the page use the device's own camera and microphone: the web app
@@ -1858,7 +1877,7 @@ public class JawnWebViewActivity extends Activity {
             // The house serves its own certificate (a wildcard, or self-signed
             // on a name of its own); trust it only for a host the app already
             // trusts, never for a host taken from the incoming URL.
-            if (JawnWebGuard.allowed(JawnWebViewActivity.this, error.getUrl())) {
+            if (isTrustedHost(error.getUrl())) {
                 handler.proceed();
             } else {
                 handler.cancel();

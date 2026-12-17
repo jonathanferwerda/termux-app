@@ -11,17 +11,22 @@
   ignore a URL it rejects and fall through to the destination; `onReceivedSslError`
   and `inHouse` use the same check instead of a `houseHost` taken from the URL
   (the field is gone).
-- **Bridges follow the house, not the page.** `attachBridges()`/`detachBridges()`
-  bind and remove the whole set; `HouseClient.onPageStarted` detaches them for an
-  off-house main frame (a sponsor link, a hostile URL) and re-attaches on the
-  house (and on the bundled `file:///android_asset/` splash, which needs
-  `JawnAdmin`). `JawnNetwork` keeps its local-origin guard.
+- **Bridges follow the house (or the token's peer), not every page.**
+  `attachBridges()`/`detachBridges()` bind and remove the whole set;
+  `HouseClient.onPageStarted` keeps them for a house/loopback page or the one
+  peer host a valid `launchTrusted` token named (`trustedExtraHost`), and
+  detaches them for any other main frame (a sponsor link, a hostile redirect).
+  That same trust scopes `inHouse` and the self-signed certificate bypass;
+  `JawnNetwork` stays local-only (`isLocalHost`, never the peer host).
 - **In-app launches keep a one-time token.** A peer's Manager is a different
   host, so `JawnWebViewActivity.launchTrusted()` mints a random token, holds it
   in a process-local set and puts it in `EXTRA_TRUSTED`; the activity accepts
-  `EXTRA_URL` when the token matches and is removed, and otherwise requires the
-  house gate. External apps cannot read the token, so the exported alias is no
-  weaker. `JawnRemoteBridge` uses it. The Headscale/tailscale approval URL
+  `EXTRA_URL` when the token matches and is removed, records that URL's host as
+  `trustedExtraHost` for the instance, and otherwise requires the house gate.
+  External apps cannot read the token, so the exported alias is no weaker.
+  `JawnRemoteBridge` uses it, so a remote workspace keeps its bridges and its
+  self-signed certificate; a redirect to any other host loses both. The
+  Headscale/tailscale approval URL
   (`JawnTailnetService.notifyLogin`, `JawnDashboardActivity.openTailnetLogin`)
   is the control server's, not the house, so it opens in the bridgeless
   `JawnBrowserActivity`; notification and live-update URLs stay on the host gate.
