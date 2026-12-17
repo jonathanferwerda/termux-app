@@ -1015,6 +1015,16 @@ public final class JawnCompanionOverlay {
         }
 
         @JavascriptInterface
+        public void greetings(final String json) {
+            // The page has the session the native client may not: cache the
+            // server's greeting pools so the first bubble tap uses them.
+            try {
+                JSONObject pools = new JSONObject(json == null ? "{}" : json);
+                if (pools.length() > 0) { companionGreetings = pools; }
+            } catch (Throwable ignored) { }
+        }
+
+        @JavascriptInterface
         public void ready(final int width, final int height) {
             ui.post(new Runnable() {
                 @Override public void run() {
@@ -2450,8 +2460,8 @@ public final class JawnCompanionOverlay {
             finishGuide("The Guide is taking too long. Type a new question, "
                 + "or tap \u2922 to open the conversation.", generation, false);
         };
-        ui.postDelayed(bubbleGuideHint, 15000L);
-        ui.postDelayed(bubbleGuideWatchdog, 60000L);
+        ui.postDelayed(bubbleGuideHint, 8000L);
+        ui.postDelayed(bubbleGuideWatchdog, 40000L);
         new Thread(() -> {
             String model = managerGuideModel(context);
             ui.post(() -> {
@@ -2506,7 +2516,7 @@ public final class JawnCompanionOverlay {
         bubbleGuideLastText = "";
         bubbleGuideStable = 0;
         bubbleGuidePage = page;
-        bubbleGuideDeadline = System.currentTimeMillis() + 90000L;
+        bubbleGuideDeadline = System.currentTimeMillis() + 50000L;
         bubbleGuidePoll = new Runnable() {
             @Override public void run() {
                 if (generation != bubbleGuideGeneration) { return; }
