@@ -788,6 +788,9 @@ public final class JawnCompanionOverlay {
                     view.setWebViewClient(new WebViewClient() {
                         @Override public void onPageFinished(WebView page, String url) {
                             if (url == null || url.indexOf("/sound/wake/companion") < 0) { return; }
+                            // Now the page has a session: the native HTTP client
+                            // can mint the cookie the greeting reading needs.
+                            refreshCompanionGreetings(application);
                             page.evaluateJavascript(
                                 "(document.title||'').trim().toLowerCase()==='gate'?'gate':'ok'",
                                 value -> {
@@ -826,7 +829,6 @@ public final class JawnCompanionOverlay {
                     web = view;
                     startImePoll();
                     startScreenReceiver(application);
-                    refreshCompanionGreetings(application);
                     view.loadUrl(overlayUrl(application));
                     JawnLog.append("companion overlay: shown");
                 } catch (Throwable t) {
