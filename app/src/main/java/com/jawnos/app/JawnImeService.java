@@ -327,7 +327,7 @@ public class JawnImeService extends InputMethodService {
 
     /**
      * The field's facts for the vault: the app package, whether it is a password
-     * (or web) field, and the hints Android published. A browser's address bar
+     * (or web) field, whether it is a URL field, and the hints Android published. A browser's address bar
      * is not visible to an input method, so a web password is saved with a site
      * the person names; the Autofill service is what reads the real web domain.
      */
@@ -347,6 +347,7 @@ public class JawnImeService extends InputMethodService {
             meta.put("app", pkg);
             meta.put("password", password);
             meta.put("web", web);
+            meta.put("url", JawnImeFields.isUrlVariation(type));
             String hintText = (info == null || info.hintText == null) ? "" : info.hintText.toString();
             String fieldName = (info == null || info.fieldName == null) ? "" : info.fieldName;
             meta.put("field", fieldName.length() > 0 ? fieldName : (info == null ? "" : String.valueOf(info.fieldId)));

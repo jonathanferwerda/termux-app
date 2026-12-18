@@ -1670,3 +1670,12 @@ Dependencies added: `androidx.health.connect:connect-client:1.1.0`, `org.jetbrai
   a real opening signal, so the estimate cannot resurrect the zone. A
   probe reply that never lands times out after 3s instead of wedging the
   probe for the session.
+
+## Deltas round X+41 (the IME's URL row)
+
+- **The input method reports a URL field.** `JawnImeService.fieldMetaJson` adds
+  `url`, true only for a text editor with Android's `TYPE_TEXT_VARIATION_URI`
+  (a browser's address bar); `JawnImeFields.isUrlVariation` is the pure gate,
+  covered by `JawnImeFieldsTest` in `scripts/t/sensors.t`. The manager's keyboard
+  page uses it to show the URL row (`/`, `www.`, Go) in place of the calculator
+  and hide keys. Build 1512.
