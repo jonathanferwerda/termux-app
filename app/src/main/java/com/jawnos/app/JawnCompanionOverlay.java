@@ -3807,9 +3807,21 @@ public final class JawnCompanionOverlay {
      *  the JawnOverlay bridge; the native menu sets it directly). */
     public static void setSurface(String value) {
         surface = ("webui".equals(value) || "adaptive".equals(value)) ? value : "desktop";
-        if ("adaptive".equals(surface) && managerPage != null) {
+        if (managerPage == null) { return; }
+        if ("adaptive".equals(surface)) {
             onManagerFocus(managerPage.getContext(), managerPage.hasWindowFocus());
+            return;
         }
+        if ("desktop".equals(surface)) {
+            /* The page's own menu can hand him back to this overlay even when
+               the manager has no GTK widget (Android): the bridge is the
+               authority for this window, not the server's widget reading. */
+            adopt(managerPage);
+            Context ctx = managerPage.getContext();
+            show(app != null ? app : ctx);
+            return;
+        }
+        hide(managerPage.getContext());
     }
 
     /** Adaptive's hand-over: the page draws while its window is focused, and
