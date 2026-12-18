@@ -17,13 +17,14 @@ worktrees live in `~/jawnos-app/worktrees/`; `git worktree list` shows the
 current ones). Work in it, commit on `agent/<task>`, then land the branch onto
 `jawnos` in the primary checkout before building: `app_build.pl` builds from
 `~/jawnos-app/termux-app`, so an unlanded worktree change never reaches an APK.
-The index follows the build: `app_build.pl` runs the app's own
-`scripts/code_index.pl --build --if-due` after staging (its progress streams,
-and a build with no changed source is a one-second no-op), so an APK
-change needs nothing more. A script/docs-only change and a by-hand `gradlew`
-build do not run `app_build.pl` — refresh the index after those. The same rule
-applies in the sibling forks (`termux-api`, `termux-am-library`), which carry
-stub `AGENTS.md`s saying so.
+The index follows the build: `app_build.pl` starts the app's own
+`scripts/code_index.pl --build --if-due` **in the background** after staging (a
+build with no changed source is a one-second no-op, and the log is
+`run/code_index.log`), so an APK change needs nothing more. A script/docs-only
+change and a by-hand `gradlew` build do not run `app_build.pl` — refresh the
+index after those with `perl ~/jawnos/scripts/app_build.pl --index-only`. The
+same rule applies in the sibling forks (`termux-api`, `termux-am-library`),
+which carry stub `AGENTS.md`s saying so.
 
 ## Look it up — do not grep for it
 
@@ -43,10 +44,12 @@ The Android counterpart of `~/jawnos/scripts/where.pl` + `code_index.pl`
   every checkout and worktree (machine-local, gitignored, never commit it):
   `--build` (incremental, re-embeds only changed chunks), `--if-due` (rebuild
   only when the indexed source changed; a version bump in `app/build.gradle`
-  or a docs edit does not count), `--report`, `--json`.
-  `app_build.pl` runs this after staging an APK; run it by hand after a
-  script/docs-only change or a by-hand gradle build. A query against a stale
-  index warns on stderr.
+  or a docs edit does not count), `--report`, `--json`. A chunk's text names
+  the file, kind and symbol but carries no line numbers, so a line inserted
+  above a symbol does not re-embed it (or anything below it).
+  `app_build.pl` starts this in the background after staging an APK; run it by
+  hand (or `app_build.pl --index-only`) after a script/docs-only change or a
+  by-hand gradle build. A query against a stale index warns on stderr.
   `--fake-embed` builds deterministic offline vectors for tests
   (`scripts/t/app-locators.t`) — never query a fake index as if semantic.
 

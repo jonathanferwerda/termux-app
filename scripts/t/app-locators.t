@@ -38,6 +38,14 @@ public class WidgetService {
     public void startWidget() {
         retryDelay();
     }
+
+    public void paint() {
+        startWidget();
+    }
+
+    public void paint(boolean again) {
+        if (again) { paint(); }
+    }
 }
 JAVA
 close $fh;
@@ -226,6 +234,24 @@ ok($due && $due->{'skipped'}, 'if-due skips an unchanged tree');
 my $again = eval { $json->decode($out) };
 is($again && $again->{'embedded'}, 0, 'an unchanged rebuild embeds nothing');
 
+# A line inserted above a symbol is not a change to that symbol: the header in
+# the embedded text carries no line numbers, so the chunk hash (and its vector)
+# survives the shift. The overloaded `paint` re-keys its id (paint:NN) and is
+# matched by text instead. Before this, one inserted line re-embedded every
+# symbol below it in the file.
+{
+	my $java = "$root/app/src/main/java/com/example/WidgetService.java";
+	my $src = do { open(my $fh, '<', $java) or die $!; local $/; <$fh> };
+	open(my $fh, '>', $java) or die $!;
+	print $fh "\n" . $src;
+	close $fh;
+
+	($out, $rc) = run($^X, $index, '--root', $root, '--db', $db, '--build', '--fake-embed');
+	my $shifted = eval { $json->decode($out) };
+	is($shifted && $shifted->{'embedded'}, 0,
+		'a line inserted above the symbols re-embeds nothing');
+}
+
 # An uncommitted edit must defeat --if-due (the fingerprint covers status).
 {
 	# Edit inside a method body, so a chunk's text really changes (a comment
@@ -285,6 +311,38 @@ is($again && $again->{'embedded'}, 0, 'an unchanged rebuild embeds nothing');
 	my $ignored = eval { $json->decode($sout) };
 	ok($ignored && !$ignored->{'skipped'}, 'an ignored source file is fingerprinted');
 	ok($ignored && ($ignored->{'embedded'} // 0) >= 1, 'its changed chunk is re-embedded');
+}
+
+# An index built before the header changed shape hashed its text with the line
+# numbers in it. The chunker publishes that legacy hash too, so the first build
+# after the change reuses every vector instead of re-embedding the whole tree.
+{
+	unshift @INC, $scripts;
+	require AppLocators;
+	require DBI;
+
+	my (%legacy, $lined);
+	for my $rel (qw(
+		app/src/main/java/com/example/WidgetService.java
+		app/src/main/cpp/widget_jni.cpp
+	)) {
+		my $text = do { open(my $fh, '<', "$root/$rel") or die $!; local $/; <$fh> };
+		for my $c (@{ AppLocators::chunk_file("termux-app/$rel", $text) }) {
+			$lined = 1 if $c->{'text'} =~ /\A[^\n]*:\d+-\d+ /;
+			$legacy{ $c->{'id'} } = $c->{'legacy_hash'};
+		}
+	}
+	ok(!$lined, 'the embedded text names the symbol without line numbers');
+
+	my $dbh = DBI->connect("dbi:SQLite:dbname=$db", '', '', { RaiseError => 1, AutoCommit => 1 });
+	my $upd = $dbh->prepare('update chunk set text_hash = ? where id = ?');
+	for my $id (keys %legacy) { $upd->execute($legacy{$id}, $id) }
+	$dbh->disconnect;
+
+	($out, $rc) = run($^X, $index, '--root', $root, '--db', $db, '--build', '--fake-embed');
+	my $old = eval { $json->decode($out) };
+	is($old && $old->{'embedded'}, 0,
+		'a pre-fix index (line-number hashes) is reused, not re-embedded');
 }
 
 # A primary termux-app checkout beside termux-api shares the container index.

@@ -462,16 +462,25 @@ sub chunk_file {
 		my $body = join "\n", @lines[$i .. $end];
 		my $comment_src = (@doc || length($body) < 400) ? \@doc : $regional_before->($i);
 		my $words = chunk_words($path, $s->{'name'}, $comment_src, $body);
-		my $full = join "\n",
-			("$path:" . ($i + 1) . '-' . ($end + 1) . " $s->{'kind'} $s->{'name'}"),
-			(length $words ? "words: $words" : ()),
-			@doc, $body;
+		my @parts = ((length $words ? "words: $words" : ()), @doc, $body);
+		# The header names the file, the kind and the symbol - never the line
+		# numbers. Those live in the row's columns and are served from there; in
+		# the embedded text they moved every chunk's hash whenever a line above
+		# it moved, so one inserted line re-embedded every symbol below it (a
+		# 104-line release re-embedded 274 chunks where 38 had really changed).
+		# legacy_hash keeps an index built under the old header usable: its
+		# vectors are reused, not re-embedded, on the first build after the
+		# change (code_index.pl accepts it as the same text).
+		my $head = "$path $s->{'kind'} $s->{'name'}";
+		my $legacy_head = "$path:" . ($i + 1) . '-' . ($end + 1) . " $s->{'kind'} $s->{'name'}";
+		my $full = join "\n", $head, @parts;
 		my $base = "$path#$s->{'name'}";
 		my $id = $seen{$base}++ ? $base . ':' . ($i + 1) : $base;
 		push @out, {
 			id => $id, path => $path, name => $s->{'name'}, kind => $s->{'kind'},
 			start => $i + 1, end => $end + 1, words => $words,
 			text => substr($full, 0, $MAX_CHARS),
+			legacy_hash => text_hash(substr(join("\n", $legacy_head, @parts), 0, $MAX_CHARS)),
 		};
 		if (length $full > $MAX_CHARS) {
 			my @blines = @lines[$i .. $end];
@@ -490,14 +499,15 @@ sub chunk_file {
 			foreach my $si (1 .. $#segs) {
 				last if $si > $WINDOWS_MAX;
 				my ($s0, $s1, $stext) = @{ $segs[$si] };
-				my $whead = "$path:" . ($i + $s0 + 1) . '-' . ($i + $s1 + 1) . " $s->{'kind'} $s->{'name'}";
-				my $wtxt = join "\n",
-					($whead, (length $words ? "words: $words" : ()), @doc, $stext);
+				my @wparts = ((length $words ? "words: $words" : ()), @doc, $stext);
+				my $wtxt = join "\n", $head, @wparts;
+				my $wlegacy = "$path:" . ($i + $s0 + 1) . '-' . ($i + $s1 + 1) . " $s->{'kind'} $s->{'name'}";
 				push @out, {
 					id => $id . '~' . ($si + 1), path => $path,
 					name => $s->{'name'} . '~' . ($si + 1), kind => $s->{'kind'},
 					start => $i + $s0 + 1, end => $i + $s1 + 1, words => $words,
 					text => substr($wtxt, 0, $MAX_CHARS),
+					legacy_hash => text_hash(substr(join("\n", $wlegacy, @wparts), 0, $MAX_CHARS)),
 				};
 			}
 		}

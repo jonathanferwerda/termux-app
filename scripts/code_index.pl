@@ -43,6 +43,10 @@ use AppLocators qw(find_repos source_files is_source_path pruned_path slurp chun
 
 my $MODEL_DEFAULT = $ENV{'JAWNOS_CODE_INDEX_MODEL'} // 'granite-embedding:278m';
 my $FAKE_DIM = 64;
+# Bumped when the chunk text changes shape. The due check and --report's stale
+# compare it, so a new chunker re-chunks once (and reuses the vectors it already
+# has) instead of being skipped forever on an unchanged tree.
+my $CHUNKER = 2;
 
 my $root = abs_path("$FindBin::Bin/..");
 my ($build, $report, $query, $model, $db_path, $limit, $help, $json_out, $if_due, $batch, $fake, $repos_only, $quiet);
@@ -202,7 +206,12 @@ sub fake_embed {
 
 sub ollama_embed {
 	my ($texts) = @_;
-	my $url = $ENV{'JAWNOS_OLLAMA_URL'} // 'http://127.0.0.1:11434/api/embed';
+	# JAWNOS_OLLAMA_EMBED_URL is the house's name for the same endpoint: honour
+	# it so a bulk rebuild can be pointed at the dedicated embed hub (the house
+	# setting is ollama_embed_url) instead of competing with the local daemon
+	# the Guide and the agents share.
+	my $url = $ENV{'JAWNOS_OLLAMA_URL'} // $ENV{'JAWNOS_OLLAMA_EMBED_URL'}
+		// 'http://127.0.0.1:11434/api/embed';
 	my $http = HTTP::Tiny->new(timeout => 300);
 	my @out;
 	for (my $i = 0; $i < @$texts; $i += $batch) {
@@ -289,8 +298,34 @@ sub fts_present {
 	return $row ? 1 : 0;
 }
 
+# One build at a time per index file. app_build starts the refresh in the
+# background, where a person can also run it by hand: the second build is a
+# no-op, never a second writer to the same table.
+sub index_lock {
+	my ($path) = @_;
+	require File::Basename;
+	require File::Path;
+	require Fcntl;
+	my $dir = File::Basename::dirname($path);
+	File::Path::make_path($dir) unless -d $dir;
+	my $fh;
+	open($fh, '>>', "$dir/code_index.lock") or return undef;
+	return $fh if flock($fh, Fcntl::LOCK_EX() | Fcntl::LOCK_NB());
+	close($fh);
+	return 'busy';
+}
+
 sub do_build {
 	my $started = time;
+	my $lock = index_lock($db_path);
+	unless (defined $lock) {
+		print $json->encode({ ok => 0, error => "could not lock the index at $db_path" }), "\n";
+		exit 1;
+	}
+	if (!ref $lock) {
+		print $json->encode({ ok => 1, skipped => 1, reason => 'another index build is running', path => $db_path }), "\n";
+		exit 0;
+	}
 	# The due check comes first: an unchanged tree must not pay for a walk of
 	# three repos and a re-chunk (8-22s). The fingerprint covers only the files
 	# the chunker reads, so app_build's version bump in app/build.gradle (or a
@@ -301,9 +336,11 @@ sub do_build {
 		if ($dbh) {
 			my ($meta_model) = $dbh->selectrow_array('select v from meta where k = ?', undef, 'model');
 			my ($meta_fp) = $dbh->selectrow_array('select v from meta where k = ?', undef, 'fingerprint');
+			my ($meta_chunk) = $dbh->selectrow_array('select v from meta where k = ?', undef, 'chunker');
 			$dbh->disconnect;
 			if (defined $meta_model && $meta_model eq $model
-				&& defined $meta_fp && $meta_fp eq $fp) {
+				&& defined $meta_fp && $meta_fp eq $fp
+				&& defined $meta_chunk && $meta_chunk eq $CHUNKER) {
 				print $json->encode({ ok => 1, skipped => 1, reason => 'if-due: indexed source unchanged', path => $db_path }), "\n";
 				exit 0;
 			}
@@ -327,9 +364,13 @@ sub do_build {
 		exit 1;
 	}
 	my %existing;
+	my %by_hash;
 	my $rows = $dbh->selectall_arrayref('select id, text_hash, dim, vector from chunk', { Slice => {} });
 	for my $row (@{$rows || []}) {
-		$existing{ $row->{'id'} } = $row if defined $row->{'vector'} && length $row->{'vector'};
+		next unless defined $row->{'vector'} && length $row->{'vector'};
+		$existing{ $row->{'id'} } = $row;
+		$by_hash{ $row->{'text_hash'} } //= $row
+			if defined $row->{'text_hash'} && length $row->{'text_hash'};
 	}
 	my ($meta_model) = $dbh->selectrow_array('select v from meta where k = ?', undef, 'model');
 	if (defined $meta_model && length $meta_model && $meta_model ne $model) {
@@ -340,9 +381,19 @@ sub do_build {
 		my $hash = text_hash($chunks->[$i]{'text'});
 		$chunks->[$i]{'hash'} = $hash;
 		my $old = $existing{ $chunks->[$i]{'id'} };
-		if ($old && ($old->{'text_hash'} // '') eq $hash) {
-			$chunks->[$i]{'vector'} = $old->{'vector'};
-			$chunks->[$i]{'dim'} = $old->{'dim'};
+		my $legacy = $chunks->[$i]{'legacy_hash'} // '';
+		# Same row with the same text is the usual case. The others are a row
+		# hashed under the old line-number header (an index built before the
+		# header changed shape) and a chunk of another id holding exactly this
+		# text (a duplicate-named method whose line moved, which re-keys its id).
+		my $reuse;
+		if ($old && ($old->{'text_hash'} // '') eq $hash) { $reuse = $old }
+		elsif ($old && length $legacy && ($old->{'text_hash'} // '') eq $legacy) { $reuse = $old }
+		elsif (length $legacy && $by_hash{$legacy}) { $reuse = $by_hash{$legacy} }
+		else { $reuse = $by_hash{$hash} }
+		if ($reuse) {
+			$chunks->[$i]{'vector'} = $reuse->{'vector'};
+			$chunks->[$i]{'dim'} = $reuse->{'dim'};
 		}
 		else {
 			push @need, $i;
@@ -429,6 +480,7 @@ sub do_build {
 	}
 	my %meta = (
 		model => $model, count => $n, dim => $dim, fingerprint => $fp,
+		chunker => $CHUNKER,
 		repos => join(',', map { $_->{'name'} } @repos),
 		built_at => time, fts => $fts, fake => ($fake ? 1 : 0),
 	);
@@ -457,7 +509,8 @@ sub do_report {
 	my $fts_table = fts_present($dbh);
 	$dbh->disconnect;
 	my %out = (ok => 1, path => $db_path, %m, chunks => ($count + 0), fts_table => $fts_table);
-	$out{'stale'} = (($out{'fingerprint'} // '') ne source_fingerprint()) ? 1 : 0;
+	$out{'stale'} = ((($out{'fingerprint'} // '') ne source_fingerprint())
+		|| (($out{'chunker'} // '') ne $CHUNKER)) ? 1 : 0;
 	print $json->encode(\%out), "\n";
 	exit 0;
 }
