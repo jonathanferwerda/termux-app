@@ -25,6 +25,8 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -440,6 +442,72 @@ public class JawnAccessibilityService extends AccessibilityService {
             try {
                 out.put("found", false);
                 out.put("snapshot", JSONObject.NULL);
+                out.put("error", safeMessage(t));
+            } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    /**
+     * Every stored snapshot matching args package/mode (both optional), oldest
+     * first, at most args.limit (default 20, capped 50). A scroll is a sequence
+     * of viewports, not only the newest one, and the ring already holds them;
+     * nothing new is captured here. The text is the same shape latestSnapshot
+     * returns, so a caller can read the sequence and diff it itself.
+     * Returns {found:N, snapshots:[{at,package,label,mode,window_title,line_count,text}]}.
+     */
+    public static JSONObject snapshots(Context context, JSONObject args) {
+        JSONObject out = new JSONObject();
+        String wantPkg = args == null ? "" : args.optString("package", "").trim();
+        String wantMode = args == null ? "" : args.optString("mode", "").trim();
+        int limit = args == null ? 20 : args.optInt("limit", 20);
+        if (limit < 1) limit = 1;
+        if (limit > 50) limit = 50;
+        try {
+            JSONArray arr;
+            synchronized (LOCK) {
+                arr = readSnapshotsLocked(context);
+            }
+            ArrayList<JSONObject> picked = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                if (!wantPkg.isEmpty() && !wantPkg.equals(item.optString("package", ""))) continue;
+                if (!wantMode.isEmpty() && !wantMode.equals(item.optString("mode", ""))) continue;
+                picked.add(item);
+            }
+            Collections.sort(picked, new Comparator<JSONObject>() {
+                @Override public int compare(JSONObject a, JSONObject b) {
+                    long x = a.optLong("at", 0);
+                    long y = b.optLong("at", 0);
+                    return (x < y) ? -1 : (x > y ? 1 : 0);
+                }
+            });
+            JSONArray list = new JSONArray();
+            int start = Math.max(0, picked.size() - limit);
+            for (int i = start; i < picked.size(); i++) {
+                JSONObject item = picked.get(i);
+                // The whole sequence crosses the bridge in one reply. Screen text
+                // is bounded per snapshot so twenty viewports cannot become a
+                // megabyte of JSON on a phone that is already busy.
+                JSONObject copy = new JSONObject();
+                copy.put("at", item.optLong("at", 0));
+                copy.put("package", item.optString("package", ""));
+                copy.put("label", item.optString("label", ""));
+                copy.put("mode", item.optString("mode", ""));
+                copy.put("window_title", item.optString("window_title", ""));
+                copy.put("line_count", item.optInt("line_count", 0));
+                String text = item.optString("text", "");
+                if (text.length() > 8000) text = text.substring(0, 8000);
+                copy.put("text", text);
+                list.put(copy);
+            }
+            out.put("found", list.length());
+            out.put("snapshots", list);
+        } catch (Throwable t) {
+            try {
+                out.put("found", 0);
+                out.put("snapshots", new JSONArray());
                 out.put("error", safeMessage(t));
             } catch (Throwable ignored) {}
         }
