@@ -41,8 +41,9 @@ public class JawnWakeReceiver extends BroadcastReceiver {
 
     /** The chirp's phone half: capture/play at 48 kHz through the built-in
      *  microphone and speaker, refusing while a Studio USB take is live. The
-     *  house sends {@code op}, {@code seconds}, {@code out}/{@code in} and
-     *  {@code status} extras. */
+     *  house sends {@code op}, {@code seconds}, {@code out}/{@code in},
+     *  {@code status} and, for a parsed capture, a {@code key} (the derived
+     *  chirp key as hex) extra. */
     public static final String CHIRP_ACTION = "com.jawnos.app.JAWN_CHIRP";
 
     @Override
@@ -90,7 +91,8 @@ public class JawnWakeReceiver extends BroadcastReceiver {
             if ("capture".equals(op)) {
                 JawnChirpService.startCapture(context,
                         intent.getDoubleExtra("seconds", 3d),
-                        intent.getStringExtra("out"), status);
+                        intent.getStringExtra("out"), status,
+                        intent.getStringExtra("key"));
             }
             else if ("play".equals(op)) {
                 JawnChirpService.startPlay(context, intent.getStringExtra("in"), status);

@@ -1,4 +1,27 @@
 
+## The phone parses a chirp and keeps a neighbour table (build 1512, 2026-12-17)
+
+- **`JawnChirpFrame` is the on-device ultrasonic parser.** It mirrors
+  `lib/JawnOS/Domain/ChirpTransport.pm` (48 kHz, 18.5-20 kHz tones, 12 ms
+  symbol, 8 ms gap, preamble `0,3,0,1`, two bits per symbol, one-byte length)
+  and `Chirp.pm` (13-byte big-endian header, 4-byte origin HMAC-SHA256, a
+  4-byte link tag on a relayed frame). `JawnChirpFrameTest` synthesizes PCM,
+  scans it, verifies the MAC with a test key, and refuses a wrong key and a
+  relayed frame as evidence of proximity.
+- **`JawnChirpService.captureTake` parses the take it just recorded** and
+  merges a verified frame into `files/chirp_neighbours.json` (mode 0600):
+  `origin`, `roles`, `state`, `slot`, `heard_at`, `until`, `direct_until`,
+  `relayed`, `quality`. Only a non-relayed frame whose slot is within ±2 of
+  the current slot sets `direct_until`; a stale direct frame, like a relayed
+  one, stays member-only. The status JSON gains `heard` and `neighbours`;
+  play and capture otherwise behave as before.
+- **The derived key is an explicit input.** The app has no reachable house
+  secret (the BLE token is a different key), so a capture takes the derived
+  key (`HMAC-SHA256("jawnos/chirp/v1", house_secret)`, 32 bytes as hex) as
+  `--es key <hex>` on `com.jawnos.app.JAWN_CHIRP`; without it the capture
+  still records and reports `heard: 0`. TODO: deliver the derived key from the
+  host that already holds the secret.
+
 ## Five security fixes (build 1505, 2026-12-17)
 
 - **Autofill never takes a web origin from a non-browser.** `JawnAutofillService`

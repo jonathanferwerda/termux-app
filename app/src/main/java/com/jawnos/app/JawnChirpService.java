@@ -28,6 +28,7 @@ import com.jawnos.R;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.RandomAccessFile;
 
@@ -67,6 +68,14 @@ public class JawnChirpService extends Service {
     public static final String EXTRA_OUT = "out";
     public static final String EXTRA_IN = "in";
     public static final String EXTRA_STATUS = "status";
+    /**
+     * The derived chirp key, 32 raw bytes as hex: HMAC-SHA256 of
+     * {@code jawnos/chirp/v1} keyed by the house secret. The app has no
+     * reachable house secret of its own, so the caller hands it in here.
+     * TODO: name the production source (the host that already holds the
+     * secret should deliver the derived key) once one exists. Never log it.
+     */
+    public static final String EXTRA_KEY = "key";
 
     private static final int RATE = 48000;
     private static final int WARMUP_MS = 200;
@@ -75,11 +84,22 @@ public class JawnChirpService extends Service {
 
     /** Start a capture. The caller owns {@code out}; the status goes to {@code status}. */
     public static void startCapture(Context context, double seconds, String out, String status) {
+        startCapture(context, seconds, out, status, null);
+    }
+
+    /**
+     * Start a capture that also parses the recorded PCM into the neighbour
+     * table. {@code keyHex} is the derived chirp key; an empty or invalid key
+     * leaves the table untouched and reports {@code heard: 0}.
+     */
+    public static void startCapture(Context context, double seconds, String out, String status,
+            String keyHex) {
         Intent intent = new Intent(context, JawnChirpService.class)
                 .setAction(ACTION_CAPTURE)
                 .putExtra(EXTRA_SECONDS, seconds)
                 .putExtra(EXTRA_OUT, out == null ? "" : out)
-                .putExtra(EXTRA_STATUS, status == null ? "" : status);
+                .putExtra(EXTRA_STATUS, status == null ? "" : status)
+                .putExtra(EXTRA_KEY, keyHex == null ? "" : keyHex);
         start(context, intent);
     }
 
@@ -151,6 +171,7 @@ public class JawnChirpService extends Service {
         final double seconds = intent.getDoubleExtra(EXTRA_SECONDS, 0d);
         final String out = intent.getStringExtra(EXTRA_OUT);
         final String in = intent.getStringExtra(EXTRA_IN);
+        final String key = intent.getStringExtra(EXTRA_KEY);
         stopRequested = false;
 
         Thread worker = new Thread(new Runnable() {
@@ -158,7 +179,7 @@ public class JawnChirpService extends Service {
             public void run() {
                 String answer;
                 try {
-                    answer = play ? playTake(in, seconds) : captureTake(seconds, out);
+                    answer = play ? playTake(in, seconds) : captureTake(seconds, out, key);
                 } catch (Throwable t) {
                     answer = error("the chirp " + (play ? "playback" : "capture")
                             + " failed: " + t);
@@ -185,7 +206,7 @@ public class JawnChirpService extends Service {
 
     // -------------------------------------------------------------- capture
 
-    private String captureTake(double seconds, String path) throws Exception {
+    private String captureTake(double seconds, String path, String keyHex) throws Exception {
         if (seconds <= 0) seconds = 3d;
         if (seconds > 30d) seconds = 30d;
         File out = (path == null || path.trim().isEmpty())
@@ -243,6 +264,21 @@ public class JawnChirpService extends Service {
             file.close();
         }
 
+        // The capture is already on disk; parse it without letting a decode
+        // failure turn a good take into an error. heard is 0 when no frame
+        // verifies, and the table is only touched by a verified frame.
+        int heard = 0;
+        int neighbours = liveNeighbours();
+        try {
+            JawnChirpFrame.Neighbour row = listenCapture(out, keyHex);
+            if (row != null) {
+                heard = 1;
+                neighbours = writeNeighbour(row);
+            }
+        } catch (Throwable ignored) {
+            // A parse failure is reported as heard: 0, not as a failed capture.
+        }
+
         JSONObject answer = new JSONObject();
         answer.put("ok", 1);
         answer.put("op", "capture");
@@ -252,7 +288,141 @@ public class JawnChirpService extends Service {
         answer.put("frames", frames);
         answer.put("seconds", frames / (double) RATE);
         answer.put("builtin", onBuiltin ? 1 : 0);
+        answer.put("heard", heard);
+        answer.put("neighbours", neighbours);
         return answer.toString();
+    }
+
+    // -------------------------------------------------------- neighbour table
+
+    /** Parse the derived key as hex. An invalid key is empty, never logged. */
+    private static byte[] parseKey(String hex) {
+        if (hex == null) return new byte[0];
+        String text = hex.trim();
+        int n = text.length();
+        if (n < 8 || n > 256 || (n & 1) != 0) return new byte[0];
+        byte[] out = new byte[n / 2];
+        for (int i = 0; i < out.length; i++) {
+            int hi = Character.digit(text.charAt(2 * i), 16);
+            int lo = Character.digit(text.charAt(2 * i + 1), 16);
+            if (hi < 0 || lo < 0) return new byte[0];
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
+    }
+
+    /** The captured 48 kHz mono PCM, or an empty array for another format. */
+    private static short[] readPcm(File file) throws Exception {
+        Wav wav = readWav(file);
+        if (wav == null || wav.rate != RATE || wav.channels != 1 || wav.dataBytes < 2) {
+            return new short[0];
+        }
+        byte[] data = new byte[(int) wav.dataBytes];
+        RandomAccessFile in = new RandomAccessFile(file, "r");
+        try {
+            in.seek(wav.dataOffset);
+            in.readFully(data);
+        } finally {
+            in.close();
+        }
+        return JawnChirpFrame.pcmFromBytes(data);
+    }
+
+    /** A verified neighbour row from the capture, or null when none verifies. */
+    private JawnChirpFrame.Neighbour listenCapture(File wav, String keyHex) throws Exception {
+        byte[] key = parseKey(keyHex);
+        if (key.length == 0) return null;
+        short[] pcm = readPcm(wav);
+        JawnChirpFrame.Decoded scan = JawnChirpFrame.scan(pcm, 0, 400, 4, 3, 4);
+        if (scan == null || !scan.ok) return null;
+        JawnChirpFrame.Frame frame = JawnChirpFrame.decodeFrame(scan.bytes);
+        return JawnChirpFrame.neighbour(frame, key, System.currentTimeMillis(),
+                JawnChirpFrame.NEIGHBOUR_MS, scan.quality);
+    }
+
+    private File neighbourFile() {
+        return new File(getFilesDir(), "chirp_neighbours.json");
+    }
+
+    /** The live rows of the table, or an empty table when it is absent or damaged. */
+    private static JSONObject readNeighbours(File file, long now) {
+        JSONObject table = new JSONObject();
+        if (file == null || !file.isFile()) return table;
+        try {
+            byte[] raw = new byte[(int) file.length()];
+            FileInputStream in = new FileInputStream(file);
+            try {
+                in.read(raw);
+            } finally {
+                in.close();
+            }
+            JSONObject parsed = new JSONObject(new String(raw, "UTF-8"));
+            java.util.Iterator<String> keys = parsed.keys();
+            while (keys.hasNext()) {
+                String name = keys.next();
+                JSONObject row = parsed.optJSONObject(name);
+                if (row != null && row.optLong("until", 0) > now) table.put(name, row);
+            }
+        } catch (Throwable ignored) {
+            return new JSONObject();
+        }
+        return table;
+    }
+
+    /** Merge one row and publish the table atomically, private to this app. */
+    private int writeNeighbour(JawnChirpFrame.Neighbour row) throws Exception {
+        File file = neighbourFile();
+        JSONObject table = readNeighbours(file, row.heardAt);
+        String name = Integer.toString(row.origin);
+        JSONObject entry = table.optJSONObject(name);
+        if (entry == null) entry = new JSONObject();
+        entry.put("origin", row.origin);
+        entry.put("roles", row.roles);
+        entry.put("state", row.state);
+        entry.put("slot", row.slot);
+        entry.put("heard_at", row.heardAt);
+        entry.put("until", Math.max(row.until, entry.optLong("until", 0)));
+        // A relayed copy must not erase a live direct lease.
+        entry.put("direct_until", Math.max(row.directUntil, entry.optLong("direct_until", 0)));
+        entry.put("relayed", row.relayed ? 1 : 0);
+        entry.put("quality", row.quality);
+        table.put(name, entry);
+
+        File temp = new File(file.getPath() + ".part");
+        FileOutputStream out = new FileOutputStream(temp, false);
+        try {
+            out.write(table.toString().getBytes("UTF-8"));
+        } finally {
+            out.close();
+        }
+        makePrivate(temp);
+        if (!temp.renameTo(file)) {
+            try {
+                java.nio.file.Files.move(temp.toPath(), file.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (Throwable ignored) { }
+        }
+        makePrivate(file);
+        return liveNeighbours();
+    }
+
+    private int liveNeighbours() {
+        try {
+            return readNeighbours(neighbourFile(), System.currentTimeMillis()).length();
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    /** Mode 0600: only this app's UID may read or write the table. */
+    private static void makePrivate(File file) {
+        try {
+            file.setReadable(false, false);
+            file.setWritable(false, false);
+            file.setExecutable(false, false);
+            file.setReadable(true, true);
+            file.setWritable(true, true);
+        } catch (Throwable ignored) { }
     }
 
     // ------------------------------------------------------------- playback
