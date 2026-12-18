@@ -19,8 +19,10 @@
 # (AppLocators.pm), components come from every AndroidManifest.xml, and a
 # name no declaration owns falls through to mentions in the forks' JAWNOS.md
 # delta chronicles, then to `near` lines (edit distance for a typo, shared
-# camelCase word for a guess). A miss ends with the semantic pointer:
-# scripts/code_index.pl --query "<words>" ranks by meaning.
+# camelCase word for a guess). With no near line it asks the semantic index
+# itself (scripts/code_index.pl --query) and prints its top matches, so one
+# lookup answers "what is this thing called"; --no-semantic keeps the old
+# command hint instead.
 #
 # Output is `kind<TAB>name<TAB>repo/path:line` (or just `repo/path:line`
 # with --terse), so several names can be asked at once and parsed by eye.
@@ -54,8 +56,10 @@ my $body_lines = 16;
 my $outline = 0;
 my $list_repos = 0;
 my $no_log = 0;
+my $no_semantic = 0;
 my $help    = 0;
 my @near_offered;
+my $where_semantic = 0;
 
 GetOptions(
 	'context=i'    => \$context,
@@ -67,6 +71,7 @@ GetOptions(
 	'repos'        => \$list_repos,
 	'root=s'       => \$root,
 	'no-log'       => \$no_log,
+	'no-semantic'  => \$no_semantic,
 	'help|h'       => \$help,
 ) or usage(2);
 
@@ -339,9 +344,54 @@ sub lookup {
 	return $hits if $hits;
 
 	warn "where: no $name in the forks (declarations, manifests, JAWNOS.md, mentions)\n";
-	print_near($name);
-	print "  semantic\tperl scripts/code_index.pl --query \"$name\"\n" unless $terse;
+	my $conclusive = print_near($name);
+	# A pure miss is the case the index exists for: ask it here, so the agent has
+	# the symbols in the same step instead of a command to run next. A near line
+	# close enough to be a typo is already the answer, and --terse/--outline asked
+	# for a shape, not a search.
+	if (!$terse && !$outline && !$no_semantic && !$conclusive
+		&& print_semantic($name)) {
+		$where_semantic = 1;
+		return 1;
+	}
+	print "  semantic\tperl scripts/code_index.pl --query \"$name\"\n"
+		unless $terse || $no_semantic;
 	return 0;
+}
+
+# Ask the code index the same words. It ranks symbols by meaning, which is what
+# a name the locator cannot answer needs; the matches print as
+# `path:start-end kind name score`, so the next read has its range. Capped at
+# 20s: a hung embedder must not hang the lookup (a down one refuses at once).
+sub print_semantic {
+	my ($text) = @_;
+	my @args = ($^X, "$FindBin::Bin/code_index.pl", '--query', $text, '--limit', 5, '--json');
+	push @args, ('--root', $root) if defined $root && length $root;
+	my $out = '';
+	my $ok = eval {
+		local $SIG{'ALRM'} = sub { die "semantic query timed out\n" };
+		alarm 20;
+		if (open(my $fh, '-|', @args)) {
+			local $/;
+			$out = <$fh> // '';
+			close $fh;
+		}
+		alarm 0;
+		1;
+	};
+	alarm 0;
+	return 0 unless $ok && length $out;
+	my $res = eval { JSON::PP->new->decode($out) };
+	return 0 unless ref $res eq 'HASH' && $res->{'ok'}
+		&& ref $res->{'matches'} eq 'ARRAY' && @{ $res->{'matches'} };
+	print "  semantic\tranked by meaning"
+		. (length($res->{'model'} // '') ? " (index " . $res->{'model'} . ")" : "") . "\n";
+	for my $m (@{ $res->{'matches'} }) {
+		printf "  %s:%s-%s\t%s\t%s\t%.3f\n",
+			$m->{'path'} // '', $m->{'start'} // '', $m->{'end'} // '',
+			$m->{'kind'} // '', $m->{'name'} // '', $m->{'score'} // 0;
+	}
+	return 1;
 }
 
 sub print_near {
@@ -369,6 +419,7 @@ sub print_near {
 	}
 	print "  near\t$_->[0]\t$_->[1]\n" for @picked;
 	push @near_offered, map { $_->[0] } @picked;
+	return $conclusive;
 }
 
 sub typo_near {
@@ -408,9 +459,10 @@ sub word_near {
 my $found = 0;
 for my $raw (@ARGV) {
 	@near_offered = ();
+	$where_semantic = 0;
 	my ($text, $hits) = capture_stdout(sub { lookup($raw) });
 	print $text;
-	where_log(normalize($raw), $hits, 'name', length $text);
+	where_log(normalize($raw), $hits, $where_semantic ? 'semantic' : 'name', length $text);
 	$found += $hits;
 }
 exit($found ? 0 : 1);
@@ -529,8 +581,9 @@ usage: perl scripts/where.pl [options] NAME...
 
 Prints kind<TAB>name<TAB>repo/path:line for each hit (--terse: just the
 location). A name no declaration owns falls through to the forks' JAWNOS.md
-delta chronicles, then to mentions, then to `near` lines, then to the
-semantic index (scripts/code_index.pl --query). Exits 0 if anything was found.
+delta chronicles, then to mentions, then to `near` lines; with no near line it
+runs the semantic query (scripts/code_index.pl --query) and prints its top
+matches. Exits 0 if anything was found.
 
   --outline FILE   list a file's declarations (kind, line range, name)
   --repos          list the forks covered, with their HEADs
@@ -540,6 +593,7 @@ semantic index (scripts/code_index.pl --query). Exits 0 if anything was found.
   --limit N        cap hits per name (default 12)
   --root DIR       tree to search instead of this checkout's forks
   --no-log         do not record this lookup in ~/jawnos/database/jawnos.db
+  --no-semantic    do not ask the semantic index when a name is not found
 USAGE
 	exit $code;
 }

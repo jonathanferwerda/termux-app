@@ -22,9 +22,9 @@ use Digest::SHA qw(sha256_hex);
 require Exporter;
 our @ISA = qw(Exporter);
 our @EXPORT_OK = qw(
-	find_repos source_files is_source_path slurp file_symbols symbol_body_range
-	brace_delta chunk_file words query_terms chunk_words literal_words
-	edit_distance text_hash manifest_components pruned_path
+	find_repos source_files is_source_path indexed_path slurp file_symbols
+	symbol_body_range brace_delta chunk_file words query_terms chunk_words
+	literal_words edit_distance text_hash manifest_components pruned_path
 );
 
 my %EXT = map { $_ => 1 } qw(java kt kts cpp cc c h hpp);
@@ -39,6 +39,19 @@ sub is_source_path {
 	my ($ext) = defined $path ? $path =~ /\.([^.]+)\z/ : ();
 	return 0 unless defined $ext;
 	return $EXT{ lc $ext } ? 1 : 0;
+}
+
+# The files the semantic index holds: the locator's source types minus the unit
+# and instrumentation tests. A task in the person's words kept landing on a
+# test's copy of those words (a sensor test ranked above JawnSensors), while a
+# test is still one `where.pl <TestName>` away. code_index.pl applies this to
+# the chunks and to the due fingerprint, so a test edit neither embeds nor
+# invalidates anything, and the locator keeps indexing tests by name.
+sub indexed_path {
+	my ($path) = @_;
+	return 0 unless is_source_path($path);
+	return 0 if $path =~ m{(?:^|/)src/(?:test|androidTest)/};
+	return 1;
 }
 
 sub slurp {

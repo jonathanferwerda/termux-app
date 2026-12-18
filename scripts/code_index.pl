@@ -39,14 +39,14 @@ use HTTP::Tiny ();
 use JSON::PP ();
 
 use lib $FindBin::Bin;
-use AppLocators qw(find_repos source_files is_source_path pruned_path slurp chunk_file words query_terms text_hash);
+use AppLocators qw(find_repos source_files is_source_path indexed_path pruned_path slurp chunk_file words query_terms text_hash);
 
 my $MODEL_DEFAULT = $ENV{'JAWNOS_CODE_INDEX_MODEL'} // 'granite-embedding:278m';
 my $FAKE_DIM = 64;
 # Bumped when the chunk text changes shape. The due check and --report's stale
 # compare it, so a new chunker re-chunks once (and reuses the vectors it already
 # has) instead of being skipped forever on an unchanged tree.
-my $CHUNKER = 2;
+my $CHUNKER = 3;
 
 my $root = abs_path("$FindBin::Bin/..");
 my ($build, $report, $query, $model, $db_path, $limit, $help, $json_out, $if_due, $batch, $fake, $repos_only, $quiet);
@@ -143,7 +143,7 @@ sub source_fingerprint {
 			for my $line (sort @lines) {
 				chomp $line;
 				my ($meta, $rel) = split /\t/, $line, 2;
-				next unless defined $rel && is_source_path($rel);
+				next unless defined $rel && indexed_path($rel);
 				my ($mode, $type, $sha) = split / /, $meta;
 				next unless defined $sha && $type eq 'blob';
 				$fp .= "$r->{'name'}:$rel=$sha\n";
@@ -156,7 +156,7 @@ sub source_fingerprint {
 			my @paths = sort grep { length } map { $_ =~ s/\n\z//r } <$fh>;
 			close $fh;
 			for my $rel (@paths) {
-				next unless is_source_path($rel);
+				next unless indexed_path($rel);
 				my $abs = "$r->{'dir'}/$rel";
 				my $content = -f $abs ? (slurp($abs) // '') : 'DELETED';
 				$fp .= "$r->{'name'}:dirty:$rel=" . text_hash($content) . "\n";
@@ -169,7 +169,7 @@ sub source_fingerprint {
 			my @paths = sort grep { length } map { $_ =~ s/\n\z//r } <$fh>;
 			close $fh;
 			for my $rel (@paths) {
-				next unless is_source_path($rel) && !pruned_path($rel);
+				next unless indexed_path($rel) && !pruned_path($rel);
 				my $abs = "$r->{'dir'}/$rel";
 				next unless -f $abs;
 				$fp .= "$r->{'name'}:ignored:$rel=" . text_hash(slurp($abs) // '') . "\n";
@@ -255,7 +255,7 @@ sub embed {
 sub collect_chunks {
 	my @chunks;
 	for my $repo (@repos) {
-		for my $path (source_files($repo)) {
+		for my $path (grep { indexed_path($_) } source_files($repo)) {
 			my $rel = $path;
 			$rel =~ s{^\Q$repo->{'dir'}\E/+}{};
 			my $disp = "$repo->{'name'}/$rel";

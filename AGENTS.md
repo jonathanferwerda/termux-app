@@ -36,8 +36,11 @@ The Android counterpart of `~/jawnos/scripts/where.pl` + `code_index.pl`
   (`com.jawnos.app.JawnTailnetService`), manifest component, file path or bare
   filename, across all three forks under `~/jawnos-app`. `--outline FILE`,
   `--repos`, `--terse`, `--context N`, `--body`, `--no-log`. A miss prints
-  `near` lines and the semantic pointer. Lookups are logged to the house
-  `where_calls` ledger (`~/jawnos/database/jawnos.db`).
+  `near` lines and, when none is conclusive, asks the semantic index itself and
+  prints its top matches, so one lookup answers "what is this thing called"
+  (`--no-semantic` keeps the old command hint). Lookups are logged to the house
+  `where_calls` ledger (`~/jawnos/database/jawnos.db`), with semantic hits
+  recorded under their own mode.
 - `perl scripts/code_index.pl --query "<words>"` — ranks symbols by meaning
   with the same local model the house index uses (`granite-embedding:278m`
   via Ollama). One canonical index at `~/jawnos-app/run/code_index.db` for
@@ -52,6 +55,12 @@ The Android counterpart of `~/jawnos/scripts/where.pl` + `code_index.pl`
   by-hand gradle build. A query against a stale index warns on stderr.
   `--fake-embed` builds deterministic offline vectors for tests
   (`scripts/t/app-locators.t`) — never query a fake index as if semantic.
+  Tests are in the tree but not in the semantic index: their copies of a task's
+  words were outranking the production code, and a test is one
+  `where.pl <TestName>` away. `perl scripts/code_index_bench.pl` ranks a gold set
+  of task-shaped asks and reports the symbol rank and the file rank (it fails
+  below `--min-file-top5`, default 70%), so "is the index giving good data" is
+  measured rather than assumed.
 
 Docs-only changes (`scripts/`, this file, `JAWNOS.md`) are **not** APK
 changes: no version bump, no build/stage/publish (Rule 1 below applies only

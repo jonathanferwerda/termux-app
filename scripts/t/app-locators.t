@@ -50,6 +50,20 @@ public class WidgetService {
 JAVA
 close $fh;
 
+make_path("$root/app/src/test/java/com/example");
+open($fh, '>', "$root/app/src/test/java/com/example/WidgetServiceTest.java") or die $!;
+print $fh <<'JAVA';
+package com.example;
+
+public class WidgetServiceTest {
+    /** The heading wraps past north. */
+    public void headingWraps() {
+        int value = 361;
+    }
+}
+JAVA
+close $fh;
+
 open($fh, '>', "$root/app/src/main/cpp/widget_jni.cpp") or die $!;
 print $fh <<'CPP';
 #include <jni.h>
@@ -214,6 +228,26 @@ my $built = eval { $json->decode($out) };
 ok($built && $built->{'ok'} && $built->{'fake'}, 'fake build reports ok/fake');
 ok($built && $built->{'count'} >= 3, 'fake build indexes class + methods + cpp');
 
+# A test source is searchable by name but is not in the semantic index: its
+# copies of the task's words were outranking the production code.
+{
+	require DBI;
+	my $dbh = DBI->connect("dbi:SQLite:dbname=$db", '', '', { RaiseError => 1, ReadOnly => 1 });
+	my ($tests) = $dbh->selectrow_array("select count(*) from chunk where path like '%/src/test/%'");
+	$dbh->disconnect;
+	is($tests, 0, 'a test source is not in the semantic index');
+
+	($out, $rc) = run($^X, $where, '--root', $root, 'WidgetServiceTest');
+	like($out, qr/class\tWidgetServiceTest\t/, 'the locator still finds a test by name');
+
+	open(my $efh, '>>', "$root/app/src/test/java/com/example/WidgetServiceTest.java") or die $!;
+	print $efh "\n// touched\n";
+	close $efh;
+	($out, $rc) = run($^X, $index, '--root', $root, '--db', $db, '--build', '--fake-embed', '--if-due');
+	my $test_due = eval { $json->decode($out) };
+	ok($test_due && $test_due->{'skipped'}, 'editing a test does not make the index due');
+}
+
 ($out, $rc) = run($^X, $index, '--root', $root, '--db', $db, '--report');
 my $report = eval { $json->decode($out) };
 ok($report && $report->{'ok'} && $report->{'fts_table'} && !$report->{'stale'},
@@ -357,6 +391,33 @@ SKIP: {
 	my $rdb = "$tmp/run/code_index_real.db";
 	my ($rout, $rrc) = run($^X, $index, '--root', $root, '--db', $rdb, '--build');
 	is($rrc, 0, 'real-model build exits 0');
+}
+
+# A pure miss answers from the index in the same lookup, not with a command to
+# run next: that is the whole point of having it available to the agent.
+{
+	make_path("$tmp/termux-api");
+	my @base = ($^X, $where, '--root', $root);
+	($out, $rc) = run(@base, 'pause before trying again');
+	is($rc, 0, 'a pure miss exits 0 when the semantic index answers') or diag($out);
+	like($out, qr/^  semantic\t/m, 'the block is labelled semantic');
+	like($out, qr/WidgetService\.java:\d+-\d+/, 'and names the ranked symbol');
+
+	($out, $rc) = run(@base, '--no-semantic', 'pause before trying again');
+	is($rc, 1, '--no-semantic keeps a pure miss a miss');
+	unlike($out, qr/ranked by meaning/, 'and runs no query');
+}
+
+# The quality bench runs the shipped query path and reports both ranks, so
+# "is the data good" is measured rather than asserted from taste.
+{
+	($out, $rc) = run($^X, "$scripts/code_index_bench.pl", '--root', $root, '--db', $db,
+		'--limit', 5, '--json', '--min-file-top5', 0);
+	my $bench = eval { $json->decode($out) };
+	ok($bench && ($bench->{'queries'} // 0) >= 1, 'the bench runs its gold set');
+	ok($bench && ref $bench->{'results'} eq 'ARRAY'
+		&& @{ $bench->{'results'} } == $bench->{'queries'},
+		'one result per query, each with its symbol and file rank');
 }
 
 done_testing();
