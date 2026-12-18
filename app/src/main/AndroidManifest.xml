@@ -1026,7 +1026,9 @@
         <!-- The chirp's phone half: 48 kHz AudioRecord/AudioTrack on the
              built-in microphone and speaker (no Oboe, no USB path). Started by
              JawnWakeReceiver from the house, refused while a Studio USB take is
-             live, and stopped when the burst ends. -->
+             live, and stopped when the burst ends. op=listen keeps it on the
+             2-second slot clock (one window per slot) until op=stop; a busy
+             microphone pauses that loop instead of ending it. -->
         <service
             android:name=".app.JawnChirpService"
             android:exported="false"

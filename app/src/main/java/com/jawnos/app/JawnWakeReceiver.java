@@ -40,10 +40,13 @@ public class JawnWakeReceiver extends BroadcastReceiver {
     public static final String TAILNET_ACTION = "com.jawnos.app.JAWN_TAILNET";
 
     /** The chirp's phone half: capture/play at 48 kHz through the built-in
-     *  microphone and speaker, refusing while a Studio USB take is live. The
-     *  house sends {@code op}, {@code seconds}, {@code out}/{@code in},
-     *  {@code status} and, for a parsed capture, a {@code key} (the derived
-     *  chirp key as hex) extra. */
+     *  microphone and speaker, refusing while a Studio USB take is live, and a
+     *  slot-paced listener that keeps the neighbour table fresh. The house
+     *  sends {@code op} ({@code capture}, {@code play}, {@code listen},
+     *  {@code stop}), {@code seconds}, {@code out}/{@code in}, {@code status}
+     *  and, for a parsed capture and for {@code listen}, a {@code key} (the
+     *  derived chirp key as hex) extra. A {@code listen} without a key idles
+     *  with a notification instead of recording. */
     public static final String CHIRP_ACTION = "com.jawnos.app.JAWN_CHIRP";
 
     @Override
@@ -96,6 +99,12 @@ public class JawnWakeReceiver extends BroadcastReceiver {
             }
             else if ("play".equals(op)) {
                 JawnChirpService.startPlay(context, intent.getStringExtra("in"), status);
+            }
+            else if ("listen".equals(op)) {
+                JawnChirpService.startListen(context, status, intent.getStringExtra("key"));
+            }
+            else if ("stop".equals(op)) {
+                JawnChirpService.stopListen(context, status);
             }
             else {
                 JawnLog.append("chirp: unknown op " + op);

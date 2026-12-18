@@ -55,6 +55,12 @@ import java.io.RandomAccessFile;
  * <p>The house drives it with an {@code am broadcast} to
  * {@link JawnWakeReceiver#CHIRP_ACTION}; the result is a JSON file the caller
  * names, so nothing here has to hold a socket open.
+ *
+ * <p>{@link #ACTION_LISTEN} keeps the same recorder on the slot clock instead
+ * of taking one burst: wait for the next 2-second boundary, record one window,
+ * merge a verified frame into the neighbour table, repeat - until
+ * {@link #ACTION_LISTEN_STOP}. A microphone held by a call or another recorder
+ * pauses the listener for a few seconds; it is never a reason to give up.
  */
 public class JawnChirpService extends Service {
 
@@ -64,6 +70,9 @@ public class JawnChirpService extends Service {
 
     public static final String ACTION_CAPTURE = "com.jawnos.app.CHIRP_CAPTURE";
     public static final String ACTION_PLAY = "com.jawnos.app.CHIRP_PLAY";
+    /** The continuous listener: one window per slot, until ACTION_LISTEN_STOP. */
+    public static final String ACTION_LISTEN = "com.jawnos.app.CHIRP_LISTEN";
+    public static final String ACTION_LISTEN_STOP = "com.jawnos.app.CHIRP_LISTEN_STOP";
     public static final String EXTRA_SECONDS = "seconds";
     public static final String EXTRA_OUT = "out";
     public static final String EXTRA_IN = "in";
@@ -79,8 +88,17 @@ public class JawnChirpService extends Service {
 
     private static final int RATE = 48000;
     private static final int WARMUP_MS = 200;
+    /** A busy microphone (a call, another recorder) waits this long, then retries. */
+    private static final int LISTEN_BACKOFF_MS = 5000;
+    /** Coarse enough to keep a slot's scan cheap, fine enough to catch a burst. */
+    private static final int LISTEN_STEP_MS = 4;
 
     private volatile boolean stopRequested;
+    private volatile boolean listenStop;
+    /** In memory only: the derived key of the listener, never stored or logged. */
+    private volatile String listenKey = "";
+    private final Object listenLock = new Object();
+    private Thread listenerThread;
 
     /** Start a capture. The caller owns {@code out}; the status goes to {@code status}. */
     public static void startCapture(Context context, double seconds, String out, String status) {
@@ -108,6 +126,28 @@ public class JawnChirpService extends Service {
         Intent intent = new Intent(context, JawnChirpService.class)
                 .setAction(ACTION_PLAY)
                 .putExtra(EXTRA_IN, in == null ? "" : in)
+                .putExtra(EXTRA_STATUS, status == null ? "" : status);
+        start(context, intent);
+    }
+
+    /**
+     * Start the continuous listener. It waits for the next 2-second slot,
+     * records one window, verifies a burst into the neighbour table, and
+     * repeats until {@link #stopListen}. {@code keyHex} is the derived chirp
+     * key; without one the service stays visible and idle, never recording.
+     */
+    public static void startListen(Context context, String status, String keyHex) {
+        Intent intent = new Intent(context, JawnChirpService.class)
+                .setAction(ACTION_LISTEN)
+                .putExtra(EXTRA_STATUS, status == null ? "" : status)
+                .putExtra(EXTRA_KEY, keyHex == null ? "" : keyHex);
+        start(context, intent);
+    }
+
+    /** End the listener and release the microphone. */
+    public static void stopListen(Context context, String status) {
+        Intent intent = new Intent(context, JawnChirpService.class)
+                .setAction(ACTION_LISTEN_STOP)
                 .putExtra(EXTRA_STATUS, status == null ? "" : status);
         start(context, intent);
     }
@@ -140,6 +180,10 @@ public class JawnChirpService extends Service {
             return START_NOT_STICKY;
         }
         final String action = intent.getAction();
+        // The listener spans slots and owns its own lifecycle; a capture and a
+        // play are one take each and still stop the service when they end.
+        if (ACTION_LISTEN.equals(action)) return startListening(intent);
+        if (ACTION_LISTEN_STOP.equals(action)) return stopListening(intent);
         final boolean play = ACTION_PLAY.equals(action);
         if (!play && !ACTION_CAPTURE.equals(action)) {
             stopSelf();
@@ -147,6 +191,14 @@ public class JawnChirpService extends Service {
         }
 
         final String status = intent.getStringExtra(EXTRA_STATUS);
+        // One service, one notification, one microphone. A take arriving
+        // under the listener is refused rather than fighting it for the mic
+        // (and its own stopSelf would end the listener with it); with no
+        // listener running the take behaves exactly as it always has.
+        if (listeningNow()) {
+            writeStatus(status, error("the chirp listener is running; stop it first"));
+            return START_NOT_STICKY;
+        }
         // A running USB take owns the phone's audio. Refuse before opening
         // anything, so the Studio's interface is never touched.
         if (JawnUsbAudio.shared(this).isLive()) {
@@ -196,6 +248,13 @@ public class JawnChirpService extends Service {
     @Override
     public void onDestroy() {
         stopRequested = true;
+        synchronized (listenLock) {
+            listenStop = true;
+            listenKey = "";
+            Thread running = listenerThread;
+            if (running != null) running.interrupt();
+            listenLock.notifyAll();
+        }
         super.onDestroy();
     }
 
@@ -205,6 +264,36 @@ public class JawnChirpService extends Service {
     }
 
     // -------------------------------------------------------------- capture
+
+    private AudioRecord openInput() {
+        return openInput(9600);
+    }
+
+    /**
+     * A 48 kHz mono recorder on the built-in microphone, or null if it will
+     * not open. The listener asks for a queue of seconds, so the decode that
+     * follows one read does not drop the audio arriving while it runs.
+     */
+    private AudioRecord openInput(int bufferBytes) {
+        AudioFormat format = new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(RATE)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                .build();
+        int minimum = AudioRecord.getMinBufferSize(RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        if (minimum <= 0) minimum = RATE / 10 * 2;
+        AudioRecord record = new AudioRecord.Builder()
+                .setAudioSource(MediaRecorder.AudioSource.MIC)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(Math.max(minimum, bufferBytes))
+                .build();
+        if (record.getState() != AudioRecord.STATE_INITIALIZED) {
+            record.release();
+            return null;
+        }
+        return record;
+    }
 
     private String captureTake(double seconds, String path, String keyHex) throws Exception {
         if (seconds <= 0) seconds = 3d;
@@ -216,25 +305,8 @@ public class JawnChirpService extends Service {
             return error("cannot create " + parent);
         }
 
-        AudioFormat format = new AudioFormat.Builder()
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(RATE)
-                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                .build();
-        int minimum = AudioRecord.getMinBufferSize(RATE,
-                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        if (minimum <= 0) minimum = RATE / 10 * 2;
-
-        AudioRecord record = new AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.MIC)
-                .setAudioFormat(format)
-                .setBufferSizeInBytes(Math.max(minimum, 9600))
-                .build();
-        if (record.getState() != AudioRecord.STATE_INITIALIZED) {
-            record.release();
-            return error("the built-in microphone would not open");
-        }
-
+        AudioRecord record = openInput();
+        if (record == null) return error("the built-in microphone would not open");
         boolean onBuiltin = bindInput(record);
         writeWavHeader(out, RATE, 1, 0);
         long frames = 0;
@@ -508,6 +580,316 @@ public class JawnChirpService extends Service {
         return answer.toString();
     }
 
+    // --------------------------------------------------------------- listening
+
+    /** True while the listener thread is alive, whether it records or idles. */
+    private boolean listeningNow() {
+        synchronized (listenLock) {
+            return listenerThread != null && listenerThread.isAlive();
+        }
+    }
+
+    /**
+     * Begin the continuous listener: the service holds the foreground for as
+     * long as it runs, and {@link #ACTION_LISTEN_STOP} ends it. A start while
+     * a loop is already running keeps that loop's key; stop it to change key.
+     */
+    private int startListening(Intent intent) {
+        final String status = intent.getStringExtra(EXTRA_STATUS);
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            writeStatus(status, error("the microphone permission is not granted"));
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        // Unlike a one-shot take, the listener does not refuse a live USB
+        // take: the loop backs off and tries the microphone again, so a
+        // Studio session can begin and end underneath it.
+        if (!startForegroundCompat("Listening for chirps",
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)) {
+            writeStatus(status, error("the chirp foreground service was refused"));
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        final String key = intent.getStringExtra(EXTRA_KEY);
+        final String path = listenStatusPath(status);
+        synchronized (listenLock) {
+            if (listenerThread != null && listenerThread.isAlive()) {
+                // An idle loop picks up a new key; a running one keeps its own,
+                // so a second start never stacks a second recorder.
+                listenKey = key == null ? "" : key;
+                listenLock.notifyAll();
+                return START_NOT_STICKY;
+            }
+            listenKey = key == null ? "" : key;
+            listenStop = false;
+            listenerThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        listenLoop(path);
+                    } catch (Throwable t) {
+                        writeStatus(path, error("the chirp listener failed: " + t));
+                    }
+                    synchronized (listenLock) {
+                        listenerThread = null;
+                    }
+                    stopForegroundCompat();
+                    stopSelf();
+                }
+            }, "jawn-chirp-listen");
+            listenerThread.start();
+        }
+        return START_NOT_STICKY;
+    }
+
+    /**
+     * End the listener. A running loop writes the final status and stops the
+     * service itself; a stop that finds no loop (the listener was idle, or the
+     * service was started only to be stopped) leaves from here.
+     */
+    private int stopListening(Intent intent) {
+        final String status = intent.getStringExtra(EXTRA_STATUS);
+        boolean running;
+        synchronized (listenLock) {
+            listenStop = true;
+            listenKey = "";
+            Thread thread = listenerThread;
+            running = thread != null && thread.isAlive();
+            if (thread != null) thread.interrupt();
+            listenLock.notifyAll();
+        }
+        if (!running) {
+            // A stop may be the only intent this service ever saw: satisfy the
+            // foreground contract before leaving, or Android 12+ fails the
+            // startForegroundService() that brought us here.
+            startForegroundCompat("Chirp listener stopped",
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            writeStatus(listenStatusPath(status),
+                    listenStatus(false, 0, 0, 0, liveNeighbours(), null, null));
+            stopForegroundCompat();
+            stopSelf();
+        }
+        return START_NOT_STICKY;
+    }
+
+    /**
+     * Wait for the next boundary, record one window, parse it into the
+     * neighbour table, repeat. A microphone that will not open or read (a
+     * call, another recorder) is a pause, not an end: release it, wait a few
+     * seconds, open it again. The key stays in memory and out of every log.
+     */
+    private void listenLoop(String path) {
+        String hex = listenKey == null ? "" : listenKey;
+        byte[] key = parseKey(hex);
+        AudioRecord record = null;
+        int carried = 0;   // the previous window's tail, already in this one
+        int cycles = 0;
+        int heardTotal = 0;
+        JSONObject last = null;
+        // One window of PCM, reused every slot: 2.1 s at 48 kHz is ~197 kB.
+        short[] window = new short[JawnChirpSlots.windowSamples(RATE)];
+        try {
+            while (!stopRequested && !listenStop) {
+                if (key.length == 0) {
+                    // Nothing could verify without the key, so record nothing
+                    // at all: say so on the phone and hold until a stop or a
+                    // key arrives.
+                    updateNotification("Chirp listener idle: no key");
+                    writeStatus(path, listenStatus(false, cycles, 0, heardTotal,
+                            liveNeighbours(), last,
+                            "no chirp key was given; the listener is idle"));
+                    waitForStopOrKey(hex);
+                    hex = listenKey == null ? "" : listenKey;
+                    key = parseKey(hex);
+                    continue;
+                }
+                if (JawnUsbAudio.shared(this).isLive()) {
+                    record = releaseInput(record);
+                    carried = 0;
+                    updateNotification("Chirp listener paused: a USB take is running");
+                    sleepWhileListening(LISTEN_BACKOFF_MS);
+                    continue;
+                }
+                // Only a fresh recorder (the first window, or the first after
+                // a pause) waits: every later window starts where the last one
+                // ended, on the boundary.
+                if (carried == 0) {
+                    long wait = JawnChirpSlots.waitMs(System.currentTimeMillis());
+                    if (wait > 0) {
+                        sleepWhileListening(wait);
+                        continue;
+                    }
+                }
+                try {
+                    if (record == null) {
+                        // Two seconds of queue: the slot's decode runs while
+                        // the driver holds the next slot's audio, so the reads
+                        // stay one slot apart and no boundary is dropped.
+                        record = openInput(RATE * 4);
+                        if (record == null) {
+                            throw new Exception("the built-in microphone would not open");
+                        }
+                        bindInput(record);
+                        record.startRecording();
+                        if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                            throw new Exception("the microphone did not start");
+                        }
+                    }
+                    if (carried > 0) {
+                        // This window's lead is the previous window's tail, so
+                        // consecutive windows meet on the boundary and every
+                        // slot is heard, not every other one.
+                        System.arraycopy(window, window.length - carried, window, 0, carried);
+                    }
+                    boolean complete = readWindow(record, window, carried);
+                    if (!complete) break;   // the house stopped us mid-window
+                    carried = JawnChirpSlots.leadSamples(RATE);
+                    cycles++;
+                    JawnChirpFrame.Neighbour row = decodeWindow(window, key);
+                    int heard = 0;
+                    int neighbours;
+                    if (row != null) {
+                        heard = 1;
+                        heardTotal++;
+                        last = neighbourStatus(row);
+                        neighbours = writeNeighbour(row);
+                    } else {
+                        neighbours = liveNeighbours();
+                    }
+                    writeStatus(path, listenStatus(true, cycles, heard, heardTotal,
+                            neighbours, last, null));
+                    updateNotification(heard > 0
+                            ? "Heard a chirp: " + neighbours + " neighbours"
+                            : "Listening for chirps: " + neighbours + " neighbours");
+                } catch (Throwable t) {
+                    // A call or another recorder took the microphone. Let go of
+                    // it, say so, and try the next window in a few seconds.
+                    record = releaseInput(record);
+                    carried = 0;
+                    writeStatus(path, listenStatus(true, cycles, 0, heardTotal,
+                            liveNeighbours(), last, "the microphone is busy: " + t));
+                    updateNotification("Chirp listener paused: the microphone is busy");
+                    sleepWhileListening(LISTEN_BACKOFF_MS);
+                }
+            }
+        } finally {
+            releaseInput(record);
+        }
+        writeStatus(path, listenStatus(false, cycles, 0, heardTotal, liveNeighbours(), last, null));
+    }
+
+    /**
+     * Fill the window from {@code at} to its end. The read blocks, so the loop
+     * sleeps in the driver rather than polling; a short read means the source
+     * was taken away, and the caller backs off.
+     *
+     * @return false when a stop arrived before the window was full
+     */
+    private boolean readWindow(AudioRecord record, short[] pcm, int at) throws Exception {
+        while (at < pcm.length) {
+            if (stopRequested || listenStop) return false;
+            int read = record.read(pcm, at, pcm.length - at);
+            if (read <= 0) throw new Exception("the microphone read returned " + read);
+            at += read;
+        }
+        return true;
+    }
+
+    /** A verified neighbour row from one window, or null when none verifies. */
+    private static JawnChirpFrame.Neighbour decodeWindow(short[] pcm, byte[] key) {
+        JawnChirpFrame.Decoded scan = JawnChirpFrame.scan(pcm, 0, JawnChirpSlots.SCAN_MS,
+                LISTEN_STEP_MS, 3, 4);
+        if (scan == null || !scan.ok) return null;
+        JawnChirpFrame.Frame frame = JawnChirpFrame.decodeFrame(scan.bytes);
+        if (frame == null) return null;
+        return JawnChirpFrame.neighbour(frame, key, System.currentTimeMillis(),
+                JawnChirpFrame.NEIGHBOUR_MS, scan.quality);
+    }
+
+    /** The last verified frame as the status reports it; the key is not in it. */
+    private static JSONObject neighbourStatus(JawnChirpFrame.Neighbour row) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("origin", row.origin);
+            out.put("roles", row.roles);
+            out.put("state", row.state);
+            out.put("slot", row.slot);
+            out.put("heard_at", row.heardAt);
+            out.put("direct", row.directUntil > 0 ? 1 : 0);
+            out.put("relayed", row.relayed ? 1 : 0);
+            out.put("quality", row.quality);
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /**
+     * The listen status: listening, the windows seen, the last window's
+     * verdict, the table size, and the last verified origin and roles.
+     * {@code ok} is zero only when the listener cannot run at all.
+     */
+    private static String listenStatus(boolean listening, int cycles, int heard, int heardTotal,
+            int neighbours, JSONObject last, String error) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("ok", listening || error == null ? 1 : 0);
+            out.put("op", "listen");
+            out.put("listening", listening ? 1 : 0);
+            out.put("cycles", cycles);
+            out.put("heard", heard);
+            out.put("heard_total", heardTotal);
+            out.put("neighbours", neighbours);
+            if (last != null) out.put("last", last);
+            if (error != null) out.put("error", error);
+            out.put("at", System.currentTimeMillis());
+        } catch (Throwable ignored) {
+            return error(error == null ? "the chirp listener reported an error" : error);
+        }
+        return out.toString();
+    }
+
+    /** The caller's status path, or a default beside the neighbour table. */
+    private String listenStatusPath(String status) {
+        if (status != null && !status.trim().isEmpty()) return status;
+        return new File(getFilesDir(), "chirp_listen.json").getPath();
+    }
+
+    /** Sleep, but wake at once when the house stops us. */
+    private void sleepWhileListening(long ms) {
+        long until = System.currentTimeMillis() + ms;
+        while (!stopRequested && !listenStop) {
+            long left = until - System.currentTimeMillis();
+            if (left <= 0) return;
+            try {
+                Thread.sleep(left);
+            } catch (InterruptedException ignored) {
+                return;
+            }
+        }
+    }
+
+    /** Hold the key-less listener until a stop, or until a key arrives. */
+    private void waitForStopOrKey(String hex) {
+        synchronized (listenLock) {
+            while (!stopRequested && !listenStop && hex.equals(listenKey)) {
+                try {
+                    listenLock.wait(60_000L);
+                } catch (InterruptedException ignored) {
+                    // a stop and a new key both notify; the loop re-checks
+                }
+            }
+        }
+    }
+
+    /** Stop and release a recorder; null in, null out, so {@code record = ...} reads. */
+    private static AudioRecord releaseInput(AudioRecord record) {
+        if (record == null) return null;
+        try { record.stop(); } catch (Throwable ignored) { }
+        try { record.release(); } catch (Throwable ignored) { }
+        return null;
+    }
+
     // ---------------------------------------------------------- built-in I/O
 
     private boolean bindInput(AudioRecord record) {
@@ -640,26 +1022,44 @@ public class JawnChirpService extends Service {
     }
 
     private boolean startForegroundCompat(String text, boolean play) {
-        Notification notification = new NotificationCompat.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.jawn_logo)
-                .setContentTitle("JawnOS chirp")
-                .setContentText(text)
-                .setOngoing(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .build();
+        return startForegroundCompat(text, play
+                ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                : ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+    }
+
+    private boolean startForegroundCompat(String text, int type) {
         try {
             if (Build.VERSION.SDK_INT >= 30) {
-                startForeground(NOTIFICATION_ID, notification,
-                        play ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                                : ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                startForeground(NOTIFICATION_ID, notification(text), type);
             } else {
-                startForeground(NOTIFICATION_ID, notification);
+                startForeground(NOTIFICATION_ID, notification(text));
             }
             return true;
         } catch (Throwable t) {
             Log.w(TAG, "startForeground failed", t);
             return false;
         }
+    }
+
+    /** Update the running listener's notification in place, without a new alert. */
+    private void updateNotification(String text) {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        try {
+            nm.notify(NOTIFICATION_ID, notification(text));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private Notification notification(String text) {
+        return new NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.jawn_logo)
+                .setContentTitle("JawnOS chirp")
+                .setContentText(text)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .build();
     }
 
     private void stopForegroundCompat() {

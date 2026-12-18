@@ -1,4 +1,31 @@
 
+## The phone listens for a chirp every slot (build 1515, 2026-12-18)
+
+- **`JawnChirpService` now has a continuous listener.** `com.jawnos.app.JAWN_CHIRP`
+  with `op=listen` (and, for parsing, `--es key <hex>`) starts it; `op=stop`
+  ends it. It waits for the next 2-second boundary, opens one 48 kHz mono
+  recorder 100 ms early, records a 2.1 s window (100 ms lead + exactly one
+  slot, so it ends on the next boundary), scans 0-400 ms, verifies the frame
+  and merges the neighbour row. The next window keeps the previous one's last
+  100 ms as its lead, so consecutive windows meet on the boundary and every
+  slot is heard; the recorder stays open for the life of the listener and is
+  released on stop. A one-shot `capture` or `play` arriving while the
+  listener owns the service is refused (`stop` it first); with no listener
+  running the one-shot path behaves exactly as before.
+- **A busy microphone pauses it, it does not end it.** A call, another
+  recorder or a live Studio USB take releases the stream and retries in five
+  seconds; the recorder object is reused until then and released on stop.
+  Without a key it records nothing: the notification and status say it is
+  idle, and the key is held in memory only, never written or logged.
+- **`JawnChirpSlots` is the slot maths on a plain JVM**: `nextBoundary`,
+  `windowStart`/`waitMs` (100 ms lead), `windowSlot`, `windowSamples`,
+  `leadSamples` and the 2100 ms window. `JawnChirpSlotsTest` pins it and runs
+  with the parser tests.
+- **The listen status** (the caller's `status` path, or
+  `files/chirp_listen.json` by default) reports `listening`, `cycles`,
+  `heard`/`heard_total`, `neighbours` and the last verified `origin`, `roles`,
+  `state`, `slot`, `direct`/`relayed` and `quality`.
+
 ## The phone parses a chirp and keeps a neighbour table (build 1512, 2026-12-17)
 
 - **`JawnChirpFrame` is the on-device ultrasonic parser.** It mirrors
