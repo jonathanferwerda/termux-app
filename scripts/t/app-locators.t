@@ -264,6 +264,29 @@ is($again && $again->{'embedded'}, 0, 'an unchanged rebuild embeds nothing');
 	ok($bump && $bump->{'skipped'}, 'a commit that only bumps app/build.gradle does not force a rebuild');
 }
 
+# The walk reads source files git ignores (outside build/), so the fingerprint
+# must hash those too or a change to one would never refresh the index.
+{
+	make_path("$root/ignored");
+	open($fh, '>', "$root/.gitignore") or die $!;
+	print $fh "ignored/\n";
+	close $fh;
+	open($fh, '>', "$root/ignored/Helper.java") or die $!;
+	print $fh "package com.example;\n\npublic class Helper {\n    public void hidden() {\n    }\n}\n";
+	close $fh;
+	commit_all('ignore a source directory');
+	($out, $rc) = run($^X, $index, '--root', $root, '--db', $db, '--build', '--fake-embed');
+	ok(eval { $json->decode($out) }->{'ok'}, 'a build indexes an ignored source file and records the fingerprint');
+
+	open($fh, '>', "$root/ignored/Helper.java") or die $!;
+	print $fh "package com.example;\n\npublic class Helper {\n    public void hidden() {\n        int changed = 1;\n    }\n}\n";
+	close $fh;
+	my ($sout, $serr, $src) = run_split($^X, $index, '--root', $root, '--db', $db, '--build', '--fake-embed', '--if-due');
+	my $ignored = eval { $json->decode($sout) };
+	ok($ignored && !$ignored->{'skipped'}, 'an ignored source file is fingerprinted');
+	ok($ignored && ($ignored->{'embedded'} // 0) >= 1, 'its changed chunk is re-embedded');
+}
+
 # A primary termux-app checkout beside termux-api shares the container index.
 make_path("$tmp/termux-api");
 ($out, $rc) = run($^X, $index, '--root', $root, '--report');

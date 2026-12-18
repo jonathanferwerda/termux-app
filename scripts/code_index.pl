@@ -39,7 +39,7 @@ use HTTP::Tiny ();
 use JSON::PP ();
 
 use lib $FindBin::Bin;
-use AppLocators qw(find_repos source_files is_source_path slurp chunk_file words query_terms text_hash);
+use AppLocators qw(find_repos source_files is_source_path pruned_path slurp chunk_file words query_terms text_hash);
 
 my $MODEL_DEFAULT = $ENV{'JAWNOS_CODE_INDEX_MODEL'} // 'granite-embedding:278m';
 my $FAKE_DIM = 64;
@@ -125,8 +125,9 @@ my $json = JSON::PP->new->canonical;
 # each dirty or untracked source file's content. A version bump in
 # app/build.gradle, a docs edit, or a commit carrying only those leaves it
 # unchanged, so --if-due can skip instead of walking three repos. Ignored build
-# output (build/, .gradle/) never appears: --exclude-standard hides it, and
-# pruned_path hides what collect_chunks would skip anyway.
+# output (build/, .gradle/) never appears: --exclude-standard hides it from the
+# dirty set and pruned_path is applied to the ignored set, so the fingerprint
+# still covers exactly what collect_chunks reads.
 sub source_fingerprint {
 	my $fp = '';
 	for my $r (@repos) {
@@ -155,6 +156,19 @@ sub source_fingerprint {
 				my $abs = "$r->{'dir'}/$rel";
 				my $content = -f $abs ? (slurp($abs) // '') : 'DELETED';
 				$fp .= "$r->{'name'}:dirty:$rel=" . text_hash($content) . "\n";
+			}
+		}
+		# The walk does not honor .gitignore, only pruned_path: an ignored source
+		# file outside build/ (or .gradle/) is still in the index, so its content
+		# belongs in the fingerprint too.
+		if (open(my $fh, '-|', "git -C '$qdir' ls-files -o -i --exclude-standard 2>/dev/null")) {
+			my @paths = sort grep { length } map { $_ =~ s/\n\z//r } <$fh>;
+			close $fh;
+			for my $rel (@paths) {
+				next unless is_source_path($rel) && !pruned_path($rel);
+				my $abs = "$r->{'dir'}/$rel";
+				next unless -f $abs;
+				$fp .= "$r->{'name'}:ignored:$rel=" . text_hash(slurp($abs) // '') . "\n";
 			}
 		}
 	}
