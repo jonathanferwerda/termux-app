@@ -20,8 +20,11 @@
 # the house index uses, granite-embedding:278m (512-token context, hence the
 # 1,600-char chunk cap in AppLocators). A rebuild re-embeds only chunks whose
 # text changed; a model change discards every stored vector rather than
-# silently mixing widths. --if-due rebuilds only when a fork's HEAD moved
-# since the last build. --fake-embed swaps the model for a deterministic
+# silently mixing widths. --if-due rebuilds only when the indexed source
+# changed: the fingerprint is each tracked source file's blob at HEAD plus
+# every dirty or untracked source file's content, so a version bump in
+# app/build.gradle (or a docs edit) is a no-op, and the check runs before the
+# walk it would skip. --fake-embed swaps the model for a deterministic
 # bag-of-words vector so tests and offline checks need no server (the report
 # says fake=1; a fake index must never be queried as if it were semantic).
 
@@ -36,7 +39,7 @@ use HTTP::Tiny ();
 use JSON::PP ();
 
 use lib $FindBin::Bin;
-use AppLocators qw(find_repos source_files slurp chunk_file words query_terms text_hash);
+use AppLocators qw(find_repos source_files is_source_path slurp chunk_file words query_terms text_hash);
 
 my $MODEL_DEFAULT = $ENV{'JAWNOS_CODE_INDEX_MODEL'} // 'granite-embedding:278m';
 my $FAKE_DIM = 64;
@@ -115,35 +118,40 @@ if (!defined $db_path) {
 
 my $json = JSON::PP->new->canonical;
 
-# --- repo fingerprint --------------------------------------------------------
+# --- source fingerprint ------------------------------------------------------
 
-sub git_head {
-	my ($dir) = @_;
-	my $qdir = $dir;
-	$qdir =~ s/'/'\\''/g;
-	open(my $fh, '-|', "git -C '$qdir' rev-parse HEAD 2>/dev/null") or return '';
-	local $/;
-	my $out = <$fh> // '';
-	close $fh;
-	$out =~ s/\s+$//;
-	return $out =~ /^[0-9a-f]{7,40}$/ ? $out : '';
-}
-
-sub fingerprint {
+# The fingerprint is the indexed source, not the checkout: every tracked source
+# file's blob at HEAD (git ls-tree, filtered to AppLocators' source types) plus
+# each dirty or untracked source file's content. A version bump in
+# app/build.gradle, a docs edit, or a commit carrying only those leaves it
+# unchanged, so --if-due can skip instead of walking three repos. Ignored build
+# output (build/, .gradle/) never appears: --exclude-standard hides it, and
+# pruned_path hides what collect_chunks would skip anyway.
+sub source_fingerprint {
 	my $fp = '';
 	for my $r (@repos) {
-		$fp .= "$r->{'name'}=" . git_head($r->{'dir'}) . "\n";
-		# A dirty checkout is not the tree at HEAD: --if-due must notice
-		# uncommitted source too, or it would skip a rebuild the index needs.
-		# Porcelain names alone are not enough (an untracked file's name does
-		# not change when its content does), so hash each modified/untracked
-		# file's contents. Ignored files (run/, build/) never appear here.
 		my $qdir = $r->{'dir'};
 		$qdir =~ s/'/'\\''/g;
-		if (open(my $fh, '-|', "git -C '$qdir' ls-files -m -d -o --exclude-standard 2>/dev/null")) {
-			my @paths = grep { length } map { $_ =~ s/\n\z//r } <$fh>;
+		if (open(my $fh, '-|', "git -C '$qdir' ls-tree -r --full-tree HEAD 2>/dev/null")) {
+			my @lines = <$fh>;
 			close $fh;
-			for my $rel (sort @paths) {
+			for my $line (sort @lines) {
+				chomp $line;
+				my ($meta, $rel) = split /\t/, $line, 2;
+				next unless defined $rel && is_source_path($rel);
+				my ($mode, $type, $sha) = split / /, $meta;
+				next unless defined $sha && $type eq 'blob';
+				$fp .= "$r->{'name'}:$rel=$sha\n";
+			}
+		}
+		# Porcelain names alone are not enough (an untracked file's name does not
+		# change when its content does), so hash each modified/untracked source
+		# file's contents. A deleted file hashes as DELETED.
+		if (open(my $fh, '-|', "git -C '$qdir' ls-files -m -d -o --exclude-standard 2>/dev/null")) {
+			my @paths = sort grep { length } map { $_ =~ s/\n\z//r } <$fh>;
+			close $fh;
+			for my $rel (@paths) {
+				next unless is_source_path($rel);
 				my $abs = "$r->{'dir'}/$rel";
 				my $content = -f $abs ? (slurp($abs) // '') : 'DELETED';
 				$fp .= "$r->{'name'}:dirty:$rel=" . text_hash($content) . "\n";
@@ -269,14 +277,11 @@ sub fts_present {
 
 sub do_build {
 	my $started = time;
-	progress("collecting chunks from " . join(', ', map { $_->{'name'} } @repos) . " ...");
-	my $chunks = collect_chunks();
-	progress(sprintf("collected %d chunks in %ds", scalar @$chunks, time - $started));
-	unless (@$chunks) {
-		print $json->encode({ ok => 0, error => 'no chunks to index' }), "\n";
-		exit 1;
-	}
-	my $fp = fingerprint();
+	# The due check comes first: an unchanged tree must not pay for a walk of
+	# three repos and a re-chunk (8-22s). The fingerprint covers only the files
+	# the chunker reads, so app_build's version bump in app/build.gradle (or a
+	# docs edit) leaves it unchanged.
+	my $fp = source_fingerprint();
 	if ($if_due && -f $db_path) {
 		my $dbh = open_db($db_path, 0);
 		if ($dbh) {
@@ -285,10 +290,17 @@ sub do_build {
 			$dbh->disconnect;
 			if (defined $meta_model && $meta_model eq $model
 				&& defined $meta_fp && $meta_fp eq $fp) {
-				print $json->encode({ ok => 1, skipped => 1, reason => 'if-due: fork HEADs unchanged', path => $db_path }), "\n";
+				print $json->encode({ ok => 1, skipped => 1, reason => 'if-due: indexed source unchanged', path => $db_path }), "\n";
 				exit 0;
 			}
 		}
+	}
+	progress("collecting chunks from " . join(', ', map { $_->{'name'} } @repos) . " ...");
+	my $chunks = collect_chunks();
+	progress(sprintf("collected %d chunks in %ds", scalar @$chunks, time - $started));
+	unless (@$chunks) {
+		print $json->encode({ ok => 0, error => 'no chunks to index' }), "\n";
+		exit 1;
 	}
 	# run/ sits beside the primary termux-app checkout; create it on demand.
 	require File::Path;
@@ -431,7 +443,7 @@ sub do_report {
 	my $fts_table = fts_present($dbh);
 	$dbh->disconnect;
 	my %out = (ok => 1, path => $db_path, %m, chunks => ($count + 0), fts_table => $fts_table);
-	$out{'stale'} = (($out{'fingerprint'} // '') ne fingerprint()) ? 1 : 0;
+	$out{'stale'} = (($out{'fingerprint'} // '') ne source_fingerprint()) ? 1 : 0;
 	print $json->encode(\%out), "\n";
 	exit 0;
 }
@@ -544,7 +556,7 @@ sub do_query {
 		fake => (($m{'fake'} // 0) ? 1 : 0), matches => \@kept,
 	};
 	warn "code_index: index is stale (run perl scripts/code_index.pl --build --if-due)\n"
-		if (($m{'fingerprint'} // '') ne fingerprint());
+		if (($m{'fingerprint'} // '') ne source_fingerprint());
 	if ($json_out) {
 		print $json->encode($result), "\n";
 	}

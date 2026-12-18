@@ -18,7 +18,8 @@ current ones). Work in it, commit on `agent/<task>`, then land the branch onto
 `jawnos` in the primary checkout before building: `app_build.pl` builds from
 `~/jawnos-app/termux-app`, so an unlanded worktree change never reaches an APK.
 The index follows the build: `app_build.pl` runs the app's own
-`scripts/code_index.pl --build --if-due --quiet` after staging, so an APK
+`scripts/code_index.pl --build --if-due` after staging (its progress streams,
+and a build with no changed source is a one-second no-op), so an APK
 change needs nothing more. A script/docs-only change and a by-hand `gradlew`
 build do not run `app_build.pl` — refresh the index after those. The same rule
 applies in the sibling forks (`termux-api`, `termux-am-library`), which carry
@@ -41,7 +42,8 @@ The Android counterpart of `~/jawnos/scripts/where.pl` + `code_index.pl`
   via Ollama). One canonical index at `~/jawnos-app/run/code_index.db` for
   every checkout and worktree (machine-local, gitignored, never commit it):
   `--build` (incremental, re-embeds only changed chunks), `--if-due` (rebuild
-  only when a fork's HEAD moved or a checkout is dirty), `--report`, `--json`.
+  only when the indexed source changed; a version bump in `app/build.gradle`
+  or a docs edit does not count), `--report`, `--json`.
   `app_build.pl` runs this after staging an APK; run it by hand after a
   script/docs-only change or a by-hand gradle build. A query against a stale
   index warns on stderr.

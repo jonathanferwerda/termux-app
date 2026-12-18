@@ -78,6 +78,16 @@ open($fh, '>', "$root/JAWNOS.md") or die $!;
 print $fh "# Deltas\n\n- WidgetService gained a retry ladder (build 1).\n";
 close $fh;
 
+# A committed tree: --if-due fingerprints the tracked source blobs at HEAD, so
+# the tests exercise the same path a real checkout takes.
+sub commit_all {
+	my ($msg) = @_;
+	system('git', '-C', $root, 'add', '-A') == 0 or die "git add ($msg) failed";
+	system('git', '-C', $root, '-c', 'user.email=test\@example.com', '-c', 'user.name=Test',
+		'commit', '-qm', $msg) == 0 or die "git commit ($msg) failed";
+}
+commit_all('fixture');
+
 sub run {
 	my (@cmd) = @_;
 	my $out = '';
@@ -86,6 +96,33 @@ sub run {
 	$out = <$pfh> // '';
 	close $pfh;
 	return ($out, $? >> 8);
+}
+
+# Like run(), but keeps stdout (the JSON line) apart from stderr (the progress
+# lines), so a test can prove a skip did not walk the trees.
+my $run_seq = 0;
+sub run_split {
+	my (@cmd) = @_;
+	my $errfile = "$tmp/stderr." . ++$run_seq;
+	my $pid = open(my $fh, '-|');
+	die "cannot fork for @cmd: $!" unless defined $pid;
+	if (!$pid) {
+		open(STDERR, '>', $errfile) or exit 127;
+		exec(@cmd);
+		exit 127;
+	}
+	local $/;
+	my $out = <$fh> // '';
+	close $fh;
+	my $code = $? >> 8;
+	my $errout = '';
+	if (open(my $eh, '<', $errfile)) {
+		local $/;
+		$errout = <$eh> // '';
+		close $eh;
+	}
+	unlink $errfile;
+	return ($out, $errout, $code);
 }
 
 my $where = "$scripts/where.pl";
@@ -202,6 +239,29 @@ is($again && $again->{'embedded'}, 0, 'an unchanged rebuild embeds nothing');
 	my $dirty = eval { $json->decode($out) };
 	ok($dirty && !$dirty->{'skipped'}, 'a dirty tree is not skipped by --if-due');
 	ok($dirty && ($dirty->{'embedded'} // 0) >= 1, 'the dirty chunk is re-embedded');
+}
+
+# app_build bumps app/build.gradle before this refresh; that file holds no
+# chunk. The bump must not defeat --if-due, or every APK build walks three
+# repos and rewrites the whole table for nothing.
+{
+	commit_all('dirty edit');
+	($out, $rc) = run($^X, $index, '--root', $root, '--db', $db, '--build', '--fake-embed');
+	ok(eval { $json->decode($out) }->{'ok'}, 'a build at the new commit records its fingerprint');
+
+	open($fh, '>', "$root/app/build.gradle") or die $!;
+	print $fh "android {\n    defaultConfig {\n        versionCode 2\n        versionName \"1.0.1\"\n    }\n}\n";
+	close $fh;
+
+	my ($sout, $serr, $src) = run_split($^X, $index, '--root', $root, '--db', $db, '--build', '--fake-embed', '--if-due');
+	my $bump = eval { $json->decode($sout) };
+	ok($bump && $bump->{'skipped'}, 'an unindexed file (the version bump) does not defeat --if-due');
+	unlike($serr, qr/collecting chunks/, 'a skip does not walk the trees');
+
+	commit_all('bump the version');
+	($sout, $serr, $src) = run_split($^X, $index, '--root', $root, '--db', $db, '--build', '--fake-embed', '--if-due');
+	$bump = eval { $json->decode($sout) };
+	ok($bump && $bump->{'skipped'}, 'a commit that only bumps app/build.gradle does not force a rebuild');
 }
 
 # A primary termux-app checkout beside termux-api shares the container index.

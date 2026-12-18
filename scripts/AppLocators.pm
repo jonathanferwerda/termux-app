@@ -22,7 +22,7 @@ use Digest::SHA qw(sha256_hex);
 require Exporter;
 our @ISA = qw(Exporter);
 our @EXPORT_OK = qw(
-	find_repos source_files slurp file_symbols symbol_body_range
+	find_repos source_files is_source_path slurp file_symbols symbol_body_range
 	brace_delta chunk_file words query_terms chunk_words literal_words
 	edit_distance text_hash manifest_components pruned_path
 );
@@ -30,6 +30,16 @@ our @EXPORT_OK = qw(
 my %EXT = map { $_ => 1 } qw(java kt kts cpp cc c h hpp);
 
 sub text_hash { sha256_hex(defined $_[0] ? $_[0] : '') }
+
+# The file types the chunker reads. code_index.pl's due fingerprint asks this
+# too, so a change to a file no chunk holds (app/build.gradle, docs, a Gradle
+# script) never invalidates the index or defeats --if-due.
+sub is_source_path {
+	my ($path) = @_;
+	my ($ext) = defined $path ? $path =~ /\.([^.]+)\z/ : ();
+	return 0 unless defined $ext;
+	return $EXT{ lc $ext } ? 1 : 0;
+}
 
 sub slurp {
 	my ($path) = @_;
@@ -106,8 +116,7 @@ sub source_files {
 			my $path = $File::Find::name;
 			if (-d $path) { $File::Find::prune = 1 if pruned_path($path); return; }
 			return unless -f $path;
-			my ($ext) = $path =~ /\.([^.]+)\z/ or return;
-			return unless $EXT{ lc $ext };
+			return unless is_source_path($path);
 			push @out, $path;
 		},
 	}, $dir) if -d $dir;
