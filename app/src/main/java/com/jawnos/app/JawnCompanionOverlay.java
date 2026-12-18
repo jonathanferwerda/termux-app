@@ -3815,10 +3815,18 @@ public final class JawnCompanionOverlay {
         if ("desktop".equals(surface)) {
             /* The page's own menu can hand him back to this overlay even when
                the manager has no GTK widget (Android): the bridge is the
-               authority for this window, not the server's widget reading. */
+               authority for this window, not the server's widget reading.
+               An adaptive hand-over only hid the view, so make it visible
+               again rather than calling show(), which leaves an existing
+               window as it is. */
             adopt(managerPage);
-            Context ctx = managerPage.getContext();
-            show(app != null ? app : ctx);
+            if (web != null) {
+                web.setVisibility(View.VISIBLE);
+                web.setAlpha(1f);
+            }
+            else {
+                show(app != null ? app : managerPage.getContext());
+            }
             return;
         }
         hide(managerPage.getContext());
