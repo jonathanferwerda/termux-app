@@ -39,6 +39,12 @@ public class JawnWakeReceiver extends BroadcastReceiver {
      *  preauth key; without one the node reports a login URL to approve. */
     public static final String TAILNET_ACTION = "com.jawnos.app.JAWN_TAILNET";
 
+    /** The chirp's phone half: capture/play at 48 kHz through the built-in
+     *  microphone and speaker, refusing while a Studio USB take is live. The
+     *  house sends {@code op}, {@code seconds}, {@code out}/{@code in} and
+     *  {@code status} extras. */
+    public static final String CHIRP_ACTION = "com.jawnos.app.JAWN_CHIRP";
+
     @Override
     public void onReceive(Context context, Intent intent) {
         if (intent == null) return;
@@ -75,6 +81,23 @@ public class JawnWakeReceiver extends BroadcastReceiver {
             e.commit();
             JawnLog.append("tailnet: starting (key " + (key != null && !key.trim().isEmpty() ? "given" : "none") + ")");
             JawnTailnetController.startService(context);
+            return;
+        }
+        if (CHIRP_ACTION.equals(action)) {
+            if (!allowed()) return;
+            String op = intent.getStringExtra("op");
+            String status = intent.getStringExtra("status");
+            if ("capture".equals(op)) {
+                JawnChirpService.startCapture(context,
+                        intent.getDoubleExtra("seconds", 3d),
+                        intent.getStringExtra("out"), status);
+            }
+            else if ("play".equals(op)) {
+                JawnChirpService.startPlay(context, intent.getStringExtra("in"), status);
+            }
+            else {
+                JawnLog.append("chirp: unknown op " + op);
+            }
             return;
         }
         if (!ACTION.equals(action)) return;

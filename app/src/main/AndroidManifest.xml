@@ -238,6 +238,7 @@
                 <action android:name="com.jawnos.app.JAWN_WAKE" />
                 <action android:name="com.jawnos.app.JAWN_PERMISSIONS" />
                 <action android:name="com.jawnos.app.JAWN_TAILNET" />
+                <action android:name="com.jawnos.app.JAWN_CHIRP" />
             </intent-filter>
         </receiver>
 
@@ -1020,6 +1021,16 @@
             android:name=".app.JawnAudioService"
             android:exported="false"
             android:foregroundServiceType="microphone|connectedDevice"
+            android:stopWithTask="false" />
+
+        <!-- The chirp's phone half: 48 kHz AudioRecord/AudioTrack on the
+             built-in microphone and speaker (no Oboe, no USB path). Started by
+             JawnWakeReceiver from the house, refused while a Studio USB take is
+             live, and stopped when the burst ends. -->
+        <service
+            android:name=".app.JawnChirpService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback"
             android:stopWithTask="false" />
 
         <!-- The native USB take's anchor: the holder owns the
