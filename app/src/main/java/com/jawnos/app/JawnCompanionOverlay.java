@@ -364,6 +364,10 @@ public final class JawnCompanionOverlay {
     private static String contextMenuStatus = "active";
     private static String contextMenuSize = "medium";
     private static String contextMenuSurface = "webui";
+    /* This machine's chosen surface, kept in step with the shared setting.
+       Adaptive hides the native window while the manager page is focused and
+       brings it back when that window loses focus. */
+    private static String surface = "desktop";
     private static String contextMenuCharacter = "jawn";
     private static final String FALLBACK_MENU =
         "{\"ok\":1,\"listening\":0,\"surface\":\"webui\",\"groups\":["
@@ -380,7 +384,8 @@ public final class JawnCompanionOverlay {
         + "{\"id\":\"size:humungous\",\"label\":\"Humungous\",\"kind\":\"radio\"}]},"
         + "{\"head\":\"Jawn\",\"items\":["
         + "{\"id\":\"surface:webui\",\"label\":\"WebUI Jawn\",\"kind\":\"radio\"},"
-        + "{\"id\":\"surface:desktop\",\"label\":\"Desktop overlay\",\"kind\":\"radio\"}]},"
+        + "{\"id\":\"surface:desktop\",\"label\":\"Desktop overlay\",\"kind\":\"radio\"},"
+        + "{\"id\":\"surface:adaptive\",\"label\":\"Adaptive\",\"kind\":\"radio\"}]},"
         + "{\"head\":\"Position\",\"items\":["
         + "{\"id\":\"position:pin\",\"label\":\"Set as number 1 position\",\"kind\":\"radio\"}]},"
         + "{\"head\":null,\"items\":["
@@ -3510,7 +3515,10 @@ public final class JawnCompanionOverlay {
         // The phone's own recognizer is the authority now: the house listener
         // is not running on Android, so never trust the spec's stale flag.
         contextMenuListening = voiceRequested || voiceListening || voiceFallback;
-        contextMenuSurface = "desktop";
+        contextMenuSurface = spec.optString("surface", "desktop");
+        if (!"webui".equals(contextMenuSurface) && !"adaptive".equals(contextMenuSurface)) {
+            contextMenuSurface = "desktop";
+        }
         contextMenuStatus = "active";
         String menuCharacter = spec.optString("character", "jawn");
         contextMenuCharacter = menuCharacter.isEmpty() || "null".equals(menuCharacter)
@@ -3634,8 +3642,9 @@ public final class JawnCompanionOverlay {
         if (id.startsWith("size:")) { return id.substring(5).equals(contextMenuSize); }
         if (id.startsWith("character:")) { return id.substring(10).equals(contextMenuCharacter); }
         if ("position:pin".equals(id)) { return System.currentTimeMillis() < manualUntil; }
-        if ("surface:webui".equals(id)) { return !"desktop".equals(contextMenuSurface); }
+        if ("surface:webui".equals(id)) { return "webui".equals(contextMenuSurface); }
         if ("surface:desktop".equals(id)) { return "desktop".equals(contextMenuSurface); }
+        if ("surface:adaptive".equals(id)) { return "adaptive".equals(contextMenuSurface); }
         return false;
     }
 
@@ -3740,6 +3749,8 @@ public final class JawnCompanionOverlay {
             return;
         }
         if ("surface:webui".equals(id)) {
+            surface = "webui";
+            contextMenuSurface = "webui";
             hideListeningRing();
             new Thread(() -> managerPost(context, "/manager/sound/wake/surface", "surface=webui")).start();
             final WebView page = managerPage;
@@ -3751,6 +3762,8 @@ public final class JawnCompanionOverlay {
             return;
         }
         if ("surface:desktop".equals(id)) {
+            surface = "desktop";
+            contextMenuSurface = "desktop";
             hideBubble();
             final WebView page = managerPage;
             if (page != null) {
@@ -3766,6 +3779,17 @@ public final class JawnCompanionOverlay {
             }
             return;
         }
+        if ("surface:adaptive".equals(id)) {
+            surface = "adaptive";
+            contextMenuSurface = "adaptive";
+            new Thread(() -> managerPost(context, "/manager/sound/wake/surface", "surface=adaptive")).start();
+            /* The page face owns the glass while the app is in front; the
+               overlay comes back on the first blur or pause. */
+            final WebView page = managerPage;
+            boolean focused = page != null && page.hasWindowFocus();
+            onManagerFocus(context, focused);
+            return;
+        }
         if ("quit:jawn".equals(id)) {
             hideBubble();
             hideListeningRing();
@@ -3777,6 +3801,43 @@ public final class JawnCompanionOverlay {
             JawnCompanionOverlay.hide(context);
             return;
         }
+    }
+
+    /** Record the shared surface choice (the page's menu calls this through
+     *  the JawnOverlay bridge; the native menu sets it directly). */
+    public static void setSurface(String value) {
+        surface = ("webui".equals(value) || "adaptive".equals(value)) ? value : "desktop";
+        if ("adaptive".equals(surface) && managerPage != null) {
+            onManagerFocus(managerPage.getContext(), managerPage.hasWindowFocus());
+        }
+    }
+
+    /** Adaptive's hand-over: the page draws while its window is focused, and
+     *  this window takes the glass when it is not. */
+    public static void onManagerFocus(final Context context, final boolean focused) {
+        if (!"adaptive".equals(surface)) { return; }
+        final WebView page = managerPage;
+        if (page != null) {
+            page.post(() -> page.evaluateJavascript(
+                "window.jawnosCompanionOverlay && window.jawnosCompanionOverlay("
+                    + (focused ? "false" : "true") + ");", null));
+        }
+        final Context ctx = context != null ? context
+            : (page != null ? page.getContext() : app);
+        ui.post(() -> {
+            if (focused) {
+                hideBubble();
+                hideListeningRing();
+                if (web != null) { web.setVisibility(View.GONE); }
+                return;
+            }
+            if (web == null) {
+                if (ctx != null) { show(ctx); }
+                return;
+            }
+            web.setVisibility(View.VISIBLE);
+            web.setAlpha(1f);
+        });
     }
 
     // ---- the Guide conversation (a double tap) -----------------------------

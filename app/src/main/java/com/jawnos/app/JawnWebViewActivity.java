@@ -669,6 +669,13 @@ public class JawnWebViewActivity extends Activity {
         public void layout(String json) {
             JawnCompanionOverlay.applyLayout(json);
         }
+
+        /** The page's own surface menu tells the native window about adaptive
+         *  the moment it is chosen, so the hand-over is not left to a poll. */
+        @android.webkit.JavascriptInterface
+        public void surface(String value) {
+            JawnCompanionOverlay.setSurface(value);
+        }
     }
 
     /**
@@ -1429,11 +1436,13 @@ public class JawnWebViewActivity extends Activity {
             updatePollHandler.removeCallbacks(updatePoll);
             updatePollHandler.postDelayed(updatePoll, 30000);
             JawnCompanionOverlay.attachManager(web);
+            JawnCompanionOverlay.onManagerFocus(this, hasWindowFocus());
         }
     }
 
     protected void onPause() {
         isResumed = false;
+        JawnCompanionOverlay.onManagerFocus(this, false);
         if (nfc != null) nfc.onPause();
         if (contacts != null) contacts.onPause();
         if (sensors != null) {
@@ -1459,6 +1468,7 @@ public class JawnWebViewActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) immersive();
+        JawnCompanionOverlay.onManagerFocus(this, hasFocus);
     }
 
     private void immersive() {
@@ -1796,13 +1806,35 @@ public class JawnWebViewActivity extends Activity {
                     // woken WebView sends), with Try again as the only way out.
                     gateFallback = false;
                     injectStudioAudioPanel(view);
-                    // The manager answered: the phone's companion is the
-                    // overlay's, not the page's. Stop the page face and put
-                    // the small floating window on the glass.
+                    // The manager answered: honor this machine's surface. The
+                    // page, the native overlay or adaptive (page while in
+                    // front, overlay when not) all start from the same row.
                     JawnCompanionOverlay.attachManager(view);
-                    JawnCompanionOverlay.adopt(view);
                     JawnCompanionOverlay.converseIfPending(view);
-                    JawnCompanionOverlay.show(JawnWebViewActivity.this);
+                    view.evaluateJavascript(
+                        "(function(){var e=document.getElementById('thejawn_companion');"
+                            + "return e?String(e.getAttribute('data-voice-surface')||'desktop'):'desktop';})()",
+                        surface -> {
+                            String chosen = surface == null ? "desktop" : surface.replace("\"", "");
+                            if (!"webui".equals(chosen) && !"adaptive".equals(chosen)) {
+                                chosen = "desktop";
+                            }
+                            JawnCompanionOverlay.setSurface(chosen);
+                            if ("webui".equals(chosen)) {
+                                view.evaluateJavascript(
+                                    "window.jawnosCompanionOverlay && window.jawnosCompanionOverlay(false);", null);
+                                JawnCompanionOverlay.hide(JawnWebViewActivity.this);
+                                return;
+                            }
+                            if ("adaptive".equals(chosen)) {
+                                JawnCompanionOverlay.onManagerFocus(
+                                    JawnWebViewActivity.this,
+                                    JawnWebViewActivity.this.hasWindowFocus());
+                                return;
+                            }
+                            JawnCompanionOverlay.adopt(view);
+                            JawnCompanionOverlay.show(JawnWebViewActivity.this);
+                        });
                     return;
                 }
                 if (!gateFallback) {
