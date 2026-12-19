@@ -12,6 +12,19 @@
   same rule now holds in the WebUI companion and the GTK widget. Build 1527.
 
 
+## The native Guide panel floats on the shared conversation (build 1526, 2026-12-19)
+
+- **Fling or tap the open icon and the Guide panel floats over any app.**
+  `JawnCompanionOverlay` adds a native overlay Guide panel (header, scrollable
+  history, composer and Send) instead of launching the WebView activity. A
+  quick throw (the same under-500 ms, 80dp fling rule as the WebUI/GTK) returns
+  the face to where the throw began and toggles the panel; the bubble's open
+  icon and the shared menu's Chat row open the same panel. The panel loads the
+  shared `thejawn_bubble` thread from `/manager/thejawn/thread?limit=20` and
+  sends turns to `/manager/help/act`; server actions run through
+  `/manager/help/verb`. `JawnCompanionBubble.isFling` and its test pin the
+  gesture rule.
+
 ## A browser page offers the website context actions (build 1525, 2026-12-19)
 
 - **Website context on Android.** The tap context reads the first http(s) URL

@@ -97,4 +97,15 @@ public class JawnCompanionBubbleTest {
         assertEquals(5000L, JawnCompanionBubble.pollDelayMs(true));
         assertEquals(60000L, JawnCompanionBubble.pollDelayMs(false));
     }
+
+    @Test public void aQuickThrowTogglesTheNativePanel() {
+        assertTrue("a quick long drag is a fling",
+                JawnCompanionBubble.isFling(120f, 300L, 80f));
+        assertFalse("a slow drag is a placement",
+                JawnCompanionBubble.isFling(120f, 600L, 80f));
+        assertFalse("a small nudge is not a fling",
+                JawnCompanionBubble.isFling(40f, 200L, 80f));
+        assertFalse("no threshold never flings",
+                JawnCompanionBubble.isFling(120f, 200L, 0f));
+    }
 }

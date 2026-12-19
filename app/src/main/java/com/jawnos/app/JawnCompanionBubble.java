@@ -63,4 +63,9 @@ public final class JawnCompanionBubble {
     public static long pollDelayMs(boolean visible) {
         return visible ? 5000L : 60000L;
     }
+
+    /** A quick throw, matching the WebUI and GTK fling: enough travel in under 500 ms. */
+    public static boolean isFling(float distancePx, long durationMs, float minPx) {
+        return minPx > 0f && distancePx > minPx && durationMs >= 0 && durationMs < 500L;
+    }
 }

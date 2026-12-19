@@ -358,6 +358,19 @@ public final class JawnCompanionOverlay {
     private static String bubbleReplyPrevValue = "";
     private static boolean bubbleChatOpen;
     private static boolean bubbleBusy;
+    // The native Guide panel: a floating overlay window on the shared
+    // thejawn_bubble conversation, toggled by a fling, the Chat menu row and
+    // the bubble's open icon. It does not launch the WebView app.
+    private static LinearLayout panel;
+    private static WindowManager.LayoutParams panelParams;
+    private static LinearLayout panelChat;
+    private static ScrollView panelScroll;
+    private static EditText panelInput;
+    private static TextView panelStatus;
+    private static final List<String[]> panelTurns = new ArrayList<>();
+    private static boolean panelLoading;
+    private static int panelGeneration;
+    private static int panelThreadGeneration;
     // Circle capture (Read / Copy / Screenshot / Translate / Detect): held in
     // memory, never written to the conversation thread or local exchange.
     private static boolean bubbleCaptureActive;
@@ -460,6 +473,7 @@ public final class JawnCompanionOverlay {
         + "{\"head\":null,\"items\":["
         + "{\"id\":\"outfit:next\",\"label\":\"Change outfit\",\"kind\":\"item\"},"
         + "{\"id\":\"listen:toggle\",\"label\":\"Start listening\",\"kind\":\"item\"},"
+        + "{\"id\":\"chat:open\",\"label\":\"Chat\",\"kind\":\"item\"},"
         + "{\"id\":\"open:webui\",\"label\":\"Open WebUI\",\"kind\":\"item\"},"
         + "{\"id\":\"open:desktop\",\"label\":\"Open Desktop\",\"kind\":\"item\"},"
         + "{\"id\":\"quit:jawn\",\"label\":\"Quit the floating Jawn\",\"kind\":\"item\"}]}]}";
@@ -942,6 +956,7 @@ public final class JawnCompanionOverlay {
                 hideListeningRing();
                 stopBubblePoll();
                 hideBubble();
+                hidePanel();
                 if (web != null && window != null) {
                     try { window.removeView(web); } catch (Throwable ignored) { }
                 }
@@ -2086,7 +2101,22 @@ public final class JawnCompanionOverlay {
                         }, 650);
                     }
                     else if (dragging) {
-                        remember(app, params, System.currentTimeMillis() + MANUAL_HOLD_MS);
+                        float flungPx = (float) Math.hypot(event.getRawX() - downRawX,
+                            event.getRawY() - downRawY);
+                        long flungMs = event.getEventTime() - event.getDownTime();
+                        if (JawnCompanionBubble.isFling(flungPx, flungMs, dp(app, 80))) {
+                            /* A throw is a gesture, not a drop: put him back where
+                               it began and toggle the native Guide panel. */
+                            params.x = Math.round(downX);
+                            params.y = Math.round(downY);
+                            if (app != null) { clamp(params, app); }
+                            update();
+                            hideBubble();
+                            togglePanel();
+                        }
+                        else {
+                            remember(app, params, System.currentTimeMillis() + MANUAL_HOLD_MS);
+                        }
                     }
                     else if (event.getEventTime() - event.getDownTime() < 240) {
                         tapFace();
@@ -3341,7 +3371,7 @@ public final class JawnCompanionOverlay {
             voiceConverse = false;
             hideBubble();
             if (!bid.isEmpty()) { bubbleSeenAck(bid); }
-            openConversation();
+            togglePanel();
         });
         LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(dp(app, 24), dp(app, 24));
         top.addView(bubbleOpen, openLp);
@@ -5259,6 +5289,10 @@ public final class JawnCompanionOverlay {
             else { startNativeListening(); }
             return;
         }
+        if ("chat:open".equals(id)) {
+            togglePanel();
+            return;
+        }
         if ("open:webui".equals(id)) {
             openConversation();
             return;
@@ -5427,6 +5461,315 @@ public final class JawnCompanionOverlay {
             if (app == null) { return; }
             startListening();
         });
+    }
+
+    // ---- the floating Guide panel -----------------------------------------
+
+    private static void togglePanel() {
+        if (panel != null) { hidePanel(); return; }
+        showPanel();
+    }
+
+    private static void showPanel() {
+        if (app == null || window == null) { return; }
+        if (panel != null) {
+            if (panelInput != null) { panelInput.requestFocus(); }
+            return;
+        }
+        final Context context = app;
+        hideBubble();
+        int[] usable = screen(context);
+        int width = Math.min(dp(context, 390),
+            Math.max(dp(context, 220), usable[0] - dp(context, 24)));
+        int height = Math.min(dp(context, 540),
+            Math.max(dp(context, 260), Math.round(display(context)[1] * 0.62f)));
+
+        LinearLayout outer = new LinearLayout(context);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackground(roundedBackground(COL_PANEL, 12f, COL_LINE, 1f));
+
+        LinearLayout header = new LinearLayout(context);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(context, 12), dp(context, 8), dp(context, 8), dp(context, 8));
+        TextView title = new TextView(context);
+        title.setText(T("Guide"));
+        title.setTextColor(COL_INK);
+        title.setTextSize(15);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        header.addView(title, new LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView close = bubbleIcon("\u00d7", T("Close the Guide panel"));
+        close.setOnClickListener(v -> hidePanel());
+        header.addView(close, new LinearLayout.LayoutParams(dp(context, 26), dp(context, 26)));
+        outer.addView(header, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        ScrollView scroll = new ScrollView(context);
+        scroll.setFillViewport(true);
+        LinearLayout chat = new LinearLayout(context);
+        chat.setOrientation(LinearLayout.VERTICAL);
+        chat.setPadding(dp(context, 10), dp(context, 8), dp(context, 10), dp(context, 8));
+        scroll.addView(chat, new FrameLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        outer.addView(scroll, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        TextView status = new TextView(context);
+        status.setTextColor(COL_MUTED);
+        status.setTextSize(12);
+        status.setPadding(dp(context, 10), dp(context, 2), dp(context, 10), dp(context, 2));
+        status.setVisibility(View.GONE);
+        outer.addView(status, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout composer = new LinearLayout(context);
+        composer.setOrientation(LinearLayout.HORIZONTAL);
+        composer.setGravity(Gravity.CENTER_VERTICAL);
+        composer.setPadding(dp(context, 10), dp(context, 6), dp(context, 10), dp(context, 10));
+        final EditText input = new EditText(context);
+        input.setHint(T("Ask Jawn\u2026"));
+        input.setTextColor(COL_INK);
+        input.setHintTextColor(COL_MUTED);
+        input.setTextSize(13);
+        input.setSingleLine(true);
+        input.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        input.setBackground(roundedBackground(COL_PANEL_2, 8f, COL_LINE, 1f));
+        input.setPadding(dp(context, 8), dp(context, 4), dp(context, 8), dp(context, 4));
+        input.setOnEditorActionListener((v, actionId, event) -> {
+            sendPanelQuestion();
+            return true;
+        });
+        composer.addView(input, new LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView send = bubbleIcon(T("Send"), T("Send"));
+        send.setOnClickListener(v -> sendPanelQuestion());
+        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, dp(context, 36));
+        sendLp.leftMargin = dp(context, 6);
+        composer.addView(send, sendLp);
+        outer.addView(composer, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+            width, height, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.x = Math.max(0, (usable[0] - width) / 2);
+        lp.y = Math.max(topInset(context), (display(context)[1] - height) / 2);
+        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+            | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE;
+        try {
+            window.addView(outer, lp);
+            panel = outer;
+            panelParams = lp;
+            panelChat = chat;
+            panelScroll = scroll;
+            panelInput = input;
+            panelStatus = status;
+            panelTurns.clear();
+            panelLoading = false;
+            panelGeneration++;
+            panelRenderTurns();
+            panelInput.post(() -> {
+                if (panelInput != input) { return; }
+                input.requestFocus();
+                showKeyboard(input);
+            });
+            loadPanelThread();
+        } catch (Throwable t) {
+            JawnLog.append("companion overlay: no panel: " + t);
+            panel = null;
+            panelParams = null;
+            panelChat = null;
+            panelScroll = null;
+            panelInput = null;
+            panelStatus = null;
+        }
+    }
+
+    private static void hidePanel() {
+        panelGeneration++;
+        panelThreadGeneration++;
+        panelLoading = false;
+        if (panel != null) {
+            hideKeyboard(panel);
+            if (window != null) {
+                try { window.removeView(panel); } catch (Throwable ignored) { }
+            }
+        }
+        panel = null;
+        panelParams = null;
+        panelChat = null;
+        panelScroll = null;
+        panelInput = null;
+        panelStatus = null;
+    }
+
+    private static void panelSetStatus(String text) {
+        if (panelStatus == null) { return; }
+        String value = text == null ? "" : text.trim();
+        panelStatus.setText(value);
+        panelStatus.setVisibility(value.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private static TextView panelAddLine(String role, String content) {
+        if (panelChat == null) { return null; }
+        TextView line = bubbleLine("user".equals(role) ? COL_YOU : COL_THEM);
+        line.setVisibility(View.VISIBLE);
+        line.setText(content == null ? "" : content);
+        line.setMaxWidth(Math.max(dp(app, 140), dp(app, 290)));
+        LinearLayout row = new LinearLayout(app);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity("user".equals(role) ? Gravity.END : Gravity.START);
+        row.addView(line, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        panelChat.addView(row, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return line;
+    }
+
+    private static void panelScrollBottom() {
+        if (panelScroll == null) { return; }
+        panelScroll.post(() -> {
+            if (panelScroll != null) { panelScroll.fullScroll(View.FOCUS_DOWN); }
+        });
+    }
+
+    private static void panelRenderTurns() {
+        if (panelChat == null) { return; }
+        panelChat.removeAllViews();
+        if (panelTurns.isEmpty()) {
+            panelAddLine("assistant", T("Hi \u2014 ask me anything."));
+        }
+        else {
+            for (String[] turn : panelTurns) {
+                if (turn == null || turn.length < 2) { continue; }
+                panelAddLine(turn[0], turn[1]);
+            }
+        }
+        panelScrollBottom();
+    }
+
+    private static void loadPanelThread() {
+        final Context context = app;
+        if (context == null) { return; }
+        final int generation = ++panelThreadGeneration;
+        new Thread(() -> {
+            String raw = managerRequest(context, JawnThejawn.threadPath(20, ""), null, 8000);
+            JSONObject json = parseJsonObject(raw);
+            if (json == null || !okJson(json)) { return; }
+            JSONArray turns = json.optJSONArray("turns");
+            if (turns == null) { return; }
+            final List<String[]> clean = new ArrayList<>();
+            for (int i = 0; i < turns.length(); i++) {
+                JSONObject turn = turns.optJSONObject(i);
+                if (turn == null) { continue; }
+                String role = turn.optString("role", "");
+                String content = turn.optString("content", "").trim();
+                if (content.isEmpty()) { continue; }
+                if (!"user".equals(role) && !"assistant".equals(role)) { continue; }
+                if ("assistant".equals(role)
+                        && (content.startsWith("{") || content.startsWith("["))) {
+                    continue;
+                }
+                clean.add(new String[] { role, content });
+            }
+            ui.post(() -> {
+                if (generation != panelThreadGeneration || panel == null || panelLoading) {
+                    return;
+                }
+                panelTurns.clear();
+                panelTurns.addAll(clean);
+                panelRenderTurns();
+            });
+        }, "jawn-thejawn-panel-thread").start();
+    }
+
+    private static void sendPanelQuestion() {
+        if (panel == null || panelInput == null) { return; }
+        String said = panelInput.getText().toString().trim();
+        if (said.isEmpty()) { return; }
+        panelInput.setText("");
+        final Context context = app;
+        final int generation = ++panelGeneration;
+        panelLoading = true;
+        panelTurns.add(new String[] { "user", said });
+        panelAddLine("user", said);
+        final TextView pending = panelAddLine("assistant", T("Thinking\u2026"));
+        panelSetStatus(T("Thinking\u2026"));
+        panelScrollBottom();
+        final JSONArray messages = new JSONArray();
+        try {
+            int start = Math.max(0, panelTurns.size() - 12);
+            for (int i = start; i < panelTurns.size(); i++) {
+                String[] turn = panelTurns.get(i);
+                if (turn == null || turn.length < 2) { continue; }
+                JSONObject line = new JSONObject();
+                line.put("role", turn[0]);
+                line.put("content", turn[1]);
+                messages.put(line);
+            }
+        } catch (Throwable ignored) { }
+        final String transcript = messages.toString();
+        final long since = System.currentTimeMillis();
+        new Thread(() -> {
+            String model = managerGuideModel(context);
+            String body = "question=" + urlEncode(said)
+                + "&transcript=" + urlEncode(transcript)
+                + "&context=" + urlEncode("{}")
+                + "&topic=&conversation=thejawn_bubble&model=" + urlEncode(model)
+                + "&source=companion&since=" + since;
+            String raw = managerPost(context, "/manager/help/act", body);
+            String reply = panelReplyFromJson(context, raw, model);
+            final String answer = reply;
+            ui.post(() -> {
+                if (generation != panelGeneration || panel == null) { return; }
+                panelLoading = false;
+                if (pending != null) { pending.setText(answer); }
+                else { panelAddLine("assistant", answer); }
+                panelTurns.add(new String[] { "assistant", answer });
+                panelSetStatus("");
+                panelScrollBottom();
+                if (panelInput != null) { panelInput.requestFocus(); }
+            });
+        }, "jawn-companion-panel-ask").start();
+    }
+
+    private static String panelReplyFromJson(Context context, String raw, String model) {
+        JSONObject json = parseJsonObject(raw);
+        String error = json == null ? "" : json.optString("error", "");
+        JSONObject action = json == null ? null : json.optJSONObject("action");
+        if (action != null) {
+            String verb = action.optString("action", "");
+            String text = action.optString("text", "");
+            if (verb.isEmpty() || "say".equals(verb) || "ask".equals(verb)
+                    || "done".equals(verb)) {
+                if (!text.isEmpty()) { return text; }
+            }
+            else {
+                String body = "action=" + urlEncode(action.toString())
+                    + "&turn=" + urlEncode(json.optString("turn", ""))
+                    + "&app=" + urlEncode(action.optString("app", ""));
+                JSONObject result = parseJsonObject(
+                    managerPost(context, "/manager/help/verb", body));
+                if (result != null) {
+                    String err = result.optString("error", "");
+                    if (!err.isEmpty() || result.optInt("ok", 1) == 0) {
+                        return err.isEmpty() ? T("That command did not run.") : err;
+                    }
+                    String obs = result.optString("observation",
+                        result.optString("speech", "")).trim();
+                    if (!obs.isEmpty()) { return obs; }
+                }
+                if (!text.isEmpty()) { return text; }
+            }
+        }
+        if (!error.isEmpty()) { return error; }
+        if (model.isEmpty()) { return T("No model is selected for the Guide."); }
+        return T("The Guide did not answer.");
     }
 
     private static void openConversation() {
