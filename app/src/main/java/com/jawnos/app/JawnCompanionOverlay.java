@@ -5688,6 +5688,140 @@ public final class JawnCompanionOverlay {
         }, "jawn-thejawn-panel-thread").start();
     }
 
+    private static String panelActionSig(JSONObject action) {
+        if (action == null) { return ""; }
+        try {
+            return canonicalJson(action).toString();
+        } catch (Throwable ignored) {
+            return action.optString("action", "");
+        }
+    }
+
+    private static Object canonicalJson(Object value) throws Exception {
+        if (value == null || value == JSONObject.NULL) { return JSONObject.NULL; }
+        if (value instanceof JSONObject) {
+            JSONObject object = (JSONObject) value;
+            java.util.TreeMap<String, Object> sorted = new java.util.TreeMap<>();
+            java.util.Iterator<String> keys = object.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                if ("expect".equals(k) || "thinking".equals(k) || "model".equals(k)
+                        || "final".equals(k) || "raw".equals(k)) {
+                    continue;
+                }
+                sorted.put(k, canonicalJson(object.opt(k)));
+            }
+            return new JSONObject(sorted);
+        }
+        if (value instanceof JSONArray) {
+            JSONArray source = (JSONArray) value;
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < source.length(); i++) {
+                out.put(canonicalJson(source.opt(i)));
+            }
+            return out;
+        }
+        return value;
+    }
+
+    private static JSONObject panelPageAction(Context context, JSONObject action) {
+        String device = "";
+        try { device = JawnLauncher.getStoredDeviceUuid(context); } catch (Throwable ignored) { }
+        String body = "action=" + urlEncode(action == null ? "{}" : action.toString());
+        if (device != null && !device.trim().isEmpty()) {
+            body += "&device_uuid=" + urlEncode(device.trim());
+        }
+        JSONObject sent = parseJsonObject(managerPost(context, "/manager/help/page_action", body));
+        String id = sent == null ? "" : sent.optString("id", "");
+        if (id.isEmpty()) { return null; }
+        long deadline = System.currentTimeMillis() + 8000L;
+        while (System.currentTimeMillis() < deadline) {
+            String raw = managerRequest(context,
+                "/manager/help/page_result?id=" + urlEncode(id), null, 5000);
+            JSONObject data = parseJsonObject(raw);
+            if (data != null && data.optBoolean("done", false)) {
+                try {
+                    JSONObject out = new JSONObject();
+                    out.put("observation", data.optString("observation", ""));
+                    out.put("friendly", data.optString("friendly", ""));
+                    JSONObject result = data.optJSONObject("result");
+                    out.put("result", result == null ? new JSONObject() : result);
+                    return out;
+                } catch (Throwable ignored) {
+                    return null;
+                }
+            }
+            try { Thread.sleep(250L); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        return null;
+    }
+
+    private static JSONObject panelVerbAction(Context context, JSONObject action, String turn) {
+        String body = "action=" + urlEncode(action == null ? "{}" : action.toString())
+            + "&turn=" + urlEncode(turn == null ? "" : turn)
+            + "&app=" + urlEncode(action == null ? "" : action.optString("app", ""));
+        JSONObject r = parseJsonObject(managerPost(context, "/manager/help/verb", body));
+        try {
+            JSONObject out = new JSONObject();
+            if (r == null) {
+                out.put("observation", T("The Guide could not run that action."));
+                out.put("friendly", "");
+                JSONObject res = new JSONObject();
+                res.put("ok", false);
+                res.put("outcome", "failed");
+                out.put("result", res);
+                return out;
+            }
+            String error = r.isNull("error") ? "" : r.optString("error", "");
+            String obs = r.optString("observation", r.optString("speech", error)).trim();
+            boolean ok = !(r.optInt("ok", 1) == 0 || !error.isEmpty()
+                || obs.toLowerCase().startsWith("no such command")
+                || "That action did not run.".equals(obs));
+            String outcome = r.optString("outcome", ok ? "ran" : "failed");
+            JSONObject res = new JSONObject();
+            res.put("ok", ok);
+            res.put("outcome", outcome);
+            boolean verified = r.optBoolean("verified", false) || r.optInt("verified", 0) == 1;
+            boolean staged = r.optBoolean("staged", false) || "staged".equals(outcome)
+                || r.optBoolean("confirm", false) || r.optInt("confirm", 0) == 1;
+            res.put("verified", verified);
+            res.put("staged", staged);
+            res.put("terminal", r.optBoolean("terminal", false) || r.optInt("terminal", 0) == 1);
+            if (verified) { res.put("changed", true); }
+            if (r.optBoolean("ephemeral", false) || r.optInt("ephemeral", 0) == 1) {
+                res.put("ephemeral", true);
+            }
+            if (r.optBoolean("needs_fingerprint", false)
+                    || r.optInt("needs_fingerprint", 0) == 1) {
+                res.put("needs_fingerprint", true);
+            }
+            out.put("observation", obs.isEmpty() ? (ok ? "done" : "That action did not run.") : obs);
+            out.put("friendly", "");
+            out.put("result", res);
+            return out;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static JSONObject panelRunAction(Context context, JSONObject action, String turn) {
+        JSONObject bridged = panelPageAction(context, action);
+        if (bridged != null) {
+            JSONObject res = bridged.optJSONObject("result");
+            if (res == null) {
+                res = new JSONObject();
+                try {
+                    res.put("ok", !bridged.optString("observation", "").isEmpty()
+                        || !bridged.optString("friendly", "").isEmpty());
+                } catch (Throwable ignored) { }
+            }
+            try { bridged.put("result", res); } catch (Throwable ignored) { }
+            return bridged;
+        }
+        return panelVerbAction(context, action, turn);
+    }
+
     private static void sendPanelQuestion() {
         if (panel == null || panelInput == null) { return; }
         String said = panelInput.getText().toString().trim();
@@ -5713,17 +5847,88 @@ public final class JawnCompanionOverlay {
                 messages.put(line);
             }
         } catch (Throwable ignored) { }
-        final String transcript = messages.toString();
-        final long since = System.currentTimeMillis();
         new Thread(() -> {
             String model = managerGuideModel(context);
-            String body = "question=" + urlEncode(said)
-                + "&transcript=" + urlEncode(transcript)
-                + "&context=" + urlEncode("{}")
-                + "&topic=&conversation=thejawn_bubble&model=" + urlEncode(model)
-                + "&source=companion&since=" + since;
-            String raw = managerPost(context, "/manager/help/act", body);
-            String reply = panelReplyFromJson(context, raw, model);
+            java.util.HashSet<String> seen = new java.util.HashSet<>();
+            String lastOk = "";
+            String obs = "";
+            String reply = "";
+            try {
+                for (int step = 0; step < 6; step++) {
+                    long since = System.currentTimeMillis();
+                    String body = "question=" + urlEncode(said)
+                        + "&transcript=" + urlEncode(messages.toString())
+                        + "&context=" + urlEncode("{}")
+                        + "&topic=&conversation=thejawn_bubble&model=" + urlEncode(model)
+                        + "&source=companion&since=" + since;
+                    JSONObject json = parseJsonObject(
+                        managerPost(context, "/manager/help/act", body));
+                    if (json == null) {
+                        reply = T("I could not answer that just now.");
+                        break;
+                    }
+                    String error = json.isNull("error") ? "" : json.optString("error", "");
+                    if (!error.isEmpty()) { reply = error; break; }
+                    JSONObject action = json.optJSONObject("action");
+                    if (action == null) { action = new JSONObject(); }
+                    String verb = action.optString("action", "");
+                    if (verb.isEmpty() || "say".equals(verb) || "ask".equals(verb)
+                            || "done".equals(verb)) {
+                        reply = action.optString("text", json.optString("text", "")).trim();
+                        if (reply.isEmpty()) { reply = T("I could not answer that just now."); }
+                        break;
+                    }
+                    String sig = panelActionSig(action);
+                    if (seen.contains(sig)) {
+                        reply = !lastOk.isEmpty() ? lastOk
+                            : (!obs.isEmpty() ? obs : T("I already tried that."));
+                        break;
+                    }
+                    seen.add(sig);
+                    JSONObject stepOut = panelRunAction(context, action,
+                        json.optString("turn", ""));
+                    obs = stepOut == null ? "" : stepOut.optString("observation", "").trim();
+                    String friendly = stepOut == null ? "" : stepOut.optString("friendly", "").trim();
+                    JSONObject result = stepOut == null ? null : stepOut.optJSONObject("result");
+                    if (result == null) { result = new JSONObject(); }
+                    try {
+                        JSONObject actLine = new JSONObject();
+                        actLine.put("role", "assistant");
+                        actLine.put("content", action.toString());
+                        messages.put(actLine);
+                        JSONObject toolLine = new JSONObject();
+                        toolLine.put("role", "tool");
+                        toolLine.put("content", obs);
+                        messages.put(toolLine);
+                    } catch (Throwable ignored) { }
+                    boolean ok = result.optBoolean("ok", false);
+                    String outcome = result.optString("outcome", "");
+                    boolean staged = result.optBoolean("staged", false) || "staged".equals(outcome);
+                    boolean verified = result.optBoolean("verified", false);
+                    boolean terminal = result.optBoolean("terminal", false);
+                    boolean changed = !result.has("changed") || result.optBoolean("changed", true);
+                    if (!friendly.isEmpty()) { reply = friendly; break; }
+                    boolean finalIntent = json.optBoolean("final", false);
+                    if (JawnCompanionBubble.panelStop(verb,
+                            action.optJSONObject("expect") != null, ok, changed,
+                            staged, verified, terminal, finalIntent)) {
+                        reply = !obs.isEmpty() ? obs : (!friendly.isEmpty() ? friendly : T("Done."));
+                        break;
+                    }
+                    if (ok && !"unverified".equals(outcome) && !obs.isEmpty()) {
+                        lastOk = obs;
+                    }
+                    if (step == 5) {
+                        reply = !lastOk.isEmpty() ? lastOk
+                            : (!obs.isEmpty() ? obs
+                                : T("I did not finish that in a few steps."));
+                        break;
+                    }
+                }
+            } catch (Throwable t) {
+                reply = T("I could not answer that just now.");
+            }
+            if (reply == null || reply.isEmpty()) { reply = T("I could not answer that just now."); }
             final String answer = reply;
             ui.post(() -> {
                 if (generation != panelGeneration || panel == null) { return; }
@@ -5736,40 +5941,6 @@ public final class JawnCompanionOverlay {
                 if (panelInput != null) { panelInput.requestFocus(); }
             });
         }, "jawn-companion-panel-ask").start();
-    }
-
-    private static String panelReplyFromJson(Context context, String raw, String model) {
-        JSONObject json = parseJsonObject(raw);
-        String error = json == null ? "" : json.optString("error", "");
-        JSONObject action = json == null ? null : json.optJSONObject("action");
-        if (action != null) {
-            String verb = action.optString("action", "");
-            String text = action.optString("text", "");
-            if (verb.isEmpty() || "say".equals(verb) || "ask".equals(verb)
-                    || "done".equals(verb)) {
-                if (!text.isEmpty()) { return text; }
-            }
-            else {
-                String body = "action=" + urlEncode(action.toString())
-                    + "&turn=" + urlEncode(json.optString("turn", ""))
-                    + "&app=" + urlEncode(action.optString("app", ""));
-                JSONObject result = parseJsonObject(
-                    managerPost(context, "/manager/help/verb", body));
-                if (result != null) {
-                    String err = result.optString("error", "");
-                    if (!err.isEmpty() || result.optInt("ok", 1) == 0) {
-                        return err.isEmpty() ? T("That command did not run.") : err;
-                    }
-                    String obs = result.optString("observation",
-                        result.optString("speech", "")).trim();
-                    if (!obs.isEmpty()) { return obs; }
-                }
-                if (!text.isEmpty()) { return text; }
-            }
-        }
-        if (!error.isEmpty()) { return error; }
-        if (model.isEmpty()) { return T("No model is selected for the Guide."); }
-        return T("The Guide did not answer.");
     }
 
     private static void openConversation() {

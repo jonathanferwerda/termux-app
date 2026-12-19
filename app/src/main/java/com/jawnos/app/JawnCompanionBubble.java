@@ -68,4 +68,15 @@ public final class JawnCompanionBubble {
     public static boolean isFling(float distancePx, long durationMs, float minPx) {
         return minPx > 0f && distancePx > minPx && durationMs >= 0 && durationMs < 500L;
     }
+
+    /** Whether a native panel's action step ends the turn: held write, proven
+     *  write, a met page expectation, a terminal read, or a finalized intent. */
+    public static boolean panelStop(String verb, boolean hasExpect, boolean ok,
+            boolean changed, boolean staged, boolean verified, boolean terminal,
+            boolean finalIntent) {
+        if (staged || verified) { return true; }
+        if ("page".equals(verb) && hasExpect && ok && changed) { return true; }
+        if (terminal && ok) { return true; }
+        return finalIntent && ok;
+    }
 }

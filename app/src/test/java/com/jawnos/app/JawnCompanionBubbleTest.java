@@ -108,4 +108,23 @@ public class JawnCompanionBubbleTest {
         assertFalse("no threshold never flings",
                 JawnCompanionBubble.isFling(120f, 200L, 0f));
     }
+
+    @Test public void panelStopsOnTerminalOrProvedActions() {
+        assertTrue("staged write stops",
+                JawnCompanionBubble.panelStop("create", false, true, false, true, false, false, false));
+        assertTrue("verified write stops",
+                JawnCompanionBubble.panelStop("app", false, true, false, false, true, false, false));
+        assertTrue("met page expectation stops",
+                JawnCompanionBubble.panelStop("page", true, true, true, false, false, false, false));
+        assertFalse("a page press with no expectation continues",
+                JawnCompanionBubble.panelStop("page", false, true, true, false, false, false, false));
+        assertTrue("a terminal read stops",
+                JawnCompanionBubble.panelStop("weather", false, true, false, false, false, true, false));
+        assertTrue("a final intent stops",
+                JawnCompanionBubble.panelStop("open_app", false, true, false, false, false, false, true));
+        assertFalse("an ordinary step continues",
+                JawnCompanionBubble.panelStop("volume", false, true, false, false, false, false, false));
+        assertFalse("a failed terminal read does not stop as success",
+                JawnCompanionBubble.panelStop("weather", false, false, false, false, false, true, false));
+    }
 }

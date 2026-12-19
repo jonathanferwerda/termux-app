@@ -1,3 +1,12 @@
+## Native Guide panel runs page actions and multi-step loops (build 1529, 2026-12-19)
+
+- **The floating panel matches the WebUI's action loop.** `JawnCompanionOverlay`
+  now runs the six-step `/manager/help/act` loop with the repeat guard, stop
+  rules and friendly/staged/verified/terminal handling. Browser-only actions
+  use the shared page bridge (`/manager/help/page_action`, then poll
+  `/manager/help/page_result`), with `/manager/help/verb` as the server
+  fallback. `JawnCompanionBubble.panelStop` and its test pin the stop rules.
+
 ## The listener ring stands alone and the bubble cross only dismisses (build 1527, 2026-12-19)
 
 - **Double tap starts listening with only the ring.** `startListening()` no
