@@ -1377,8 +1377,12 @@ public class JawnPhoneBridge {
         return null;
     }
 
-    /** The house's pinned leaf, or the platform CA store when none is readable. */
+    /** The house's pinned leaf, or the platform CA store when none is readable.
+     *  Also marks the request as the app's own XHR: the manager's CSRF rule
+     *  admits a cookie-authenticated state change that carries
+     *  X-Requested-With, the same way the WebUI's jQuery calls do. */
     static void trustHouse(HttpURLConnection conn, Context context) {
+        JawnThejawn.markNativeRequest(conn);
         if (!(conn instanceof HttpsURLConnection)) return;
         JawnHouseTls.apply((HttpsURLConnection) conn, context);
     }

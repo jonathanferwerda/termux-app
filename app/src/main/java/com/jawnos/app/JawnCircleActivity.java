@@ -134,6 +134,21 @@ public class JawnCircleActivity extends Activity {
                                     final float[] trail, final String shape) {
         handler.postDelayed(new Runnable() {
             @Override public void run() {
+                android.graphics.Bitmap accessShot =
+                    JawnAccessibilityService.takeAccessibilityScreenshot(
+                        JawnCircleActivity.this);
+                if (accessShot != null) {
+                    if (pendingResult != null) {
+                        JawnCompanionOverlay.lookAtScreenCrop(
+                            JawnCircleActivity.this, accessShot,
+                            minX, minY, maxX, maxY, trail, shape);
+                    } else {
+                        accessShot.recycle();
+                    }
+                    finished = true;
+                    finish();
+                    return;
+                }
                 JawnScreenCapture.capture(JawnCircleActivity.this, new JawnScreenCapture.Callback() {
                     @Override public void onBitmap(android.graphics.Bitmap bitmap) {
                         if (bitmap != null && pendingResult != null) {

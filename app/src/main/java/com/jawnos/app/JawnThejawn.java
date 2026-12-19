@@ -157,11 +157,64 @@ public final class JawnThejawn {
         }
         s = s.toLowerCase(Locale.ROOT);
         if (s.isEmpty() || "null".equals(s)) { return "empty"; }
-        if ("clicked".equals(s) || "already".equals(s) || "no_web".equals(s)
-                || "no_site".equals(s) || "missing".equals(s) || "error".equals(s)) {
+        if ("clicked".equals(s) || "already".equals(s) || "opening".equals(s)
+                || "no_web".equals(s) || "no_site".equals(s) || "missing".equals(s)
+                || "error".equals(s)) {
             return s;
         }
         return "error";
+    }
+
+    /** Mark a native house request as the app's own XHR, so the manager's CSRF
+     *  rule admits a cookie-authenticated POST the same way it admits the
+     *  WebUI's jQuery calls. */
+    public static void markNativeRequest(java.net.HttpURLConnection conn) {
+        if (conn == null) { return; }
+        try {
+            conn.setRequestProperty("X-Requested-With", "XMLHttpRequest");
+        } catch (Throwable ignored) { }
+    }
+
+    /** The look margin around a drawn circle, in pixels, so letters near the
+     *  edge of a phone-case-assisted circle are not cut off. */
+    public static float circlePadPx(float density) {
+        float d = density > 0f ? density : 1f;
+        return 18f * d;
+    }
+
+    /** Expand a screen box by pad pixels, keeping min/max ordered. */
+    public static float[] padBox(float minX, float minY, float maxX, float maxY,
+            float pad) {
+        if (minX > maxX) { float t = minX; minX = maxX; maxX = t; }
+        if (minY > maxY) { float t = minY; minY = maxY; maxY = t; }
+        float p = pad > 0f ? pad : 0f;
+        return new float[]{ minX - p, minY - p, maxX + p, maxY + p };
+    }
+
+    /** Dilate a trail polygon about its box centre by pad pixels, so the black
+     *  mask around the shape also leaves a margin for cut-off letters. */
+    public static float[] padTrail(float[] trail, float minX, float minY,
+            float maxX, float maxY, float pad) {
+        if (trail == null || trail.length < 2) { return trail; }
+        if (minX > maxX) { float t = minX; minX = maxX; maxX = t; }
+        if (minY > maxY) { float t = minY; minY = maxY; maxY = t; }
+        float p = pad > 0f ? pad : 0f;
+        float[] out = new float[trail.length];
+        float w = maxX - minX;
+        float h = maxY - minY;
+        if (p <= 0f || w < 1f || h < 1f) {
+            System.arraycopy(trail, 0, out, 0, trail.length);
+            return out;
+        }
+        float cx = (minX + maxX) / 2f;
+        float cy = (minY + maxY) / 2f;
+        float sx = (w + 2f * p) / w;
+        float sy = (h + 2f * p) / h;
+        for (int i = 0; i + 1 < trail.length; i += 2) {
+            out[i] = cx + (trail[i] - cx) * sx;
+            out[i + 1] = cy + (trail[i + 1] - cy) * sy;
+        }
+        return out;
     }
 
     /** True when the Web window's measure toggle was started or was already on. */

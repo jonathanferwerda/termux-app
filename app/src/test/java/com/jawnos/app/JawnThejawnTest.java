@@ -104,6 +104,42 @@ public class JawnThejawnTest {
         assertFalse(JawnThejawn.webMeasureOpened(""));
     }
 
+    @Test public void circlePaddingWidensTheBoxAndTrail() {
+        float[] box = JawnThejawn.padBox(100f, 200f, 300f, 400f, 20f);
+        assertEquals(80f, box[0], 0.01f);
+        assertEquals(180f, box[1], 0.01f);
+        assertEquals(320f, box[2], 0.01f);
+        assertEquals(420f, box[3], 0.01f);
+        float[] swapped = JawnThejawn.padBox(300f, 400f, 100f, 200f, 0f);
+        assertEquals(100f, swapped[0], 0.01f);
+        assertEquals(200f, swapped[1], 0.01f);
+        assertEquals(300f, swapped[2], 0.01f);
+        assertEquals(400f, swapped[3], 0.01f);
+        assertEquals(18f, JawnThejawn.circlePadPx(1f), 0.01f);
+        assertEquals(54f, JawnThejawn.circlePadPx(3f), 0.01f);
+        assertEquals(18f, JawnThejawn.circlePadPx(0f), 0.01f);
+
+        float[] trail = { 100f, 200f, 300f, 400f };
+        float[] out = JawnThejawn.padTrail(trail, 100f, 200f, 300f, 400f, 20f);
+        assertEquals(80f, out[0], 0.01f);
+        assertEquals(180f, out[1], 0.01f);
+        assertEquals(320f, out[2], 0.01f);
+        assertEquals(420f, out[3], 0.01f);
+        assertEquals(100f, trail[0], 0.01f);
+    }
+
+    @Test public void nativeRequestsAreMarkedAsXhr() throws Exception {
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
+            new java.net.URL("https://127.0.0.1:1/").openConnection();
+        JawnThejawn.markNativeRequest(conn);
+        assertEquals("XMLHttpRequest", conn.getRequestProperty("X-Requested-With"));
+    }
+
+    @Test public void webMeasureStatusAcceptsOpening() {
+        assertEquals("opening", JawnThejawn.webMeasureStatus("\"opening\""));
+        assertFalse(JawnThejawn.webMeasureOpened("opening"));
+    }
+
     @Test public void truncateCapsText() {
         assertEquals("abcde", JawnThejawn.truncate("abcdefgh", 5));
         assertEquals("abc", JawnThejawn.truncate("abc", 8));

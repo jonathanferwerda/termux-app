@@ -1,4 +1,24 @@
 
+## Circle-to-look works over other apps; accessibility screenshots and CSRF (build 1524, 2026-12-19)
+
+- **Overlay requests carry the CSRF mark.** The native house HTTP helper now
+  sends `X-Requested-With: XMLHttpRequest`, so cookie-authenticated POSTs from
+  the floating Jawn (circle look/read/translate/detect, context, bubble ack,
+  and the rest of the phone bridges) are no longer refused as CSRF before the
+  route runs.
+- **Accessibility reads the app beneath the overlay.** Circle text and the
+  tap context walk the application windows top-down and skip the overlay
+  windows, so a circle drawn with the circle Activity or the floating face
+  finds the page's text instead of the overlay's own empty tree. The region
+  box is widened by an 18 dp margin and the image mask is dilated to match, so
+  letters at the edge of a phone-case-assisted circle are not cut off.
+- **Accessibility screenshot first.** When no text is found, circle-to-look
+  takes the frame through `AccessibilityService.takeScreenshot` (API 30+) and
+  crops/masks it on the device, avoiding the share-screen prompt and working
+  while the manager page is not on screen; MediaProjection remains the
+  fallback. A new Web window can also be opened from the context site URL when
+  Use data as a measure is tapped with no Web window open.
+
 ## The phone brings the WebView forward to open the real web measure picker (build 1523, 2026-12-19)
 
 - **Web measure no longer depends on the manager page already being on screen.**

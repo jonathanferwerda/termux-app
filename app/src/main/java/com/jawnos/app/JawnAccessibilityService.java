@@ -756,7 +756,7 @@ public class JawnAccessibilityService extends AccessibilityService {
             AccessibilityNodeInfo root = null;
             boolean blocked = false;
             try {
-                root = svc.getRootInActiveWindow();
+                root = topApplicationRoot(svc, cfg);
                 if (root == null) {
                     out.put("error", "no_active_window");
                     out.put("package", "");
@@ -1064,11 +1064,53 @@ public class JawnAccessibilityService extends AccessibilityService {
         return null;
     }
 
+    /** The topmost application window's root, skipping overlays (the bubble,
+     *  the face, the keyboard) so context reads the app the person is in. */
+    private static AccessibilityNodeInfo topApplicationRoot(
+            JawnAccessibilityService svc, JSONObject cfg) {
+        try {
+            List<AccessibilityWindowInfo> wins = svc.getWindows();
+            if (wins != null && !wins.isEmpty()) {
+                List<AccessibilityWindowInfo> sorted = new ArrayList<>(wins);
+                Collections.sort(sorted, new Comparator<AccessibilityWindowInfo>() {
+                    @Override public int compare(AccessibilityWindowInfo a,
+                            AccessibilityWindowInfo b) {
+                        int la = 0, lb = 0;
+                        try { la = a.getLayer(); } catch (Throwable ignored) {}
+                        try { lb = b.getLayer(); } catch (Throwable ignored) {}
+                        return Integer.compare(lb, la);
+                    }
+                });
+                for (AccessibilityWindowInfo w : sorted) {
+                    if (w == null) continue;
+                    int type = 0;
+                    try { type = w.getType(); } catch (Throwable ignored) {}
+                    if (type != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                    AccessibilityNodeInfo r = null;
+                    try { r = w.getRoot(); } catch (Throwable ignored) {}
+                    if (r == null) continue;
+                    String pkg = str(r.getPackageName());
+                    if (pkg.isEmpty() || isBlockedPackage(cfg, pkg)) {
+                        try { r.recycle(); } catch (Throwable ignored) {}
+                        continue;
+                    }
+                    return r;
+                }
+            }
+        } catch (Throwable ignored) {}
+        try { return svc.getRootInActiveWindow(); }
+        catch (Throwable ignored) { return null; }
+    }
+
     /**
-     * Text in nodes whose screen bounds intersect the given raw screen box.
+     * Text in nodes whose screen bounds intersect the given raw screen box,
+     * widened by the look margin so a word at the edge is not cut off. The
+     * windows are walked top-down for the first application window with text:
+     * the circle Activity or companion overlay may be the active window, but
+     * the words belong to the app beneath it.
      * Returns "" when the service is disconnected, config disabled/paused,
-     * the active package is blocked, the tree is unavailable, or nothing
-     * survives redaction (so callers fall back to their screenshot path).
+     * the package is blocked, the tree is unavailable, or nothing survives
+     * redaction (so callers fall back to their screenshot path).
      * Never logs text; respects redact_fields for password/editable nodes.
      */
     public static String regionText(Context context, float minX, float minY,
@@ -1081,40 +1123,80 @@ public class JawnAccessibilityService extends AccessibilityService {
             if (!cfg.optBoolean("enabled", true)) return "";
             if (cfg.optBoolean("paused", false)) return "";
             boolean redactFields = cfg.optBoolean("redact_fields", true);
-            float x1 = Math.min(minX, maxX);
-            float x2 = Math.max(minX, maxX);
-            float y1 = Math.min(minY, maxY);
-            float y2 = Math.max(minY, maxY);
-            AccessibilityNodeInfo root = null;
+            float density = 1f;
+            try { density = context.getResources().getDisplayMetrics().density; }
+            catch (Throwable ignored) {}
+            float[] box = JawnThejawn.padBox(minX, minY, maxX, maxY,
+                JawnThejawn.circlePadPx(density));
+            float x1 = box[0], y1 = box[1], x2 = box[2], y2 = box[3];
+            LinkedHashSet<String> lines = new LinkedHashSet<>();
+            boolean found = false;
             try {
-                root = svc.getRootInActiveWindow();
-                if (root == null) return "";
-                String rootPkg = str(root.getPackageName());
-                if (isBlockedPackage(cfg, rootPkg)) return "";
-                LinkedHashSet<String> lines = new LinkedHashSet<>();
-                collectRegionText(root, 0, x1, y1, x2, y2, redactFields, lines,
-                    new int[]{0});
-                if (lines.isEmpty()) return "";
-                StringBuilder sb = new StringBuilder();
-                for (String line : lines) {
-                    if (line == null || line.isEmpty()) continue;
-                    if (sb.length() >= REGION_TEXT_CAP) break;
-                    int sep = sb.length() > 0 ? 1 : 0;
-                    int room = REGION_TEXT_CAP - sb.length() - sep;
-                    if (room <= 0) break;
-                    if (sep == 1) sb.append('\n');
-                    if (line.length() > room) {
-                        sb.append(line, 0, room);
-                        break;
+                List<AccessibilityWindowInfo> wins = svc.getWindows();
+                if (wins != null && !wins.isEmpty()) {
+                    List<AccessibilityWindowInfo> sorted = new ArrayList<>(wins);
+                    Collections.sort(sorted, new Comparator<AccessibilityWindowInfo>() {
+                        @Override public int compare(AccessibilityWindowInfo a,
+                                AccessibilityWindowInfo b) {
+                            int la = 0, lb = 0;
+                            try { la = a.getLayer(); } catch (Throwable ignored) {}
+                            try { lb = b.getLayer(); } catch (Throwable ignored) {}
+                            return Integer.compare(lb, la);
+                        }
+                    });
+                    for (AccessibilityWindowInfo w : sorted) {
+                        if (w == null || found) continue;
+                        int type = 0;
+                        try { type = w.getType(); } catch (Throwable ignored) {}
+                        if (type != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                        AccessibilityNodeInfo r = null;
+                        try { r = w.getRoot(); } catch (Throwable ignored) {}
+                        if (r == null) continue;
+                        try {
+                            String rootPkg = str(r.getPackageName());
+                            if (rootPkg.isEmpty() || isBlockedPackage(cfg, rootPkg)) continue;
+                            collectRegionText(r, 0, x1, y1, x2, y2, redactFields,
+                                lines, new int[]{0});
+                            if (!lines.isEmpty()) found = true;
+                        } finally {
+                            try { r.recycle(); } catch (Throwable ignored) {}
+                        }
                     }
-                    sb.append(line);
                 }
-                return sb.toString().trim();
-            } finally {
-                if (root != null) {
-                    try { root.recycle(); } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {}
+            if (!found) {
+                AccessibilityNodeInfo root = null;
+                try {
+                    root = svc.getRootInActiveWindow();
+                    if (root != null) {
+                        String rootPkg = str(root.getPackageName());
+                        if (!rootPkg.isEmpty() && !isBlockedPackage(cfg, rootPkg)) {
+                            collectRegionText(root, 0, x1, y1, x2, y2, redactFields,
+                                lines, new int[]{0});
+                        }
+                    }
+                } finally {
+                    if (root != null) {
+                        try { root.recycle(); } catch (Throwable ignored) {}
+                    }
                 }
             }
+            if (lines.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            for (String line : lines) {
+                if (line == null || line.isEmpty()) continue;
+                if (sb.length() >= REGION_TEXT_CAP) break;
+                int sep = sb.length() > 0 ? 1 : 0;
+                int room = REGION_TEXT_CAP - sb.length() - sep;
+                if (room <= 0) break;
+                if (sep == 1) sb.append('\n');
+                if (line.length() > room) {
+                    sb.append(line, 0, room);
+                    break;
+                }
+                sb.append(line);
+            }
+            return sb.toString().trim();
         } catch (Throwable ignored) {
             return "";
         }
@@ -1592,10 +1674,24 @@ public class JawnAccessibilityService extends AccessibilityService {
 
     // --- screenshot (API 30+) ------------------------------------------------
 
-    private static String takeScreenshotB64(final JawnAccessibilityService svc) throws Exception {
+    /** A full-screen frame through the accessibility service (API 30+), or
+     *  null when the service is off or the capture is refused. Caller owns the
+     *  returned software bitmap. */
+    public static Bitmap takeAccessibilityScreenshot(Context context) {
+        JawnAccessibilityService svc = instance;
+        if (svc == null || !svc.connected) return null;
+        if (Build.VERSION.SDK_INT < 30) return null;
+        try {
+            return captureScreenshotBitmap(svc);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Bitmap captureScreenshotBitmap(final JawnAccessibilityService svc) throws Exception {
         if (Build.VERSION.SDK_INT < 30) throw new IllegalStateException("screenshot_requires_android_11");
         final CountDownLatch latch = new CountDownLatch(1);
-        final String[] b64 = new String[1];
+        final Bitmap[] shot = new Bitmap[1];
         final String[] error = new String[1];
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
@@ -1611,15 +1707,7 @@ public class JawnAccessibilityService extends AccessibilityService {
                             if (wrapped == null) throw new IllegalStateException("screenshot_bitmap_failed");
                             Bitmap soft = wrapped.copy(Bitmap.Config.ARGB_8888, false);
                             if (soft == null) throw new IllegalStateException("screenshot_copy_failed");
-                            try {
-                                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                                if (!soft.compress(Bitmap.CompressFormat.JPEG, 80, out)) {
-                                    throw new IllegalStateException("screenshot_compress_failed");
-                                }
-                                b64[0] = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
-                            } finally {
-                                try { soft.recycle(); } catch (Throwable ignored) {}
-                            }
+                            shot[0] = soft;
                         } catch (Throwable t) {
                             error[0] = safeMessage(t);
                         } finally {
@@ -1646,12 +1734,25 @@ public class JawnAccessibilityService extends AccessibilityService {
                 throw ie;
             }
             if (!done) throw new IllegalStateException("screenshot_timeout");
-            if (b64[0] == null) {
+            if (shot[0] == null) {
                 throw new IllegalStateException(error[0] != null ? error[0] : "screenshot_failed");
             }
-            return b64[0];
+            return shot[0];
         } finally {
             try { executor.shutdownNow(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static String takeScreenshotB64(final JawnAccessibilityService svc) throws Exception {
+        Bitmap soft = captureScreenshotBitmap(svc);
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            if (!soft.compress(Bitmap.CompressFormat.JPEG, 80, out)) {
+                throw new IllegalStateException("screenshot_compress_failed");
+            }
+            return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+        } finally {
+            try { soft.recycle(); } catch (Throwable ignored) {}
         }
     }
 }

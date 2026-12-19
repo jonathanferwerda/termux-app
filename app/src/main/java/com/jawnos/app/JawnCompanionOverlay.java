@@ -388,6 +388,9 @@ public final class JawnCompanionOverlay {
     private static volatile boolean pendingConverse;
     private static volatile boolean pendingWebMeasure;
     private static volatile int webMeasureToken;
+    private static volatile String pendingWebMeasureUrl = "";
+    private static volatile String pendingWebMeasureApp = "";
+    private static volatile String pendingWebMeasureTitle = "";
 
     // The server bubble row (/manager/thejawn/bubble), the WebUI/GTK parity:
     // baseline-at-load stays down, an arrival after load pops unsolicited for
@@ -1502,15 +1505,33 @@ public final class JawnCompanionOverlay {
                     } catch (Throwable ignored) { }
                 }
             }, 350);
-            int x = Math.max(0, Math.min(bmp.getWidth() - 1, Math.round(minX - managerOriginX)));
-            int y = Math.max(0, Math.min(bmp.getHeight() - 1, Math.round(minY - managerOriginY)));
-            int w = Math.max(1, Math.min(bmp.getWidth() - x, Math.round(maxX - minX)));
-            int h = Math.max(1, Math.min(bmp.getHeight() - y, Math.round(maxY - minY)));
+            float density = 1f;
+            try { density = app != null ? app.getResources().getDisplayMetrics().density : 1f; }
+            catch (Throwable ignored) {}
+            float pad = JawnThejawn.circlePadPx(density);
+            float[] box = JawnThejawn.padBox(minX, minY, maxX, maxY, pad);
+            int x = Math.max(0, Math.min(bmp.getWidth() - 1,
+                Math.round(box[0] - managerOriginX)));
+            int y = Math.max(0, Math.min(bmp.getHeight() - 1,
+                Math.round(box[1] - managerOriginY)));
+            int right = Math.max(x + 1, Math.min(bmp.getWidth(),
+                Math.round(box[2] - managerOriginX)));
+            int bottom = Math.max(y + 1, Math.min(bmp.getHeight(),
+                Math.round(box[3] - managerOriginY)));
+            int w = Math.max(1, right - x);
+            int h = Math.max(1, bottom - y);
             Bitmap crop = Bitmap.createBitmap(bmp, x, y, w, h);
             /* Black out everything outside the drawn outline: the path is
                the full crop rect plus the trail polygon, filled even-odd,
                so only the inside of the shape the person drew survives. */
             if (trail != null && trail.size() >= 3) {
+                float[] flat = new float[trail.size() * 2];
+                for (int i = 0; i < trail.size(); i++) {
+                    flat[i * 2] = trail.get(i)[0];
+                    flat[i * 2 + 1] = trail.get(i)[1];
+                }
+                float[] paddedTrail = JawnThejawn.padTrail(flat, minX, minY,
+                    maxX, maxY, pad);
                 Bitmap mutable = crop.copy(Bitmap.Config.ARGB_8888, true);
                 if (mutable != null && mutable != crop) {
                     crop.recycle();
@@ -1522,9 +1543,9 @@ public final class JawnCompanionOverlay {
                 maskPath.addRect(0, 0, crop.getWidth(), crop.getHeight(),
                     Path.Direction.CW);
                 Path outline = new Path();
-                for (int i = 0; i < trail.size(); i++) {
-                    float px = trail.get(i)[0] - managerOriginX - x;
-                    float py = trail.get(i)[1] - managerOriginY - y;
+                for (int i = 0; i + 1 < paddedTrail.length; i += 2) {
+                    float px = paddedTrail[i] - managerOriginX - x;
+                    float py = paddedTrail[i + 1] - managerOriginY - y;
                     if (i == 0) { outline.moveTo(px, py); }
                     else { outline.lineTo(px, py); }
                 }
@@ -1787,13 +1808,22 @@ public final class JawnCompanionOverlay {
         try {
             app = context.getApplicationContext();
             show(context);
-            int x = Math.max(0, Math.min(full.getWidth() - 1, Math.round(minX)));
-            int y = Math.max(0, Math.min(full.getHeight() - 1, Math.round(minY)));
-            int w = Math.max(1, Math.min(full.getWidth() - x, Math.round(maxX - minX)));
-            int h = Math.max(1, Math.min(full.getHeight() - y, Math.round(maxY - minY)));
+            float density = 1f;
+            try { density = context.getResources().getDisplayMetrics().density; }
+            catch (Throwable ignored) {}
+            float pad = JawnThejawn.circlePadPx(density);
+            float[] box = JawnThejawn.padBox(minX, minY, maxX, maxY, pad);
+            int x = Math.max(0, Math.min(full.getWidth() - 1, Math.round(box[0])));
+            int y = Math.max(0, Math.min(full.getHeight() - 1, Math.round(box[1])));
+            int right = Math.max(x + 1, Math.min(full.getWidth(), Math.round(box[2])));
+            int bottom = Math.max(y + 1, Math.min(full.getHeight(), Math.round(box[3])));
+            int w = Math.max(1, right - x);
+            int h = Math.max(1, bottom - y);
+            float[] paddedTrail = JawnThejawn.padTrail(trailFlat, minX, minY,
+                maxX, maxY, pad);
             Bitmap crop = Bitmap.createBitmap(full, x, y, w, h);
             full.recycle();
-            if (trailFlat != null && trailFlat.length >= 6) {
+            if (paddedTrail != null && paddedTrail.length >= 6) {
                 Bitmap mutable = crop.copy(Bitmap.Config.ARGB_8888, true);
                 if (mutable != null && mutable != crop) { crop.recycle(); crop = mutable; }
                 Canvas mc = new Canvas(crop);
@@ -1802,9 +1832,9 @@ public final class JawnCompanionOverlay {
                 maskPath.addRect(0, 0, crop.getWidth(), crop.getHeight(),
                     Path.Direction.CW);
                 Path outline = new Path();
-                for (int i = 0; i + 1 < trailFlat.length; i += 2) {
-                    float px = trailFlat[i] - x;
-                    float py = trailFlat[i + 1] - y;
+                for (int i = 0; i + 1 < paddedTrail.length; i += 2) {
+                    float px = paddedTrail[i] - x;
+                    float py = paddedTrail[i + 1] - y;
                     if (i == 0) { outline.moveTo(px, py); } else { outline.lineTo(px, py); }
                 }
                 outline.close();
@@ -1841,6 +1871,21 @@ public final class JawnCompanionOverlay {
                     if (region != null && !region.isEmpty()) {
                         if (postLookText(app, region, shape)) { return; }
                     }
+                    // Prefer the accessibility service's own screenshot: it
+                    // needs no share-screen consent and works over any app.
+                    // If the service is off or Android refuses, fall through.
+                    float[] flat = new float[trail.size() * 2];
+                    for (int i = 0; i < trail.size(); i++) {
+                        flat[i * 2] = trail.get(i)[0];
+                        flat[i * 2 + 1] = trail.get(i)[1];
+                    }
+                    Bitmap accessShot = JawnAccessibilityService
+                        .takeAccessibilityScreenshot(app);
+                    if (accessShot != null) {
+                        lookAtScreenCrop(app, accessShot, minX, minY, maxX, maxY,
+                            flat, shape);
+                        return;
+                    }
                     // The WebView snapshot is only honest while the manager
                     // page is actually on screen. Circled from another app
                     // (the overlay floats there too), page.draw() would
@@ -1856,11 +1901,6 @@ public final class JawnCompanionOverlay {
                                 if (!(ctx instanceof android.app.Activity)) {
                                     showCapturedFailure(app, T("I could not look at that just now."));
                                     return;
-                                }
-                                float[] flat = new float[trail.size() * 2];
-                                for (int i = 0; i < trail.size(); i++) {
-                                    flat[i * 2] = trail.get(i)[0];
-                                    flat[i * 2 + 1] = trail.get(i)[1];
                                 }
                                 JawnScreenCapture.capture((android.app.Activity) ctx,
                                     new JawnScreenCapture.Callback() {
@@ -2539,7 +2579,7 @@ public final class JawnCompanionOverlay {
     private static void runContextAction(final JSONObject action) {
         if (action == null) { return; }
         String op = action.optString("op", action.optString("id", ""));
-        if ("web_measure".equals(op)) { handleWebMeasure(); return; }
+        if ("web_measure".equals(op)) { handleWebMeasure(action); return; }
         if ("web_save".equals(op)) {
             String text = action.optString("text", "");
             if (text.trim().isEmpty()) { text = bubbleContextSelection; }
@@ -2619,9 +2659,15 @@ public final class JawnCompanionOverlay {
         return T("Saved.");
     }
 
-    private static void handleWebMeasure() {
+    private static void handleWebMeasure(JSONObject action) {
         final Context context = app;
         if (context == null) { return; }
+        String url = action == null ? "" : action.optString("url", "");
+        String appKey = action == null ? "" : action.optString("app", "");
+        String title = action == null ? "" : action.optString("title", "");
+        pendingWebMeasureUrl = url == null ? "" : url.trim();
+        pendingWebMeasureApp = appKey == null ? "" : appKey.trim();
+        pendingWebMeasureTitle = title == null ? "" : title.trim();
         WebView page = managerPage;
         boolean onScreen = false;
         try {
@@ -2639,7 +2685,8 @@ public final class JawnCompanionOverlay {
            then call webMeasureIfPending(), which runs the page's own opener. */
         pendingWebMeasure = true;
         int token = ++webMeasureToken;
-        showContextResult(T("Opening the website\u2026"));
+        showContextResult(pendingWebMeasureUrl.isEmpty()
+            ? T("Opening the website\u2026") : T("Opening the website\u2026"));
         String current = null;
         try { current = page == null ? null : page.getUrl(); } catch (Throwable ignored) { }
         try {
@@ -2671,14 +2718,33 @@ public final class JawnCompanionOverlay {
     private static void runWebMeasureJs(final WebView page, final int attempt,
             final int token) {
         if (!pendingWebMeasure || page == null || token != webMeasureToken) { return; }
+        String site = "{}";
+        try {
+            JSONObject opts = new JSONObject();
+            if (pendingWebMeasureUrl != null && !pendingWebMeasureUrl.isEmpty()) {
+                opts.put("url", pendingWebMeasureUrl);
+            }
+            if (pendingWebMeasureApp != null && !pendingWebMeasureApp.isEmpty()) {
+                opts.put("app", pendingWebMeasureApp);
+            }
+            if (pendingWebMeasureTitle != null && !pendingWebMeasureTitle.isEmpty()) {
+                opts.put("title", pendingWebMeasureTitle);
+            }
+            site = opts.toString();
+        } catch (Throwable ignored) { }
         String js = "(function(){try{"
             + "return (typeof window.jawnosWebMeasureOpen==='function')"
-            + "?window.jawnosWebMeasureOpen():'missing';"
+            + "?window.jawnosWebMeasureOpen(" + site + "):'missing';"
             + "}catch(e){return 'error';}})()";
         try {
             page.evaluateJavascript(js, value -> {
                 if (!pendingWebMeasure || token != webMeasureToken) { return; }
                 String status = JawnThejawn.webMeasureStatus(value);
+                if ("opening".equals(status) && attempt < 20) {
+                    page.postDelayed(
+                        () -> runWebMeasureJs(page, attempt + 1, token), 700);
+                    return;
+                }
                 if (("missing".equals(status) || "empty".equals(status))
                         && attempt < 8) {
                     page.postDelayed(
@@ -2688,7 +2754,9 @@ public final class JawnCompanionOverlay {
                 pendingWebMeasure = false;
                 final String message = JawnThejawn.webMeasureOpened(status)
                     ? T("Choose the value to measure on the page.")
-                    : T("Open a website in Web to use its data as a measure.");
+                    : ("opening".equals(status)
+                        ? T("Opening the website\u2026")
+                        : T("Open a website in Web to use its data as a measure."));
                 ui.post(() -> {
                     if (bubble != null && bubbleContextActive && !bubbleCaptureActive
                             && !bubbleUnsolicited) {
@@ -5454,6 +5522,10 @@ public final class JawnCompanionOverlay {
             conn.setConnectTimeout(3000);
             conn.setReadTimeout(Math.max(3000, timeoutMs));
             conn.setRequestProperty("Accept", "application/json");
+            /* The manager admits a native cookie-authenticated POST that is
+               marked as the app's own XHR; without this every overlay POST is
+               refused as CSRF before the route runs. */
+            JawnThejawn.markNativeRequest(conn);
             String cookie = JawnPhoneBridge.presidentCookie(context, origin, port);
             if (cookie != null && !cookie.isEmpty()) {
                 conn.setRequestProperty("Cookie", cookie);
