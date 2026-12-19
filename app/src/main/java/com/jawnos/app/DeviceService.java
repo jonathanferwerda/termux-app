@@ -3705,8 +3705,10 @@ public class DeviceService extends Service {
         return result;
     }
 
-    /** The last N inbound MMS in a shape the house can file: the text part and
-     *  each media part, base64, capped so a big photo cannot stall the bridge.
+    /** The last N MMS in a shape the house can file: the text part and each
+     *  media part, base64, capped so a big photo cannot stall the bridge. Both
+     *  the inbox and the sent box are read - a picture sent through another
+     *  messaging app while JawnOS is not the default sits in the sent box.
      *  With since/after_id it returns only rows after that cursor, oldest first
      *  (the provider's DATE is whole seconds here, so the row id breaks a tie). */
     private JSONObject mmsList(JSONObject args) throws Exception {
@@ -3716,18 +3718,23 @@ public class DeviceService extends Service {
         ContentResolver resolver = getContentResolver();
         JSONArray messages = new JSONArray();
         String[] columns = {
-            Telephony.Mms._ID, Telephony.Mms.THREAD_ID, Telephony.Mms.DATE
+            Telephony.Mms._ID, Telephony.Mms.THREAD_ID, Telephony.Mms.DATE,
+            Telephony.Mms.MESSAGE_BOX
         };
-        String selection = Telephony.Mms.MESSAGE_BOX + " = ?";
-        String[] selectionArgs = { String.valueOf(Telephony.Mms.MESSAGE_BOX_INBOX) };
+        String selection = Telephony.Mms.MESSAGE_BOX + " IN (?, ?)";
+        String[] selectionArgs = {
+            String.valueOf(Telephony.Mms.MESSAGE_BOX_INBOX),
+            String.valueOf(Telephony.Mms.MESSAGE_BOX_SENT)
+        };
         String sortOrder = Telephony.Mms.DATE + " DESC";
         if (since >= 0) {
             long sinceSec = since / 1000L;
-            selection = "(" + Telephony.Mms.MESSAGE_BOX + " = ?) AND ("
+            selection = "(" + Telephony.Mms.MESSAGE_BOX + " IN (?, ?)) AND ("
                     + Telephony.Mms.DATE + " > ? OR ("
                     + Telephony.Mms.DATE + " = ? AND " + Telephony.Mms._ID + " > ?))";
             selectionArgs = new String[] {
                 String.valueOf(Telephony.Mms.MESSAGE_BOX_INBOX),
+                String.valueOf(Telephony.Mms.MESSAGE_BOX_SENT),
                 String.valueOf(sinceSec), String.valueOf(sinceSec), String.valueOf(afterId)
             };
             sortOrder = Telephony.Mms.DATE + " ASC, " + Telephony.Mms._ID + " ASC";
@@ -3739,16 +3746,18 @@ public class DeviceService extends Service {
                     long id = cursor.getLong(0);
                     long thread = cursor.getLong(1);
                     long date = cursor.getLong(2) * 1000L;
+                    int box = cursor.getInt(3);
                     StringBuilder body = new StringBuilder();
                     JSONArray parts = mmsParts(resolver, id, body);
                     JSONObject message = new JSONObject();
-                    // every address on the PDU: the sender names the thread the
-                    // house draws today, the rest are the people it was sent to
+                    // every address on the PDU: the sender names an inbound thread,
+                    // the recipient names a sent one, and the rest are the group
                     JSONArray recipients = mmsAddresses(resolver, id);
                     message.put("id", id);
                     message.put("thread", thread);
                     message.put("received", date);
-                    message.put("number", mmsFrom(recipients));
+                    message.put("number", JawnMms.peerNumber(box, mmsFrom(recipients), mmsTo(recipients)));
+                    message.put("type", JawnMms.direction(box));
                     message.put("recipients", recipients);
                     message.put("body", body.toString());
                     message.put("parts", parts);
@@ -3790,6 +3799,15 @@ public class DeviceService extends Service {
         for (int i = 0; i < addresses.length(); i++) {
             JSONObject entry = addresses.optJSONObject(i);
             if (entry != null && entry.optInt("type") == 137) return entry.optString("number", "");
+        }
+        return "";
+    }
+
+    /** The first MMS recipient: the peer a sent picture message names. */
+    private String mmsTo(JSONArray addresses) {
+        for (int i = 0; i < addresses.length(); i++) {
+            JSONObject entry = addresses.optJSONObject(i);
+            if (entry != null && entry.optInt("type") == 151) return entry.optString("number", "");
         }
         return "";
     }

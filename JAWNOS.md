@@ -1796,3 +1796,15 @@ Dependencies added: `androidx.health.connect:connect-client:1.1.0`, `org.jetbrai
   oldest first; the house keeps `sms_read_cursor` / `mms_read_cursor` in its
   mail settings (seeded from the newest filed row on first use) and pages until
   it has caught up. The SMS row now carries its provider `id` too.
+
+## Deltas round X+43 (sent picture messages when another app holds the SMS role)
+
+- **The bridge reads the sent MMS box too.** Android keeps a picture message
+  sent through another messaging app in the shared provider's sent box
+  (`MESSAGE_BOX_SENT`), which `mms.list` had excluded by filtering to the
+  inbox. It now reads both boxes, adds a `type` (`inbox`/`sent`) to each row,
+  and names the recipient (TO) for a sent copy instead of the sender (FROM).
+  `JawnMms` holds that choice as a pure helper covered by `JawnMmsTest`. The
+  house files a sent row as `status=sent`, signed by the house author, without
+  the new-mail arrival or read-aloud, so a picture sent via the stock app joins
+  the conversation as the house's own copy.
