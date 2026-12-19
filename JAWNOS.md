@@ -1,3 +1,12 @@
+## The phone drops the listening chimes (build 1533, 2026-12-19)
+
+- **No chime into the open microphone.** The phone's listening claim and
+  release stay, but the wake/done chime is gone: `JawnChime` is removed and
+  `JawnCompanionOverlay` no longer plays it on a double-tap, wake-word grant or
+  stop. A tone through the phone's own speaker landed in the microphone it was
+  opening and masked the first command. The watch and deck keep their
+  (now softer) two-note chime.
+
 ## The phone claims the listening room and plays the wake/done chimes (build 1530, 2026-12-19)
 
 - **The phone is a listener in the house's voice arbitration.** Double-tap

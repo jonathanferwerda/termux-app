@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# tests-for: app/src/main/java/com/jawnos/app/JawnCompanionOverlay.java app/src/main/java/com/jawnos/app/JawnChime.java app/src/main/java/com/jawnos/app/JawnWakeWord.java app/src/main/java/com/jawnos/app/JawnWakeService.java app/src/main/java/com/jawnos/app/JawnWakeReceiver.java app/src/main/cpp/JawnWakeWordJni.cpp app/src/main/cpp/CMakeLists.txt app/src/main/AndroidManifest.xml app/build.gradle
+# tests-for: app/src/main/java/com/jawnos/app/JawnCompanionOverlay.java app/src/main/java/com/jawnos/app/JawnWakeWord.java app/src/main/java/com/jawnos/app/JawnWakeService.java app/src/main/java/com/jawnos/app/JawnWakeReceiver.java app/src/main/cpp/JawnWakeWordJni.cpp app/src/main/cpp/CMakeLists.txt app/src/main/AndroidManifest.xml app/build.gradle
 # covers:    the phone overlay's listening rules stay ring-only: a double tap
 #            toggles the mic and puts any open bubble away without opening
 #            one, and the bubble's cross dismisses the bubble without
@@ -45,25 +45,21 @@ like($tap, qr/if \(now - lastTapAt < 320\)[\s\S]*?hideBubble\(\);[\s\S]*?stopNat
 	'the double tap puts the bubble away and toggles listening');
 
 # The phone is a listener in the house's voice arbitration too: double-tap
-# listening claims the room, releases it on stop, and plays the same two-tone
-# chime the watch and deck use.
-like($overlay, qr/JawnChime\.wake\(app\)/, 'starting a listen plays the listening chime');
-like($overlay, qr/JawnChime\.done\(app\)/, 'stopping plays the unlistening chime');
+# listening claims the room and releases it on stop, without a chime into the
+# open microphone.
+unlike($overlay, qr/JawnChime/, 'the phone plays no listening chime');
+ok(!-e "$root/app/src/main/java/com/jawnos/app/JawnChime.java",
+	'the old chime class is gone');
 like($overlay, qr{/manager/sound/wake/claim}, 'the phone posts the claim route');
 like($overlay, qr/&explicit=/, 'the phone claim is an explicit action');
 like($overlay, qr/private static void claimPhone/, 'the claim helper exists');
-like($overlay, qr/phoneListenStart\(\);/, 'a native listen starts the claim/chime');
-like($overlay, qr/phoneListenStop\(\);/, 'a stop releases and chimes');
+like($overlay, qr/phoneListenStart\(\);/, 'a native listen starts the claim');
+like($overlay, qr/phoneListenStop\(\);/, 'a stop releases the room');
 like($overlay, qr{voiceConverse = false;\n\s+phoneListenStop\(\);}, 'bye jawn releases the room');
-my $chime = read_file("$root/app/src/main/java/com/jawnos/app/JawnChime.java");
-like($chime, qr/LOW_HZ = 880\.0/, 'the low tone is A5');
-like($chime, qr/HIGH_HZ = 1319\.0/, 'the high tone is E6');
-like($chime, qr/LOW_MS = 95/, 'the low tone length matches the watch');
-like($chime, qr/HIGH_MS = 65/, 'the high tone length matches the watch');
-like($chime, qr/AudioTrack/, 'the chime plays on Android audio');
 
 # The always-on wake word: the same microWakeWord model as the watch/deck/
-# desktop, a foreground service, and a claim that yields before chiming.
+# desktop, a foreground service, and a claim that yields before opening the
+# microphone.
 like($overlay, qr/&preference=/, 'the phone claim sends its per-device preference');
 like($overlay, qr/if \(!granted\)/, 'a passive wake handles the arbiter yield');
 like($overlay, qr/public static void startFromWakeWord/, 'the wake service can open the listening turn');

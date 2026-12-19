@@ -38,9 +38,9 @@ import java.nio.charset.StandardCharsets;
  * same voice-state.json the desktop listener writes, so the Sound page and the
  * taskbar read one shape. A wake releases the microphone and hands it to the
  * companion overlay ({@link JawnCompanionOverlay#startFromWakeWord}), which
- * claims the room, plays the listening chime on a grant and opens the
- * recognizer. The service pauses while the overlay owns the microphone and
- * re-arms after the listening turn ends.
+ * claims the room on a grant and opens the recognizer. The service pauses
+ * while the overlay owns the microphone and re-arms after the listening turn
+ * ends.
  */
 public class JawnWakeService extends Service {
 

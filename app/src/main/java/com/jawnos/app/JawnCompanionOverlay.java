@@ -308,12 +308,11 @@ public final class JawnCompanionOverlay {
     // A person's own stop must not be reported as "I did not catch that": the
     // recogniser often answers stopListening() with a no-speech error.
     private static boolean voiceStopping;
-    // The phone's listening chime and claim follow the whole listening
-    // session: the first listen arms them, the stop/bye releases them.
-    private static boolean phoneChimeArmed;
+    // The phone's listening claim follows the whole listening session: the
+    // first listen arms it, the stop/bye releases it.
     private static boolean phoneClaimed;
     // The passive wake-word claim carries the model's probability and SNR,
-    // and waits for the arbiter before opening the microphone or chiming.
+    // and waits for the arbiter before opening the microphone.
     private static volatile int phoneWakeConfidence;
     private static volatile int phoneWakeSnr;
     private static volatile boolean voiceFromWakeWord;
@@ -4785,27 +4784,19 @@ public final class JawnCompanionOverlay {
         }, "jawn-claim").start();
     }
 
-    /** The listening chime plays once per listening session, and the claim renews. */
+    /** The phone's listening claim follows the session: the first listen arms it. */
     private static void phoneListenStart() {
         if (app == null) { return; }
         phoneClaimGen++;
-        if (!phoneChimeArmed) {
-            phoneChimeArmed = true;
-            JawnChime.wake(app);
-        }
         phoneClaimed = true;
         claimPhone(true, true, 255, 0, null);
     }
 
-    /** The unlistening chime plays once, and the room's lease is released. */
+    /** The room's lease is released when listening stops. */
     private static void phoneListenStop() {
         if (app == null) { return; }
         phoneClaimGen++;
         voiceFromWakeWord = false;
-        if (phoneChimeArmed) {
-            phoneChimeArmed = false;
-            JawnChime.done(app);
-        }
         if (phoneClaimed) {
             phoneClaimed = false;
             claimPhone(false);
@@ -4893,10 +4884,6 @@ public final class JawnCompanionOverlay {
                         + (holder == null ? "" : holder));
                     if (app != null) { JawnWakeService.resume(app); }
                     return;
-                }
-                if (!phoneChimeArmed) {
-                    phoneChimeArmed = true;
-                    JawnChime.wake(app);
                 }
                 voiceFromWakeWord = false;
                 beginNativeListening();
