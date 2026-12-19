@@ -308,6 +308,10 @@ public final class JawnCompanionOverlay {
     // A person's own stop must not be reported as "I did not catch that": the
     // recogniser often answers stopListening() with a no-speech error.
     private static boolean voiceStopping;
+    // The phone's listening chime and claim follow the whole listening
+    // session: the first listen arms them, the stop/bye releases them.
+    private static boolean phoneChimeArmed;
+    private static boolean phoneClaimed;
 
     // The WebUI companion's palette and metrics (templates/manager.html.ep).
     private static final int COL_PANEL = 0xFF1B1D21;
@@ -4706,6 +4710,64 @@ public final class JawnCompanionOverlay {
                 Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
+    private static String phoneDeviceId() {
+        String id = "";
+        try {
+            id = android.provider.Settings.Secure.getString(
+                app.getContentResolver(), android.provider.Settings.Secure.ANDROID_ID);
+        } catch (Throwable ignored) { }
+        if (id == null) { id = ""; }
+        id = id.replaceAll("[^A-Za-z0-9]", "");
+        if (id.length() > 16) { id = id.substring(0, 16); }
+        return "phone-" + (id.isEmpty() ? "android" : id);
+    }
+
+    /** Tell the house's arbiter this phone owns the microphone (or let it go). */
+    private static void claimPhone(boolean claim) {
+        final Context context = app;
+        if (context == null) { return; }
+        final String device = phoneDeviceId();
+        new Thread(() -> {
+            try {
+                StringBuilder body = new StringBuilder();
+                body.append("action=").append(claim ? "claim" : "release");
+                body.append("&device=").append(urlEncode(device));
+                body.append("&kind=phone");
+                body.append("&explicit=").append(claim ? "1" : "0");
+                body.append("&ui_focused=1");
+                if (claim) {
+                    body.append("&onset_ms=").append(System.currentTimeMillis());
+                    body.append("&confidence=1&snr=0&transport=http");
+                }
+                managerPost(context, "/manager/sound/wake/claim", body.toString());
+            } catch (Throwable ignored) { }
+        }, "jawn-claim").start();
+    }
+
+    /** The listening chime plays once per listening session, and the claim renews. */
+    private static void phoneListenStart() {
+        if (app == null) { return; }
+        if (!phoneChimeArmed) {
+            phoneChimeArmed = true;
+            JawnChime.wake(app);
+        }
+        phoneClaimed = true;
+        claimPhone(true);
+    }
+
+    /** The unlistening chime plays once, and the room's lease is released. */
+    private static void phoneListenStop() {
+        if (app == null) { return; }
+        if (phoneChimeArmed) {
+            phoneChimeArmed = false;
+            JawnChime.done(app);
+        }
+        if (phoneClaimed) {
+            phoneClaimed = false;
+            claimPhone(false);
+        }
+    }
+
     /** A double tap: converse. The ring is the only listening indicator;
      *  no speech bubble opens. The mic reopens after each answer until
      *  the next double tap or "bye jawn". */
@@ -4732,6 +4794,7 @@ public final class JawnCompanionOverlay {
                 + "settings, allow Microphone for JawnOS, then double-tap again.");
             return;
         }
+        phoneListenStart();
         ensureSpeech();
         if (speech == null || !speech.available()) {
             // No Android recogniser: go straight to the local recorder, which
@@ -4764,6 +4827,7 @@ public final class JawnCompanionOverlay {
         WebView page = web;
         if (page == null || recorder == null) {
             voiceRequested = false;
+            phoneListenStop();
             voiceNotice(voiceFailure(why));
             return;
         }
@@ -4779,6 +4843,7 @@ public final class JawnCompanionOverlay {
             if (voiceRequested && !voiceFallback) {
                 voiceRequested = false;
                 voiceListening = false;
+                phoneListenStop();
                 voiceNotice(voiceFailure(why));
             }
         };
@@ -4789,6 +4854,7 @@ public final class JawnCompanionOverlay {
     private static void stopNativeListening() {
         voiceConverse = false;
         voiceStopping = true;
+        phoneListenStop();
         cancelVoiceFallbackTimeout();
         voiceRequested = false;
         voiceListening = false;
@@ -4844,6 +4910,7 @@ public final class JawnCompanionOverlay {
             if (voiceFallback) { return; }
             voiceRequested = false;
             voiceListening = false;
+            if (!voiceConverse) { phoneListenStop(); }
             hideListeningRing();
             updateMicLabel();
             return;
@@ -4869,6 +4936,7 @@ public final class JawnCompanionOverlay {
             }
             voiceRequested = false;
             voiceListening = false;
+            phoneListenStop();
             hideListeningRing();
             updateMicLabel();
             voiceNotice(voiceFailure(detail));
@@ -4909,14 +4977,17 @@ public final class JawnCompanionOverlay {
         String said = text == null ? "" : text.trim();
         if (said.isEmpty()) {
             if (voiceConverse) { startNativeListening(); }
+            else { phoneListenStop(); }
             return;
         }
         if (voiceConverse && said.matches("(?i)^(?:bye|goodbye|good ?night|"
                 + "that's all|that is all|we're done)[,!\\. ]+jawn\\b.*")) {
             voiceConverse = false;
+            phoneListenStop();
             voiceNotice("Alright \u2014 I'll be here.");
             return;
         }
+        if (!voiceConverse) { phoneListenStop(); }
         if (bubble == null) { showBubble(); }
         if (bubble == null || bubbleInput == null) { return; }
         bubbleInput.setText(said);
