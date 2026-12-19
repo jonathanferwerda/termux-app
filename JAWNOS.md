@@ -1,3 +1,16 @@
+## The listener ring stands alone and the bubble cross only dismisses (build 1526, 2026-12-19)
+
+- **Double tap starts listening with only the ring.** `startListening()` no
+  longer opens or repaints the speech bubble: it arms the native recognizer,
+  hides any bubble the person had open, and leaves the pulsing ring and dot as
+  the whole listening indicator. The bubble stays a separate surface.
+- **Closing the bubble leaves the microphone on.** The bubble's cross now only
+  dismisses the bubble (and settles a server line); it no longer calls
+  `stopNativeListening()`, and `hideBubble()` no longer clears `voiceConverse`,
+  so a close during double-tap converse keeps listening and the next answer
+  still reopens the mic. The second double tap or "bye jawn" is the stop. The
+  same rule now holds in the WebUI companion and the GTK widget. Build 1526.
+
 
 ## A browser page offers the website context actions (build 1525, 2026-12-19)
 

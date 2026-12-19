@@ -299,7 +299,8 @@ public final class JawnCompanionOverlay {
     private static boolean voiceListening;
     private static boolean voiceFallback;
     // Double-tap converse: unlike a one-shot Ask, the mic reopens after each
-    // answer until a second double tap, the bubble close, or "bye jawn".
+    // answer until a second double tap or "bye jawn". The ring marks listening;
+    // the bubble is separate and closing it never stops the mic.
     // Kept separate from voiceRequested so it survives the thinking gap
     // between turns.
     private static boolean voiceConverse;
@@ -937,6 +938,7 @@ public final class JawnCompanionOverlay {
                 voiceRequested = false;
                 voiceListening = false;
                 voiceFallback = false;
+                voiceConverse = false;
                 hideListeningRing();
                 stopBubblePoll();
                 hideBubble();
@@ -3336,6 +3338,7 @@ public final class JawnCompanionOverlay {
         bubbleOpen = bubbleIcon("\u2922", "Open the Guide chat");
         bubbleOpen.setOnClickListener(v -> {
             String bid = bubbleShownId;
+            voiceConverse = false;
             hideBubble();
             if (!bid.isEmpty()) { bubbleSeenAck(bid); }
             openConversation();
@@ -3344,9 +3347,6 @@ public final class JawnCompanionOverlay {
         top.addView(bubbleOpen, openLp);
         bubbleClose = bubbleIcon("\u00d7", "Dismiss");
         bubbleClose.setOnClickListener(v -> {
-            if (voiceRequested || voiceListening || voiceFallback) {
-                stopNativeListening();
-            }
             String bid = bubbleShownId;
             hideBubble();
             if (!bid.isEmpty()) { bubbleSeenAck(bid); }
@@ -3700,7 +3700,6 @@ public final class JawnCompanionOverlay {
     private static void hideBubble() {
         bubbleGuideGeneration++;
         bubbleThreadGeneration++;
-        voiceConverse = false;
         stopGuidePoll();
         stopBubbleMirror();
         cancelBubbleIdle();
@@ -4677,24 +4676,14 @@ public final class JawnCompanionOverlay {
                 Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
-    /** A double tap: converse. The bubble comes up on the listening words
-     *  and stays up through the turns; the mic reopens after each answer
-     *  until the next double tap or "bye jawn". */
+    /** A double tap: converse. The ring is the only listening indicator;
+     *  no speech bubble opens. The mic reopens after each answer until
+     *  the next double tap or "bye jawn". */
     private static void startListening() {
         hideContextMenu();
         clearBubbleCapture();
         clearBubbleContext();
         voiceConverse = true;
-        if (bubble == null) { showBubble(); }
-        if (bubble != null) {
-            bubbleTextValue = "Listening\u2026";
-            bubbleChatOpen = false;
-            bubbleShownId = "";
-            bubbleVerdictId = "";
-            bubbleUnsolicited = false;
-            cancelBubbleIdle();
-            paintBubble();
-        }
         startNativeListening();
     }
 
@@ -4766,7 +4755,7 @@ public final class JawnCompanionOverlay {
         ui.postDelayed(voiceFallbackTimeout, 1800);
     }
 
-    /** A second double tap (or the bubble's Stop) stops at once. */
+    /** A second double tap stops at once; the bubble cross never stops it. */
     private static void stopNativeListening() {
         voiceConverse = false;
         voiceStopping = true;
@@ -4922,7 +4911,7 @@ public final class JawnCompanionOverlay {
     private static void updateMicLabel() {
         boolean hearing = voiceRequested || voiceListening || voiceFallback;
         if (bubbleClose != null) {
-            bubbleClose.setContentDescription(hearing ? "Stop listening" : "Dismiss");
+            bubbleClose.setContentDescription("Dismiss");
         }
         if (bubbleAsk != null) {
             bubbleAsk.setContentDescription(hearing
@@ -5410,6 +5399,9 @@ public final class JawnCompanionOverlay {
                 ui.removeCallbacks(tapPending);
                 tapPending = null;
             }
+            /* The double tap leaves only the ring: any bubble is put away
+               and the mic toggles without opening a new one. */
+            hideBubble();
             if (voiceConverse || voiceRequested || voiceListening || voiceFallback) {
                 stopNativeListening();
             }
@@ -5427,9 +5419,9 @@ public final class JawnCompanionOverlay {
     }
 
     /** Public door for the default-assistant entry (JawnAssistantActivity):
-     *  the same converse the face's double tap starts — the native bubble
-     *  and mic — so an assistant gesture lands in the same place. Posted
-     *  after show() so a cold process has app set before listening starts. */
+     *  the same converse the face's double tap starts — the ring and mic —
+     *  so an assistant gesture lands in the same place. Posted after show()
+     *  so a cold process has app set before listening starts. */
     public static void converseFromAssistant() {
         ui.post(() -> {
             if (app == null) { return; }
