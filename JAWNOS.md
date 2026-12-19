@@ -1,4 +1,4 @@
-## The listener ring stands alone and the bubble cross only dismisses (build 1526, 2026-12-19)
+## The listener ring stands alone and the bubble cross only dismisses (build 1527, 2026-12-19)
 
 - **Double tap starts listening with only the ring.** `startListening()` no
   longer opens or repaints the speech bubble: it arms the native recognizer,
