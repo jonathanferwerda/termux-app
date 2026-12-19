@@ -1731,3 +1731,20 @@ Dependencies added: `androidx.health.connect:connect-client:1.1.0`, `org.jetbrai
   covered by `JawnImeFieldsTest` in `scripts/t/sensors.t`. The manager's keyboard
   page uses it to show the URL row (`/`, `www.`, Go) in place of the calculator
   and hide keys. Build 1512.
+
+## Deltas round X+42 (messages when JawnOS is not the default app)
+
+- **Reading the phone's message store without the SMS role.** Android sends
+  `SMS_DELIVER` and `WAP_PUSH_DELIVER` to the default messaging app only; every
+  other app with `RECEIVE_SMS` gets `SMS_RECEIVED` and can still read the shared
+  telephony store with `READ_SMS`. `JawnSmsReceivedReceiver` listens for
+  `SMS_RECEIVED`, `DeviceService` observes `content://sms` and `content://mms`
+  for the rows the default app writes, and a five-minute catch-up plus a
+  process-start check ask the house to read while JawnOS is not the default.
+  `JawnPermissionsActivity` now requests `RECEIVE_SMS` alongside `READ_SMS`
+  (which the store read needs).
+- **Missed messages are fetched since the last read.** `DeviceService.sms.list`
+  and `mms.list` take `since` / `after_id` and return rows after that cursor,
+  oldest first; the house keeps `sms_read_cursor` / `mms_read_cursor` in its
+  mail settings (seeded from the newest filed row on first use) and pages until
+  it has caught up. The SMS row now carries its provider `id` too.

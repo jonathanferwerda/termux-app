@@ -69,6 +69,7 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.os.Bundle;
 import android.os.PowerManager;
@@ -185,6 +186,16 @@ public class DeviceService extends Service {
     /** UWB status and the one guarded ranging session, if the phone has the radio. */
     private JawnUwb uwb;
 
+    /** Watches the message store another app (the default sms app) writes. */
+    private ContentObserver smsStoreObserver;
+    private ContentObserver mmsStoreObserver;
+    private Handler smsStoreHandler;
+    private Runnable smsStoreNotify;
+    private Runnable mmsStoreNotify;
+    private Runnable smsCatchup;
+    private static final long SMS_STORE_DEBOUNCE_MS = 1200;
+    private static final long SMS_CATCHUP_MS = 5 * 60 * 1000;
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -207,6 +218,7 @@ public class DeviceService extends Service {
         // update or force-stop drops it while the pref still says registered;
         // re-ask here, where every process start passes.
         JawnActivityRecognition.ensure(this);
+        armSmsStoreBridge();
         // A service that died mid-call can leave the route on the gateway; clear
         // it, and keep the phone's media off the gateway from now on.
         final Context app = getApplicationContext();
@@ -274,12 +286,110 @@ public class DeviceService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         // START_STICKY: a tree that outlives an app process restart still finds a
         // bridge to dial, and jawn already treats a missing bridge as a fallback.
+        armSmsStoreBridge();
         return START_STICKY;
+    }
+
+    /**
+     * The messages store seen from outside the default sms app. Android hands
+     * the default app SMS_DELIVER and WAP_PUSH_DELIVER; every other app with
+     * RECEIVE_SMS gets SMS_RECEIVED and can read the shared provider with
+     * READ_SMS. A ContentObserver on both providers catches the row the default
+     * app writes - a delivered text, or a picture message it downloaded - so
+     * the house files it without a poll. Only active while this app is not the
+     * default, because the default path already pushes on receipt.
+     */
+    public static void armSmsBridge(Context context) {
+        if (context == null) return;
+        try {
+            if (instance != null) instance.armSmsStoreBridge();
+            else JawnLauncher.startDeviceService(context);
+        } catch (Throwable ignored) { }
+    }
+
+    private void armSmsStoreBridge() {
+        if (smsStoreObserver != null) return;
+        if (checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return;
+        try {
+            smsStoreHandler = new Handler(Looper.getMainLooper());
+            smsStoreNotify = new Runnable() {
+                @Override public void run() {
+                    if (JawnSms.isDefaultSmsApp(getApplicationContext())) return;
+                    JawnPhoneBridge.notifyHouse(getApplicationContext(), "sms");
+                }
+            };
+            mmsStoreNotify = new Runnable() {
+                @Override public void run() {
+                    if (JawnSms.isDefaultSmsApp(getApplicationContext())) return;
+                    JawnPhoneBridge.notifyHouse(getApplicationContext(), "mms");
+                }
+            };
+            ContentResolver resolver = getContentResolver();
+            smsStoreObserver = new ContentObserver(smsStoreHandler) {
+                @Override public void onChange(boolean selfChange) { scheduleSmsStoreNotify("sms"); }
+                @Override public void onChange(boolean selfChange, Uri uri) { scheduleSmsStoreNotify("sms"); }
+            };
+            mmsStoreObserver = new ContentObserver(smsStoreHandler) {
+                @Override public void onChange(boolean selfChange) { scheduleSmsStoreNotify("mms"); }
+                @Override public void onChange(boolean selfChange, Uri uri) { scheduleSmsStoreNotify("mms"); }
+            };
+            resolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, smsStoreObserver);
+            resolver.registerContentObserver(Telephony.Mms.CONTENT_URI, true, mmsStoreObserver);
+        } catch (Throwable t) {
+            Log.w(LOG_TAG, "sms store observer could not start", t);
+        }
+        // A first catch-up on process start: messages that arrived while the
+        // process was gone have no observer callback, and the cursor read
+        // fetches what the last read left behind.
+        scheduleSmsCatchUp(1500);
+    }
+
+    private void scheduleSmsStoreNotify(final String kind) {
+        if (smsStoreHandler == null) return;
+        final Runnable run = "mms".equals(kind) ? mmsStoreNotify : smsStoreNotify;
+        if (run == null) return;
+        smsStoreHandler.removeCallbacks(run);
+        smsStoreHandler.postDelayed(run, SMS_STORE_DEBOUNCE_MS);
+    }
+
+    private void scheduleSmsCatchUp(long delay) {
+        if (smsStoreHandler == null) return;
+        if (smsCatchup == null) {
+            smsCatchup = new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (!JawnSms.isDefaultSmsApp(getApplicationContext())
+                                && checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED) {
+                            JawnPhoneBridge.notifyHouse(getApplicationContext(), "sms");
+                            JawnPhoneBridge.notifyHouse(getApplicationContext(), "mms");
+                        }
+                    } catch (Throwable ignored) { }
+                    if (running && smsStoreHandler != null) smsStoreHandler.postDelayed(this, SMS_CATCHUP_MS);
+                }
+            };
+        }
+        smsStoreHandler.removeCallbacks(smsCatchup);
+        smsStoreHandler.postDelayed(smsCatchup, delay);
+    }
+
+    private void stopSmsStoreBridge() {
+        try {
+            if (smsStoreHandler != null) {
+                if (smsStoreNotify != null) smsStoreHandler.removeCallbacks(smsStoreNotify);
+                if (mmsStoreNotify != null) smsStoreHandler.removeCallbacks(mmsStoreNotify);
+                if (smsCatchup != null) smsStoreHandler.removeCallbacks(smsCatchup);
+            }
+            if (smsStoreObserver != null) getContentResolver().unregisterContentObserver(smsStoreObserver);
+            if (mmsStoreObserver != null) getContentResolver().unregisterContentObserver(mmsStoreObserver);
+        } catch (Throwable ignored) { }
+        smsStoreObserver = null; mmsStoreObserver = null;
+        smsStoreHandler = null; smsStoreNotify = null; mmsStoreNotify = null; smsCatchup = null;
     }
 
     @Override
     public void onDestroy() {
         running = false;
+        stopSmsStoreBridge();
         try { unregisterReceiver(mediaOff); } catch (Throwable ignored) { }
         try { if (serverSocket != null) serverSocket.close(); } catch (Throwable ignored) {}
         if (clients != null) clients.shutdown();
@@ -3536,22 +3646,38 @@ public class DeviceService extends Service {
         return result;
     }
 
-    /** The last N messages in the termux-sms-list shape ({type, number, body, received}). */
+    /** The last N messages in the termux-sms-list shape ({type, number, body, received}).
+     *  With since/after_id it returns only rows after that cursor, oldest first,
+     *  so the house can file everything it missed instead of the newest ten. */
     private JSONObject smsList(JSONObject args) throws Exception {
         int limit = limit(args, 10);
+        long since = args != null ? args.optLong("since", -1) : -1;
+        long afterId = args != null ? args.optLong("after_id", 0) : 0;
         ContentResolver resolver = getContentResolver();
         String[] columns = {
             Telephony.Sms._ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY,
             Telephony.Sms.DATE, Telephony.Sms.TYPE
         };
+        String selection = null;
+        String[] selectionArgs = null;
+        String sortOrder = Telephony.Sms.DATE + " DESC";
+        if (since >= 0) {
+            selection = "(" + Telephony.Sms.DATE + " > ? OR ("
+                    + Telephony.Sms.DATE + " = ? AND " + Telephony.Sms._ID + " > ?))";
+            selectionArgs = new String[] {
+                String.valueOf(since), String.valueOf(since), String.valueOf(afterId)
+            };
+            sortOrder = Telephony.Sms.DATE + " ASC, " + Telephony.Sms._ID + " ASC";
+        }
         JSONArray messages = new JSONArray();
-        try (Cursor cursor = resolver.query(Telephony.Sms.CONTENT_URI, columns, null, null,
-                Telephony.Sms.DATE + " DESC")) {
+        try (Cursor cursor = resolver.query(Telephony.Sms.CONTENT_URI, columns, selection, selectionArgs,
+                sortOrder)) {
             if (cursor != null) {
                 while (cursor.moveToNext() && messages.length() < limit) {
                     JSONObject message = new JSONObject();
                     String address = cursor.getString(1);
                     String body = cursor.getString(2);
+                    message.put("id", cursor.getLong(0));
                     message.put("number", address == null ? "" : address);
                     message.put("body", body == null ? "" : body);
                     message.put("received", cursor.getLong(3));
@@ -3580,9 +3706,13 @@ public class DeviceService extends Service {
     }
 
     /** The last N inbound MMS in a shape the house can file: the text part and
-     *  each media part, base64, capped so a big photo cannot stall the bridge. */
+     *  each media part, base64, capped so a big photo cannot stall the bridge.
+     *  With since/after_id it returns only rows after that cursor, oldest first
+     *  (the provider's DATE is whole seconds here, so the row id breaks a tie). */
     private JSONObject mmsList(JSONObject args) throws Exception {
         int limit = limit(args, 10);
+        long since = args != null ? args.optLong("since", -1) : -1;
+        long afterId = args != null ? args.optLong("after_id", 0) : 0;
         ContentResolver resolver = getContentResolver();
         JSONArray messages = new JSONArray();
         String[] columns = {
@@ -3590,8 +3720,20 @@ public class DeviceService extends Service {
         };
         String selection = Telephony.Mms.MESSAGE_BOX + " = ?";
         String[] selectionArgs = { String.valueOf(Telephony.Mms.MESSAGE_BOX_INBOX) };
+        String sortOrder = Telephony.Mms.DATE + " DESC";
+        if (since >= 0) {
+            long sinceSec = since / 1000L;
+            selection = "(" + Telephony.Mms.MESSAGE_BOX + " = ?) AND ("
+                    + Telephony.Mms.DATE + " > ? OR ("
+                    + Telephony.Mms.DATE + " = ? AND " + Telephony.Mms._ID + " > ?))";
+            selectionArgs = new String[] {
+                String.valueOf(Telephony.Mms.MESSAGE_BOX_INBOX),
+                String.valueOf(sinceSec), String.valueOf(sinceSec), String.valueOf(afterId)
+            };
+            sortOrder = Telephony.Mms.DATE + " ASC, " + Telephony.Mms._ID + " ASC";
+        }
         try (Cursor cursor = resolver.query(Telephony.Mms.CONTENT_URI, columns, selection,
-                selectionArgs, Telephony.Mms.DATE + " DESC")) {
+                selectionArgs, sortOrder)) {
             if (cursor != null) {
                 while (cursor.moveToNext() && messages.length() < limit) {
                     long id = cursor.getLong(0);

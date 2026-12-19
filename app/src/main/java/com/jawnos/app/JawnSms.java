@@ -495,20 +495,29 @@ public class JawnSms {
     }
 
     private boolean isDefaultSmsApp() {
+        return isDefaultSmsApp(activity);
+    }
+
+    /**
+     * The messages-app check, usable outside a WebView: the SMS receivers and
+     * the provider observer ask it without an Activity in hand.
+     */
+    public static boolean isDefaultSmsApp(Context context) {
+        if (context == null) return false;
         // Android 16 no longer reports the SMS role through the deprecated
         // Telephony.Sms.getDefaultSmsPackage() - it answered null while the role
         // was held - so ask the RoleManager first, and keep the old call as the
         // fallback for devices below Android 10.
         if (Build.VERSION.SDK_INT >= 29) {
             android.app.role.RoleManager rm =
-                (android.app.role.RoleManager) activity.getSystemService(Context.ROLE_SERVICE);
+                (android.app.role.RoleManager) context.getSystemService(Context.ROLE_SERVICE);
             if (rm != null) {
                 return rm.isRoleHeld(android.app.role.RoleManager.ROLE_SMS);
             }
         }
         if (Build.VERSION.SDK_INT >= 19) {
-            String def = Telephony.Sms.getDefaultSmsPackage(activity);
-            return def != null && def.equals(activity.getPackageName());
+            String def = Telephony.Sms.getDefaultSmsPackage(context);
+            return def != null && def.equals(context.getPackageName());
         }
         return true;
     }

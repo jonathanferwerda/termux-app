@@ -543,6 +543,20 @@
             </intent-filter>
         </receiver>
 
+        <!-- The same inbox when JawnOS is not the messages app. Android hands
+             SMS_DELIVER to the default app alone; every other app with
+             RECEIVE_SMS gets SMS_RECEIVED. The default app writes the row into
+             the shared store, so the receiver only asks the house to read it
+             (the store observer in DeviceService catches the same insert). -->
+        <receiver
+            android:name=".app.JawnSmsReceivedReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter>
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+        </receiver>
+
         <!-- The sms role's quick reply. Android will not grant the role without
              it: the system log names it outright - "not qualified for
              android.app.role.SMS due to missing RequiredComponent

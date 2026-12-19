@@ -1,4 +1,4 @@
-# tests-for: app/src/main/AndroidManifest.xml app/src/main/java/com/jawnos/app/DeviceService.java app/src/main/java/com/jawnos/app/JawnNfcBridge.java app/src/main/java/com/jawnos/app/JawnVoip.java
+# tests-for: app/src/main/AndroidManifest.xml app/src/main/java/com/jawnos/app/DeviceService.java app/src/main/java/com/jawnos/app/JawnNfcBridge.java app/src/main/java/com/jawnos/app/JawnVoip.java app/src/main/java/com/jawnos/app/JawnSms.java app/src/main/java/com/jawnos/app/JawnSmsReceivedReceiver.java app/src/main/java/com/jawnos/app/JawnPermissionsActivity.java
 # covers:    the native capability surface stays wired: every risky component
 #           and permission is declared, the device bridge dispatches each new
 #           verb, the BLE/Telecom guards are present, and the NFC bridge still
@@ -80,5 +80,29 @@ for my $name (qw(JawnMmsReceiver JawnClockReceiver)) {
 		qr/android:permission="com\.jawnos\.app\.permission\.JAWN_INTERNAL"/,
 		"$name requires the internal signature permission");
 }
+
+# The non-default messages path: Android sends SMS_DELIVER to the default app
+# alone, and SMS_RECEIVED to every other app with RECEIVE_SMS. The app reads
+# the shared telephony store with READ_SMS (the default app's rows), triggered
+# by that receiver, a ContentObserver on both providers, and a catch-up read
+# that takes the missed rows since the last cursor.
+my $sms = read_file("$root/app/src/main/java/com/jawnos/app/JawnSms.java");
+my $received = read_file("$root/app/src/main/java/com/jawnos/app/JawnSmsReceivedReceiver.java");
+my $perms_activity = read_file("$root/app/src/main/java/com/jawnos/app/JawnPermissionsActivity.java");
+like($manifest, qr/android:name="\.app\.JawnSmsReceivedReceiver"[^>]*android:permission="android\.permission\.BROADCAST_SMS"/s,
+	'the SMS_RECEIVED receiver is exported to the system only');
+like($manifest, qr/android\.provider\.Telephony\.SMS_RECEIVED/, 'the manifest listens for SMS_RECEIVED');
+like($received, qr/Telephony\.Sms\.Intents\.SMS_RECEIVED_ACTION/, 'the receiver handles SMS_RECEIVED');
+like($received, qr/JawnSms\.isDefaultSmsApp\(context\)/, 'it stays quiet when the app is the default');
+like($received, qr/JawnPhoneBridge\.notifyHouse\(app, "sms"\)/, 'and asks the house to read the store');
+like($sms, qr/public static boolean isDefaultSmsApp\(Context context\)/, 'the role check works without an Activity');
+like($perms_activity, qr/Manifest\.permission\.RECEIVE_SMS/, 'the permission screen asks for RECEIVE_SMS');
+like($perms_activity, qr/DeviceService\.armSmsBridge\(this\)/, 'a grant arms the store bridge');
+like($device, qr/Telephony\.Sms\.CONTENT_URI, true, smsStoreObserver/, 'DeviceService observes the SMS store');
+like($device, qr/Telephony\.Mms\.CONTENT_URI, true, mmsStoreObserver/, 'DeviceService observes the MMS store');
+like($device, qr/SMS_CATCHUP_MS/, 'a catch-up fires while the app is not the default');
+like($device, qr/args\.optLong\("since"/, 'the SMS store read takes a since cursor');
+like($device, qr/args\.optLong\("after_id"/, 'and a row id tie-break');
+like($device, qr/message\.put\("id", cursor\.getLong\(0\)\)/, 'each SMS row carries its provider id');
 
 done_testing();

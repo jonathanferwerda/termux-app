@@ -118,6 +118,9 @@ public class JawnPermissionsActivity extends Activity {
     protected void onResume() {
         super.onResume();
         updateStatus();
+        // A grant made while the bridge is already running arms the message
+        // store observer and catches up what arrived earlier.
+        DeviceService.armSmsBridge(this);
     }
 
     private String[] runtimePermissions() {
@@ -127,6 +130,7 @@ public class JawnPermissionsActivity extends Activity {
         l.add(android.Manifest.permission.ACCESS_FINE_LOCATION);
         l.add(android.Manifest.permission.ACCESS_COARSE_LOCATION);
         l.add(android.Manifest.permission.READ_SMS);
+        l.add(android.Manifest.permission.RECEIVE_SMS);
         l.add(android.Manifest.permission.SEND_SMS);
         l.add(android.Manifest.permission.READ_CALL_LOG);
         l.add(android.Manifest.permission.READ_CONTACTS);
@@ -218,6 +222,7 @@ public class JawnPermissionsActivity extends Activity {
 
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         updateStatus();
+        DeviceService.armSmsBridge(this);
         if (code == REQUEST_CODE && needsBackgroundLocation()) {
             // foreground just came through; step straight to the background page
             requestBackgroundLocation();
