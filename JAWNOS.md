@@ -9,7 +9,7 @@
   `stopNativeListening()`, and `hideBubble()` no longer clears `voiceConverse`,
   so a close during double-tap converse keeps listening and the next answer
   still reopens the mic. The second double tap or "bye jawn" is the stop. The
-  same rule now holds in the WebUI companion and the GTK widget. Build 1526.
+  same rule now holds in the WebUI companion and the GTK widget. Build 1527.
 
 
 ## A browser page offers the website context actions (build 1525, 2026-12-19)
