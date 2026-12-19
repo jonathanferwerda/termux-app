@@ -272,7 +272,7 @@ public class JawnWakeService extends Service {
                 if (lastProb != 0) { lastProb = 0; }
             }
             publish(true, "");
-            return START_STICKY;
+            return START_NOT_STICKY;
         }
 
         stopRequested = false;
@@ -285,7 +285,9 @@ public class JawnWakeService extends Service {
         publish(false, "");
         worker = new Thread(this::runLoop, "jawn-wake-word");
         worker.start();
-        return START_STICKY;
+        // A killed service is not restarted with a null intent: the house's
+        // JAWN_WAKE_WORD start carries the mode, preference and state path.
+        return START_NOT_STICKY;
     }
 
     private int endService() {
