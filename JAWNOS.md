@@ -12,7 +12,7 @@
   same rule now holds in the WebUI companion and the GTK widget. Build 1527.
 
 
-## The native Guide panel floats on the shared conversation (build 1526, 2026-12-19)
+## The native Guide panel floats on the shared conversation (build 1528, 2026-12-19)
 
 - **Fling or tap the open icon and the Guide panel floats over any app.**
   `JawnCompanionOverlay` adds a native overlay Guide panel (header, scrollable
