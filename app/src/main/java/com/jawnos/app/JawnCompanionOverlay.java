@@ -344,6 +344,26 @@ public final class JawnCompanionOverlay {
     private static Runnable tapPending;
     private static volatile boolean pendingConverse;
 
+    // The server bubble row (/manager/thejawn/bubble), the WebUI/GTK parity:
+    // baseline-at-load stays down, an arrival after load pops unsolicited for
+    // ten seconds unless touched, and a closed line is remembered so the next
+    // poll cannot resurrect it. Verdicts (accept/dismiss) ride rest/agenda only.
+    private static final long BUBBLE_IDLE_MS = 10000L;
+    private static boolean bubbleBaselineSeen;
+    private static String bubbleBaselineId = "";
+    private static String bubbleDismissedId = "";
+    private static String bubbleShownId = "";
+    private static String bubbleVerdictId = "";
+    private static String bubbleLineId = "";
+    private static String bubbleLineText = "";
+    private static String bubbleLineKind = "";
+    private static double bubbleLineTs;
+    private static long bubbleExchangeAt;
+    private static boolean bubbleUnsolicited;
+    private static Runnable bubbleIdleTask;
+    private static Runnable bubblePoll;
+    private static int bubblePollGeneration;
+
     // The face's long-press menu is the same shared spec the web and desktop
     // Jawns read; this is only a native renderer for it.
     private static ListeningView listeningRing;
@@ -758,6 +778,7 @@ public final class JawnCompanionOverlay {
                     if (current == null || current.indexOf("/sound/wake/companion") < 0) {
                         try { web.loadUrl(overlayUrl(application)); } catch (Throwable ignored) { }
                     }
+                    startBubblePoll();
                     return;
                 }
                 try {
@@ -832,6 +853,8 @@ public final class JawnCompanionOverlay {
 
                     window.addView(view, lp);
                     web = view;
+                    resetBubbleBaseline();
+                    startBubblePoll();
                     startImePoll();
                     startScreenReceiver(application);
                     view.loadUrl(overlayUrl(application));
@@ -867,6 +890,7 @@ public final class JawnCompanionOverlay {
                 voiceListening = false;
                 voiceFallback = false;
                 hideListeningRing();
+                stopBubblePoll();
                 hideBubble();
                 if (web != null && window != null) {
                     try { window.removeView(web); } catch (Throwable ignored) { }
@@ -1971,6 +1995,246 @@ public final class JawnCompanionOverlay {
         return text;
     }
 
+    // ---- the server bubble row (WebUI/GTK parity) ---------------------------
+
+    private static void resetBubbleBaseline() {
+        bubbleBaselineSeen = false;
+        bubbleBaselineId = "";
+    }
+
+    private static void cancelBubbleIdle() {
+        if (bubbleIdleTask != null) {
+            ui.removeCallbacks(bubbleIdleTask);
+            bubbleIdleTask = null;
+        }
+    }
+
+    private static void armBubbleIdle() {
+        cancelBubbleIdle();
+        if (bubble == null || !bubbleUnsolicited || bubbleChatOpen
+                || bubbleShownId.isEmpty()) { return; }
+        bubbleIdleTask = () -> {
+            bubbleIdleTask = null;
+            if (bubble == null || bubbleChatOpen || !bubbleUnsolicited) { return; }
+            if (bubbleShownId.isEmpty()) { return; }
+            hideBubble();
+        };
+        ui.postDelayed(bubbleIdleTask, BUBBLE_IDLE_MS);
+    }
+
+    private static void resetBubbleIdle() {
+        if (bubble == null || !bubbleUnsolicited || bubbleChatOpen) { return; }
+        armBubbleIdle();
+    }
+
+    /** The polled bubble row, on the WebUI's cadence. One fetch at a time; a
+     *  failed fetch does not set the at-load baseline and retries in 10s. */
+    private static void startBubblePoll() {
+        if (bubblePoll != null) { return; }
+        final int generation = ++bubblePollGeneration;
+        Runnable poll = new Runnable() {
+            @Override public void run() {
+                final Runnable self = this;
+                if (bubblePoll != self || generation != bubblePollGeneration) { return; }
+                if (web == null || app == null) { bubblePoll = null; return; }
+                final Context context = app;
+                new Thread(() -> {
+                    String raw = managerRequest(context, "/manager/thejawn/bubble", null, 5000);
+                    boolean fetched = false;
+                    JSONObject line = null;
+                    if (raw != null) {
+                        try {
+                            JSONObject payload = new JSONObject(raw);
+                            if (!payload.has("ok") || payload.optInt("ok", 1) == 1
+                                    || payload.optBoolean("ok", false)) {
+                                fetched = true;
+                                if (!payload.isNull("bubble")) {
+                                    line = payload.optJSONObject("bubble");
+                                }
+                            }
+                        } catch (Throwable ignored) { }
+                    }
+                    final boolean ok = fetched;
+                    final JSONObject lineObj = line;
+                    ui.post(() -> {
+                        if (bubblePoll != self || generation != bubblePollGeneration) { return; }
+                        if (ok) { applyPolledBubble(lineObj, generation); }
+                        long delay = ok
+                            ? JawnCompanionBubble.pollDelayMs(bubble != null) : 10000L;
+                        ui.postDelayed(self, delay);
+                    });
+                }, "jawn-companion-bubble").start();
+            }
+        };
+        bubblePoll = poll;
+        ui.postDelayed(poll, 1500L);
+    }
+
+    private static void stopBubblePoll() {
+        bubblePollGeneration++;
+        if (bubblePoll != null) {
+            ui.removeCallbacks(bubblePoll);
+            bubblePoll = null;
+        }
+    }
+
+    /** Read the face's current character first when an agenda line names the
+     *  character that wrote it, so Shuffle cannot put the old voice on screen. */
+    private static void applyPolledBubble(final JSONObject bubble, final int generation) {
+        if (bubble == null) {
+            applyServerBubble(null, "");
+            return;
+        }
+        String kind = bubble.isNull("kind") ? "agenda" : bubble.optString("kind", "agenda");
+        String character = bubble.optString("character", "");
+        if ("agenda".equals(kind) && !character.isEmpty() && web != null) {
+            final WebView page = web;
+            String js = "(function(){try{"
+                + "var el=document.querySelector('#jawn_companion_overlay');"
+                + "var svg=document.querySelector('#jawn_companion_overlay svg');"
+                + "var id=svg?String(svg.getAttribute('data-character')||''):'';"
+                + "if(!id){id=String((el&&el.getAttribute('data-character'))||'');}"
+                + "if(!id&&document.body){id=String(document.body.getAttribute('data-character')||'');}"
+                + "return id;}catch(e){return '';}})()";
+            try {
+                page.evaluateJavascript(js, value -> {
+                    if (generation != bubblePollGeneration || web != page) { return; }
+                    applyServerBubble(bubble, decodeJsString(value));
+                });
+                return;
+            } catch (Throwable ignored) { }
+        }
+        applyServerBubble(bubble, "");
+    }
+
+    private static void applyServerBubble(JSONObject row, String currentCharacter) {
+        if (row == null) {
+            if (!bubbleBaselineSeen) {
+                bubbleBaselineSeen = true;
+                bubbleBaselineId = "";
+            } else {
+                bubbleVerdictId = "";
+                if (bubble != null) { paintBubble(); }
+            }
+            return;
+        }
+        String id = row.optString("id", "").trim();
+        String text = row.optString("text", "").trim();
+        String kind = row.isNull("kind") ? "agenda" : row.optString("kind", "agenda");
+        if (kind.isEmpty()) { kind = "agenda"; }
+        String character = row.optString("character", "");
+        double ts = row.optDouble("ts", Double.NaN);
+        boolean hasUntil = row.has("until") && !row.isNull("until")
+            && !row.optString("until", "").isEmpty();
+        double until = hasUntil ? row.optDouble("until", Double.NaN) : Double.NaN;
+        boolean fresh = JawnCompanionBubble.fresh(ts, hasUntil, until,
+            (double) System.currentTimeMillis());
+        boolean stale = JawnCompanionBubble.characterStale(kind, character,
+            currentCharacter);
+        if (!bubbleBaselineSeen) {
+            bubbleBaselineSeen = true;
+            bubbleBaselineId = "";
+            if (!id.isEmpty() && !text.isEmpty() && fresh && !stale) {
+                rememberServerBubble(row);
+                bubbleBaselineId = id;
+            }
+            return;
+        }
+        if (!id.isEmpty() && !text.isEmpty() && fresh && !stale) {
+            rememberServerBubble(row);
+        } else if (stale) {
+            if (!bubbleChatOpen && !bubbleShownId.isEmpty()
+                    && bubbleShownId.equals(id)) { hideBubble(); }
+            return;
+        } else if (!fresh) {
+            return;
+        }
+        if (!JawnCompanionBubble.shouldShowPolled(id, text, fresh, stale,
+                bubbleBaselineSeen, bubbleBaselineId, bubbleDismissedId,
+                bubbleShownId, bubble != null, bubbleChatOpen)) {
+            return;
+        }
+        showServerBubble(id, text, kind);
+    }
+
+    private static void rememberServerBubble(JSONObject bubble) {
+        bubbleLineId = bubble.optString("id", "").trim();
+        bubbleLineText = bubble.optString("text", "").trim();
+        bubbleLineKind = bubble.isNull("kind") ? "agenda"
+            : bubble.optString("kind", "agenda");
+        if (bubbleLineKind.isEmpty()) { bubbleLineKind = "agenda"; }
+        bubbleLineTs = bubble.optDouble("ts", 0);
+        if (Double.isNaN(bubbleLineTs) || Double.isInfinite(bubbleLineTs)) {
+            bubbleLineTs = 0;
+        }
+    }
+
+    /** Settle a server line house-wide, like the WebUI/GTK cross. */
+    private static void bubbleSeenAck(final String id) {
+        final Context context = app;
+        if (context == null || id == null || id.isEmpty()) { return; }
+        new Thread(() -> {
+            String raw = managerPost(context, "/manager/thejawn/bubble/ack",
+                "op=seen&id=" + urlEncode(id));
+            if (raw == null) { JawnLog.append("companion bubble: seen ack failed"); }
+        }, "jawn-companion-bubble-seen").start();
+    }
+
+    private static void bubbleVerdict(final String op) {
+        final String bid = bubbleShownId;
+        if (bid.isEmpty()) { return; }
+        final Context context = app;
+        if (context == null) { return; }
+        cancelBubbleIdle();
+        new Thread(() -> {
+            String raw = managerPost(context, "/manager/thejawn/bubble/ack",
+                "op=" + urlEncode(op) + "&id=" + urlEncode(bid));
+            boolean ok = false;
+            try {
+                JSONObject r = new JSONObject(raw == null ? "{}" : raw);
+                ok = r.optInt("ok", 0) == 1 || r.optBoolean("ok", false);
+            } catch (Throwable ignored) { }
+            final boolean success = ok;
+            ui.post(() -> {
+                if (!success) { return; }
+                if (bid.equals(bubbleShownId)) {
+                    hideBubble();
+                } else {
+                    bubbleDismissedId = bid;
+                }
+            });
+        }, "jawn-companion-bubble-verdict").start();
+    }
+
+    /** A chat turn answers the server line under it: settle it everywhere. */
+    private static void consumeServerLine() {
+        String id = bubbleShownId;
+        if (id.isEmpty()) { return; }
+        bubbleDismissedId = id;
+        bubbleShownId = "";
+        bubbleVerdictId = "";
+        bubbleUnsolicited = false;
+        cancelBubbleIdle();
+        bubbleSeenAck(id);
+    }
+
+    /** A polled bubble is not focusable; touching its words or entry promotes
+     *  it so the keyboard and caret belong to the person, not the poll. */
+    private static void promoteBubbleFocus() {
+        if (bubble == null || bubbleParams == null || window == null) { return; }
+        if ((bubbleParams.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0) {
+            focusBubbleInput();
+            return;
+        }
+        bubbleParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        bubbleParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+            | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE;
+        try {
+            window.updateViewLayout(bubble, bubbleParams);
+        } catch (Throwable ignored) { }
+        focusBubbleInput();
+    }
+
     /** The WebUI's .thejawn_bubble, in a focusable override window. */
     private static void showBubble() {
         if (app == null || window == null) { return; }
@@ -1980,6 +2244,64 @@ public final class JawnCompanionOverlay {
             return;
         }
         bubbleTextValue = greetingLine();
+        bubbleShownId = "";
+        bubbleVerdictId = "";
+        bubbleUnsolicited = false;
+        cancelBubbleIdle();
+        buildBubble(true);
+    }
+
+    /** A single tap: the last server line when it is newer than the last
+     *  exchange, else the greeting/chat, sticky until tapped or closed again. */
+    private static void showBubbleForTap() {
+        if (app == null || window == null) { return; }
+        if (bubble != null) {
+            startBubbleMirror();
+            focusBubbleInput();
+            return;
+        }
+        if (serverLineTappable()) {
+            bubbleTextValue = bubbleLineText;
+            bubbleShownId = bubbleLineId;
+            bubbleVerdictId = JawnCompanionBubble.verdictsFor(bubbleLineKind)
+                ? bubbleLineId : "";
+            bubbleChatOpen = false;
+        } else {
+            bubbleTextValue = greetingLine();
+            bubbleShownId = "";
+            bubbleVerdictId = "";
+        }
+        bubbleUnsolicited = false;
+        cancelBubbleIdle();
+        buildBubble(true);
+    }
+
+    private static boolean serverLineTappable() {
+        if (bubbleLineText.isEmpty() || bubbleLineId.isEmpty()) { return false; }
+        return bubbleExchangeAt == 0L || bubbleLineTs <= 0
+            || bubbleLineTs >= bubbleExchangeAt;
+    }
+
+    /** A polled server line: unsolicited, so it takes no caret/keyboard and
+     *  idle-hides unless touched. */
+    private static void showServerBubble(String id, String text, String kind) {
+        if (app == null || window == null) { return; }
+        bubbleShownId = id;
+        bubbleVerdictId = JawnCompanionBubble.verdictsFor(kind) ? id : "";
+        bubbleTextValue = text;
+        bubbleChatOpen = false;
+        bubbleUnsolicited = true;
+        if (bubble == null) {
+            buildBubble(false);
+        } else {
+            paintBubble();
+        }
+        armBubbleIdle();
+    }
+
+    /** Build the WebUI's .thejawn_bubble in an override window; focusInput is
+     *  false for a polled line, so it does not steal focus or raise the IME. */
+    private static void buildBubble(boolean focusInput) {
         // bubbleYouValue / bubbleReplyValue / bubbleChatOpen deliberately
         // survive a close: reopening brings the same exchange back, like the
         // WebUI bubble. They start empty on a fresh process.
@@ -2021,7 +2343,9 @@ public final class JawnCompanionOverlay {
         top.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         bubbleOpen = bubbleIcon("\u2922", "Open the Guide chat");
         bubbleOpen.setOnClickListener(v -> {
+            String bid = bubbleShownId;
             hideBubble();
+            if (!bid.isEmpty()) { bubbleSeenAck(bid); }
             openConversation();
         });
         LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(dp(app, 24), dp(app, 24));
@@ -2031,7 +2355,9 @@ public final class JawnCompanionOverlay {
             if (voiceRequested || voiceListening || voiceFallback) {
                 stopNativeListening();
             }
+            String bid = bubbleShownId;
             hideBubble();
+            if (!bid.isEmpty()) { bubbleSeenAck(bid); }
         });
         LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(app, 24), dp(app, 24));
         closeLp.leftMargin = dp(app, 4);
@@ -2046,6 +2372,7 @@ public final class JawnCompanionOverlay {
         bubbleText.setTextSize(13);
         bubbleText.setLineSpacing(dp(app, 2), 1f);
         bubbleText.setText(bubbleTextValue);
+        bubbleText.setOnClickListener(v -> promoteBubbleFocus());
         content.addView(bubbleText, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
@@ -2113,6 +2440,17 @@ public final class JawnCompanionOverlay {
             }
             return false;
         });
+        bubbleInput.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) { promoteBubbleFocus(); }
+            return false;
+        });
+        bubbleInput.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                resetBubbleIdle();
+            }
+            @Override public void afterTextChanged(android.text.Editable s) { }
+        });
         // Ask beside the entry, not under it; verdicts stay in the row below.
         // With words typed it sends them; empty, it is a one-shot voice
         // listener (the ring shows while it hears, the phrase goes through
@@ -2176,6 +2514,11 @@ public final class JawnCompanionOverlay {
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         downLp.leftMargin = dp(app, 4);
         bubbleActions.addView(bubbleDown, downLp);
+        // Verdicts are the WebUI's quick replies: thumbs mirror More/Less.
+        bubbleMore.setOnClickListener(v -> bubbleVerdict("accept"));
+        bubbleLess.setOnClickListener(v -> bubbleVerdict("dismiss"));
+        bubbleUp.setOnClickListener(v -> bubbleVerdict("accept"));
+        bubbleDown.setOnClickListener(v -> bubbleVerdict("dismiss"));
         LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         actionsLp.topMargin = dp(app, 6);
@@ -2197,17 +2540,23 @@ public final class JawnCompanionOverlay {
                 return insets;
             });
         }
+        int bubbleFlags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        // A polled line must not take key focus or raise the keyboard; a
+        // tap on its text or entry promotes it (promoteBubbleFocus).
+        if (!focusInput) { bubbleFlags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE; }
         bubbleParams = new WindowManager.LayoutParams(
             cardW, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            bubbleFlags,
             PixelFormat.TRANSLUCENT);
         bubbleParams.gravity = Gravity.TOP | Gravity.START;
         bubbleParams.x = dp(app, 8);
         bubbleParams.y = topInset(app) + dp(app, 8);
-        bubbleParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
-            | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE;
+        bubbleParams.softInputMode = focusInput
+            ? (WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+            : WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN;
         try {
             window.addView(root, bubbleParams);
             bubble = root;
@@ -2220,7 +2569,7 @@ public final class JawnCompanionOverlay {
                 if (bubble != root) { return; }
                 placeBubble();
                 startBubbleMirror();
-                focusBubbleInput();
+                if (focusInput) { focusBubbleInput(); }
             });
         } catch (Throwable t) {
             JawnLog.append("companion overlay: no bubble: " + t);
@@ -2245,6 +2594,11 @@ public final class JawnCompanionOverlay {
         voiceConverse = false;
         stopGuidePoll();
         stopBubbleMirror();
+        cancelBubbleIdle();
+        if (!bubbleShownId.isEmpty()) { bubbleDismissedId = bubbleShownId; }
+        bubbleShownId = "";
+        bubbleVerdictId = "";
+        bubbleUnsolicited = false;
         if (bubble != null) {
             hideKeyboard(bubble);
             if (window != null) {
@@ -2304,10 +2658,11 @@ public final class JawnCompanionOverlay {
         }
         if (bubbleInput != null) { bubbleInput.setVisibility(View.VISIBLE); }
         if (bubbleActions != null) { bubbleActions.setVisibility(View.VISIBLE); }
-        if (bubbleMore != null) { bubbleMore.setVisibility(View.GONE); }
-        if (bubbleLess != null) { bubbleLess.setVisibility(View.GONE); }
-        if (bubbleUp != null) { bubbleUp.setVisibility(View.GONE); }
-        if (bubbleDown != null) { bubbleDown.setVisibility(View.GONE); }
+        boolean verdicts = !bubbleChatOpen && !bubbleVerdictId.isEmpty();
+        if (bubbleMore != null) { bubbleMore.setVisibility(verdicts ? View.VISIBLE : View.GONE); }
+        if (bubbleLess != null) { bubbleLess.setVisibility(verdicts ? View.VISIBLE : View.GONE); }
+        if (bubbleUp != null) { bubbleUp.setVisibility(verdicts ? View.VISIBLE : View.GONE); }
+        if (bubbleDown != null) { bubbleDown.setVisibility(verdicts ? View.VISIBLE : View.GONE); }
         // Ask is never disabled: while a turn is thinking, tapping it (or
         // the IME send key) sends the new question and supersedes the old
         // one, so a slow Guide can never lock the composer.
@@ -2439,6 +2794,10 @@ public final class JawnCompanionOverlay {
         if (bubbleInput == null) { return false; }
         String said = bubbleInput.getText().toString().trim();
         if (said.isEmpty()) { return false; }
+        consumeServerLine();
+        bubbleExchangeAt = System.currentTimeMillis();
+        bubbleUnsolicited = false;
+        cancelBubbleIdle();
         final int generation = ++bubbleGuideGeneration;
         if (bubbleBusy) {
             JawnLog.append("companion guide: new question supersedes the thinking turn");
@@ -2625,6 +2984,9 @@ public final class JawnCompanionOverlay {
         if (bubble == null) { return; }
         bubbleReplyValue = reply == null ? "" : reply;
         bubbleChatOpen = true;
+        bubbleExchangeAt = System.currentTimeMillis();
+        bubbleUnsolicited = false;
+        cancelBubbleIdle();
         bubbleBusy = false;
         paintBubble();
         // Converse (double tap) reopens the mic the moment its answer has
@@ -2755,6 +3117,9 @@ public final class JawnCompanionOverlay {
         if (!said.isEmpty()) { bubbleYouValue = said; }
         bubbleReplyValue = answer;
         bubbleChatOpen = true;
+        bubbleExchangeAt = System.currentTimeMillis();
+        bubbleUnsolicited = false;
+        cancelBubbleIdle();
         paintBubble();
     }
 
@@ -2835,6 +3200,9 @@ public final class JawnCompanionOverlay {
             bubbleYouValue = asked;
             bubbleReplyValue = reply;
             bubbleChatOpen = true;
+            bubbleExchangeAt = System.currentTimeMillis();
+            bubbleUnsolicited = false;
+            cancelBubbleIdle();
             bubbleBusy = false;
             stopGuidePoll();
             paintBubble();
@@ -2942,6 +3310,13 @@ public final class JawnCompanionOverlay {
             strokePaint.setColor(COL_LINE);
             setWillNotDraw(false);
             setPadding(0, 0, 0, Math.round(tailLength));
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+            if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                resetBubbleIdle();
+            }
+            return super.dispatchTouchEvent(ev);
         }
 
         void setTail(String nextSide, float nextArrow) {
@@ -3169,6 +3544,10 @@ public final class JawnCompanionOverlay {
         if (bubble != null) {
             bubbleTextValue = "Listening\u2026";
             bubbleChatOpen = false;
+            bubbleShownId = "";
+            bubbleVerdictId = "";
+            bubbleUnsolicited = false;
+            cancelBubbleIdle();
             paintBubble();
         }
         startNativeListening();
@@ -3386,6 +3765,10 @@ public final class JawnCompanionOverlay {
         if (bubble == null) { return; }
         bubbleTextValue = message == null ? "" : message;
         bubbleChatOpen = false;
+        bubbleShownId = "";
+        bubbleVerdictId = "";
+        bubbleUnsolicited = false;
+        cancelBubbleIdle();
         paintBubble();
     }
 
@@ -3776,6 +4159,7 @@ public final class JawnCompanionOverlay {
             else {
                 web.setVisibility(View.VISIBLE);
                 web.setAlpha(1f);
+                startBubblePoll();
             }
             return;
         }
@@ -3823,6 +4207,7 @@ public final class JawnCompanionOverlay {
             if (web != null) {
                 web.setVisibility(View.VISIBLE);
                 web.setAlpha(1f);
+                startBubblePoll();
             }
             else {
                 show(app != null ? app : managerPage.getContext());
@@ -3846,6 +4231,7 @@ public final class JawnCompanionOverlay {
             : (page != null ? page.getContext() : app);
         ui.post(() -> {
             if (focused) {
+                stopBubblePoll();
                 hideBubble();
                 hideListeningRing();
                 if (web != null) { web.setVisibility(View.GONE); }
@@ -3857,6 +4243,7 @@ public final class JawnCompanionOverlay {
             }
             web.setVisibility(View.VISIBLE);
             web.setAlpha(1f);
+            startBubblePoll();
         });
     }
 
@@ -3886,7 +4273,7 @@ public final class JawnCompanionOverlay {
         if (tapPending != null) { ui.removeCallbacks(tapPending); }
         tapPending = () -> {
             tapPending = null;
-            if (bubble == null) { showBubble(); }
+            if (bubble == null) { showBubbleForTap(); }
             else { hideBubble(); }
         };
         ui.postDelayed(tapPending, 320);

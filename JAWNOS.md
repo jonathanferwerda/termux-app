@@ -1,4 +1,26 @@
 
+## The phone bubble polls the server row and settles a closed line (build 1520, 2026-12-18)
+
+- **The floating Jawn now hears the initiative bubble row on Android.**
+  `JawnCompanionOverlay` polls `GET /manager/thejawn/bubble` while the overlay
+  is up (5s while a bubble shows, 60s otherwise; a failed fetch does not set
+  the at-load baseline and retries in 10s), suppresses the baseline line that
+  was already waiting when he appeared, and pops only a line that arrives
+  after load. It shows the line in the native bubble with the same rules as
+  the WebUI and GTK widget: More like this / Less often and thumbs for `rest`
+  and `agenda`, none for a `notice`; an agenda line whose stamped `character`
+  is not the face on screen is stale and stays down. An unsolicited line is
+  not focusable, does not raise the keyboard, and idle-hides after 10s unless
+  touched or typed in; chat stays sticky. **×** posts
+  `/manager/thejawn/bubble/ack` `{op: "seen", id}` so every surface settles
+  (the fix for a notice coming back), and a verdict posts `accept`/`dismiss`.
+  The closed/showing id is remembered as dismissed so the next poll cannot
+  resurrect a notice (which has no verdict id); a tap toggles the bubble as
+  before and shows the last server line when it is newer than the last
+  exchange. The pure gate (`fresh`, `characterStale`, `verdictsFor`,
+  `shouldShowPolled`, `pollDelayMs`) is `JawnCompanionBubble`, pinned by
+  `JawnCompanionBubbleTest` in `scripts/t/sensors.t`.
+
 ## The phone listens for a chirp every slot (build 1515, 2026-12-18)
 
 - **`JawnChirpService` now has a continuous listener.** `com.jawnos.app.JAWN_CHIRP`

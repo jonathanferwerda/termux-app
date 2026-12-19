@@ -1,0 +1,100 @@
+package com.jawnos.app;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+/**
+ * The overlay bubble's pure rules: freshness, character staleness, verdicts
+ * and whether a polled line may pop. Runs on a plain JVM (scripts/t/sensors.t).
+ */
+public class JawnCompanionBubbleTest {
+
+    @Test public void freshnessLivesADayAndHonoursNoticeExpiry() {
+        double now = 1000000000.0;
+        assertTrue("a fresh line shows",
+                JawnCompanionBubble.fresh(now - 600000, false, 0, now));
+        assertTrue("a minute in the future is still fresh",
+                JawnCompanionBubble.fresh(now + 30000, false, 0, now));
+        assertFalse("over a day old is history",
+                JawnCompanionBubble.fresh(now - 90000000, false, 0, now));
+        assertFalse("over a minute in the future is junk",
+                JawnCompanionBubble.fresh(now + 3600000, false, 0, now));
+        assertTrue("a notice before its expiry is fresh",
+                JawnCompanionBubble.fresh(now - 600000, true, now + 600000, now));
+        assertFalse("a notice past its expiry is stale",
+                JawnCompanionBubble.fresh(now - 600000, true, now - 1, now));
+        assertTrue("a junk expiry does not reject the line",
+                JawnCompanionBubble.fresh(now - 600000, true, Double.NaN, now));
+        assertFalse("no stamp is not fresh",
+                JawnCompanionBubble.fresh(Double.NaN, false, 0, now));
+    }
+
+    @Test public void onlyAgendaLinesAreStaleUnderANewCharacter() {
+        assertTrue(JawnCompanionBubble.characterStale("agenda", "jawn", "froggoli"));
+        assertFalse("same character is current",
+                JawnCompanionBubble.characterStale("agenda", "jawn", "jawn"));
+        assertFalse("notices are not persona lines",
+                JawnCompanionBubble.characterStale("notice", "jawn", "froggoli"));
+        assertFalse("health hints are not persona lines",
+                JawnCompanionBubble.characterStale("rest", "jawn", "froggoli"));
+        assertFalse("an unstamped line is current",
+                JawnCompanionBubble.characterStale("agenda", "", "froggoli"));
+        assertFalse("an unknown current face is current",
+                JawnCompanionBubble.characterStale("agenda", "jawn", ""));
+    }
+
+    @Test public void verdictsRideRestAndAgendaOnly() {
+        assertTrue(JawnCompanionBubble.verdictsFor("rest"));
+        assertTrue(JawnCompanionBubble.verdictsFor("agenda"));
+        assertFalse(JawnCompanionBubble.verdictsFor("notice"));
+        assertFalse(JawnCompanionBubble.verdictsFor("local"));
+        assertFalse(JawnCompanionBubble.verdictsFor(null));
+    }
+
+    @Test public void anAtLoadLineStaysHeldButTheNextOnePops() {
+        assertFalse("first poll is only the baseline",
+                JawnCompanionBubble.shouldShowPolled("a", "hello", true, false,
+                        false, "", "", "", false, false));
+        assertFalse("the baseline id never pops unsolicited",
+                JawnCompanionBubble.shouldShowPolled("a", "hello", true, false,
+                        true, "a", "", "", false, false));
+        assertTrue("a later line pops",
+                JawnCompanionBubble.shouldShowPolled("b", "hello", true, false,
+                        true, "a", "", "", false, false));
+        assertFalse("empty id never pops",
+                JawnCompanionBubble.shouldShowPolled("", "hello", true, false,
+                        true, "a", "", "", false, false));
+        assertFalse("empty text never pops",
+                JawnCompanionBubble.shouldShowPolled("b", "", true, false,
+                        true, "a", "", "", false, false));
+    }
+
+    @Test public void aDismissedShownOrStaleLineDoesNotResurrect() {
+        assertFalse("dismissed stays down",
+                JawnCompanionBubble.shouldShowPolled("b", "notice", true, false,
+                        true, "a", "b", "", false, false));
+        assertFalse("already showing the same line",
+                JawnCompanionBubble.shouldShowPolled("b", "notice", true, false,
+                        true, "a", "", "b", true, false));
+        assertTrue("same line after its bubble closed may pop again",
+                JawnCompanionBubble.shouldShowPolled("b", "notice", true, false,
+                        true, "a", "", "b", false, false));
+        assertFalse("engaged chat is never interrupted",
+                JawnCompanionBubble.shouldShowPolled("b", "notice", true, false,
+                        true, "a", "", "", true, true));
+        assertFalse("stale line is not shown",
+                JawnCompanionBubble.shouldShowPolled("b", "hello", true, true,
+                        true, "a", "", "", false, false));
+        assertFalse("old line is not shown",
+                JawnCompanionBubble.shouldShowPolled("b", "hello", false, false,
+                        true, "a", "", "", false, false));
+    }
+
+    @Test public void pollCadenceIsFastOnlyWhileABubbleIsUp() {
+        assertEquals(5000L, JawnCompanionBubble.pollDelayMs(true));
+        assertEquals(60000L, JawnCompanionBubble.pollDelayMs(false));
+    }
+}
