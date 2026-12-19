@@ -1,3 +1,16 @@
+## The phone claims the listening room and plays the wake/done chimes (build 1530, 2026-12-19)
+
+- **The phone is a listener in the house's voice arbitration.** Double-tap
+  listening posts `action=claim` (with its persistent per-device id, `kind=phone`
+  and `explicit=1`) to `/manager/sound/wake/claim`, renews on each turn of a
+  conversation, and posts `action=release` on stop or "bye jawn". A wake listener
+  elsewhere receives `yield` and stays silent; a deliberate phone tap takes the
+  room from a passive wake.
+- **The phone plays the same two-tone chime as the watch and deck.** The new
+  `JawnChime` synthesizes A5 (880 Hz, 95 ms) then E6 (1319 Hz, 65 ms) for the
+  listening chime and the pair reversed for unlistening, on the sonification
+  usage. It plays once when a listening session opens and once when it closes.
+
 ## Native Guide panel runs page actions and multi-step loops (build 1529, 2026-12-19)
 
 - **The floating panel matches the WebUI's action loop.** `JawnCompanionOverlay`
