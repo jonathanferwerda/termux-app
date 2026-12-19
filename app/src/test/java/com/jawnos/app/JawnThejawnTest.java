@@ -87,6 +87,23 @@ public class JawnThejawnTest {
             JawnThejawn.savedConfirmation(false, "", false, ""));
     }
 
+    @Test public void webMeasureStatusParsesTheOpenerResult() {
+        assertEquals("clicked", JawnThejawn.webMeasureStatus("\"clicked\""));
+        assertEquals("already", JawnThejawn.webMeasureStatus(" \"already\" "));
+        assertEquals("no_web", JawnThejawn.webMeasureStatus("\"no_web\""));
+        assertEquals("no_site", JawnThejawn.webMeasureStatus("\"no_site\""));
+        assertEquals("missing", JawnThejawn.webMeasureStatus("\"missing\""));
+        assertEquals("empty", JawnThejawn.webMeasureStatus(null));
+        assertEquals("empty", JawnThejawn.webMeasureStatus("\"\""));
+        assertEquals("empty", JawnThejawn.webMeasureStatus("null"));
+        assertEquals("error", JawnThejawn.webMeasureStatus("\"unexpected\""));
+        assertTrue(JawnThejawn.webMeasureOpened("clicked"));
+        assertTrue(JawnThejawn.webMeasureOpened("already"));
+        assertFalse(JawnThejawn.webMeasureOpened("no_web"));
+        assertFalse(JawnThejawn.webMeasureOpened("no_site"));
+        assertFalse(JawnThejawn.webMeasureOpened(""));
+    }
+
     @Test public void truncateCapsText() {
         assertEquals("abcde", JawnThejawn.truncate("abcdefgh", 5));
         assertEquals("abc", JawnThejawn.truncate("abc", 8));

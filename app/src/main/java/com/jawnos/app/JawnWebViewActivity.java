@@ -1436,6 +1436,7 @@ public class JawnWebViewActivity extends Activity {
             updatePollHandler.removeCallbacks(updatePoll);
             updatePollHandler.postDelayed(updatePoll, 30000);
             JawnCompanionOverlay.attachManager(web);
+            JawnCompanionOverlay.webMeasureIfPending(web);
             JawnCompanionOverlay.onManagerFocus(this, hasWindowFocus());
         }
     }
@@ -1811,6 +1812,7 @@ public class JawnWebViewActivity extends Activity {
                     // front, overlay when not) all start from the same row.
                     JawnCompanionOverlay.attachManager(view);
                     JawnCompanionOverlay.converseIfPending(view);
+                    JawnCompanionOverlay.webMeasureIfPending(view);
                     view.evaluateJavascript(
                         "(function(){var e=document.getElementById('thejawn_companion');"
                             + "return e?String(e.getAttribute('data-voice-surface')||'desktop'):'desktop';})()",

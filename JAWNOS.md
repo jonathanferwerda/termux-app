@@ -1,4 +1,18 @@
 
+## The phone brings the WebView forward to open the real web measure picker (build 1523, 2026-12-19)
+
+- **Web measure no longer depends on the manager page already being on screen.**
+  The native bubble's Web measure action brings `JawnWebViewActivity` forward
+  (or uses the page while it is focused) and calls the page's own
+  `window.jawnosWebMeasureOpen()` helper once the manager page is resumed or
+  loaded, waiting out the page load with a few retries. The helper restores and
+  raises the Web window (even behind another or minimized) and starts the
+  window's real `#web_measure_toggle` picker, instead of only clicking a toggle
+  that happened to have a non-null `offsetParent` in the already-visible page.
+  The native result shows "Choose the value to measure on the page." when the
+  picker opened, or the Web hint when no website window exists. `JawnThejawn`
+  parses the JS status values and `JawnThejawnTest` pins them.
+
 ## The phone circle captures, acts on context, and shares the bubble thread (build 1521, 2026-12-19)
 
 - **Circle capture is capture-first.** `JawnCircleActivity` and

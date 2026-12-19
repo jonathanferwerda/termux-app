@@ -145,6 +145,30 @@ public final class JawnThejawn {
         return T("Saved to") + " " + name + ".";
     }
 
+    /** Interpret the JSON-encoded string result of evaluateJavascript for
+     *  window.jawnosWebMeasureOpen(): the opener returns one of its status
+     *  words, and anything unreadable is an error (not a success). */
+    public static String webMeasureStatus(String raw) {
+        if (raw == null) { return "empty"; }
+        String s = raw.trim();
+        if (s.isEmpty() || "null".equalsIgnoreCase(s)) { return "empty"; }
+        if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+            s = s.substring(1, s.length() - 1).trim();
+        }
+        s = s.toLowerCase(Locale.ROOT);
+        if (s.isEmpty() || "null".equals(s)) { return "empty"; }
+        if ("clicked".equals(s) || "already".equals(s) || "no_web".equals(s)
+                || "no_site".equals(s) || "missing".equals(s) || "error".equals(s)) {
+            return s;
+        }
+        return "error";
+    }
+
+    /** True when the Web window's measure toggle was started or was already on. */
+    public static boolean webMeasureOpened(String status) {
+        return "clicked".equals(status) || "already".equals(status);
+    }
+
     public static String truncate(String text, int max) {
         if (text == null) { return ""; }
         if (max < 1 || text.length() <= max) { return text; }

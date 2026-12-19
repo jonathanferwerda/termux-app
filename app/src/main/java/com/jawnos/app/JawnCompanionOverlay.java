@@ -386,6 +386,8 @@ public final class JawnCompanionOverlay {
     private static long lastTapAt;
     private static Runnable tapPending;
     private static volatile boolean pendingConverse;
+    private static volatile boolean pendingWebMeasure;
+    private static volatile int webMeasureToken;
 
     // The server bubble row (/manager/thejawn/bubble), the WebUI/GTK parity:
     // baseline-at-load stays down, an arrival after load pops unsolicited for
@@ -2618,25 +2620,97 @@ public final class JawnCompanionOverlay {
     }
 
     private static void handleWebMeasure() {
+        final Context context = app;
+        if (context == null) { return; }
         WebView page = managerPage;
-        if (page == null) {
+        boolean onScreen = false;
+        try {
+            onScreen = page != null && page.isAttachedToWindow() && page.isShown()
+                && page.hasWindowFocus();
+        } catch (Throwable ignored) { onScreen = false; }
+        if (onScreen) {
+            pendingWebMeasure = true;
+            int token = ++webMeasureToken;
+            runWebMeasureJs(page, 0, token);
+            return;
+        }
+        /* The picker lives in the manager WebView's page. If it is not the
+           window in front, bring it forward first; onResume/onPageFinished
+           then call webMeasureIfPending(), which runs the page's own opener. */
+        pendingWebMeasure = true;
+        int token = ++webMeasureToken;
+        showContextResult(T("Opening the website\u2026"));
+        String current = null;
+        try { current = page == null ? null : page.getUrl(); } catch (Throwable ignored) { }
+        try {
+            Intent open = new Intent(context, JawnWebViewActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if (page == null || current == null || current.indexOf("/manager") < 0) {
+                open.putExtra(JawnWebViewActivity.EXTRA_URL,
+                    JawnLauncher.getManagerUrl(context, JawnLauncher.getJawnPort(context)));
+            }
+            context.startActivity(open);
+        } catch (Throwable t) {
+            pendingWebMeasure = false;
             showContextResult(T("Open a website in Web to use its data as a measure."));
             return;
         }
-        String js = "(function(){try{var e=document.querySelector('#web_measure_toggle');"
-            + "if(e&&e.offsetParent!==null){if(e.getAttribute('toggle')!=='on'){e.click();}"
-            + "return 'clicked';}return 'missing';}catch(e){return 'error';}})()";
+        if (page != null) {
+            page.postDelayed(() -> runWebMeasureJs(page, 0, token), 600);
+        }
+    }
+
+    /** The manager WebView is in front (or just loaded): run a web-measure
+     *  request that was waiting for it. Safe to call on every resume and load. */
+    public static void webMeasureIfPending(WebView page) {
+        if (!pendingWebMeasure || page == null) { return; }
+        int token = ++webMeasureToken;
+        runWebMeasureJs(page, 0, token);
+    }
+
+    private static void runWebMeasureJs(final WebView page, final int attempt,
+            final int token) {
+        if (!pendingWebMeasure || page == null || token != webMeasureToken) { return; }
+        String js = "(function(){try{"
+            + "return (typeof window.jawnosWebMeasureOpen==='function')"
+            + "?window.jawnosWebMeasureOpen():'missing';"
+            + "}catch(e){return 'error';}})()";
         try {
             page.evaluateJavascript(js, value -> {
-                if (value != null && value.contains("clicked")) {
-                    showContextResult(T("Choose the value to measure on the page."));
+                if (!pendingWebMeasure || token != webMeasureToken) { return; }
+                String status = JawnThejawn.webMeasureStatus(value);
+                if (("missing".equals(status) || "empty".equals(status))
+                        && attempt < 8) {
+                    page.postDelayed(
+                        () -> runWebMeasureJs(page, attempt + 1, token), 600);
+                    return;
                 }
-                else {
-                    showContextResult(T("Open a website in Web to use its data as a measure."));
-                }
+                pendingWebMeasure = false;
+                final String message = JawnThejawn.webMeasureOpened(status)
+                    ? T("Choose the value to measure on the page.")
+                    : T("Open a website in Web to use its data as a measure.");
+                ui.post(() -> {
+                    if (bubble != null && bubbleContextActive && !bubbleCaptureActive
+                            && !bubbleUnsolicited) {
+                        showContextResult(message);
+                    }
+                    else if (app != null) {
+                        try {
+                            android.widget.Toast.makeText(app, message,
+                                android.widget.Toast.LENGTH_SHORT).show();
+                        } catch (Throwable ignored) { }
+                    }
+                });
             });
-        } catch (Throwable ignored) {
-            showContextResult(T("Open a website in Web to use its data as a measure."));
+        } catch (Throwable t) {
+            if (attempt < 2) {
+                page.postDelayed(() -> runWebMeasureJs(page, attempt + 1, token), 600);
+            }
+            else {
+                pendingWebMeasure = false;
+                ui.post(() -> showContextResult(
+                    T("Open a website in Web to use its data as a measure.")));
+            }
         }
     }
 
