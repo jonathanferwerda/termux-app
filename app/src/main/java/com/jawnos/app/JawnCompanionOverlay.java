@@ -2483,6 +2483,7 @@ public final class JawnCompanionOverlay {
             final String appKey = JawnThejawn.appKey(label);
             text = JawnThejawn.truncate(text, 6000);
             selection = JawnThejawn.truncate(selection, 4000);
+            String url = JawnThejawn.firstUrl(title, text);
             String contextJson = "";
             try {
                 JSONObject payload = new JSONObject();
@@ -2490,6 +2491,7 @@ public final class JawnCompanionOverlay {
                 payload.put("label", label);
                 payload.put("app", appKey);
                 payload.put("title", title);
+                payload.put("url", url);
                 payload.put("text", text);
                 payload.put("selection", selection);
                 contextJson = payload.toString();
@@ -2497,10 +2499,11 @@ public final class JawnCompanionOverlay {
             final String fpkg = pkg;
             final String flabel = label;
             final String ftitle = title;
+            final String furl = url;
             final String ftext = text;
             final String fselection = selection;
             String body = JawnThejawn.contextBody(contextJson, appKey, flabel, fpkg,
-                ftitle, "", fselection, ftext, "");
+                ftitle, furl, fselection, ftext, "");
             String raw = managerPost(context, "/manager/thejawn/context", body);
             ui.post(() -> {
                 if (generation != bubbleContextGeneration || bubble == null

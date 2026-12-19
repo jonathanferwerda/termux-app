@@ -1,4 +1,13 @@
 
+## A browser page offers the website context actions (build 1525, 2026-12-19)
+
+- **Website context on Android.** The tap context reads the first http(s) URL
+  from the foreground app's accessibility title/text (the browser address bar),
+  so a page in a phone browser offers Use data as a measure and Save this data
+  like the WebUI's Web window. The measure opener is handed that URL and site
+  app, opens the page in a real Web window when none is open, and then starts
+  its measure toggle.
+
 ## Circle-to-look works over other apps; accessibility screenshots and CSRF (build 1524, 2026-12-19)
 
 - **Overlay requests carry the CSRF mark.** The native house HTTP helper now

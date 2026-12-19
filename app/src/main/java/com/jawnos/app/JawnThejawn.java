@@ -165,6 +165,34 @@ public final class JawnThejawn {
         return "error";
     }
 
+    /** The first URL in the accessibility title or text, for website context
+     *  actions (the browser address bar usually carries it as visible text). */
+    public static String firstUrl(String title, String text) {
+        String found = findUrl(title);
+        if (!found.isEmpty()) { return found; }
+        return findUrl(text);
+    }
+
+    private static String findUrl(String value) {
+        if (value == null || value.isEmpty()) { return ""; }
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+            "https?://[^\\s\\\"'<>]+", java.util.regex.Pattern.CASE_INSENSITIVE)
+            .matcher(value);
+        while (m.find()) {
+            String url = m.group();
+            while (!url.isEmpty()) {
+                char c = url.charAt(url.length() - 1);
+                if (c == '.' || c == ',' || c == ';' || c == ')' || c == ']' || c == '}'
+                        || c == '\'' || c == '"') {
+                    url = url.substring(0, url.length() - 1);
+                }
+                else { break; }
+            }
+            if (url.length() > 8) { return url; }
+        }
+        return "";
+    }
+
     /** Mark a native house request as the app's own XHR, so the manager's CSRF
      *  rule admits a cookie-authenticated POST the same way it admits the
      *  WebUI's jQuery calls. */

@@ -128,6 +128,17 @@ public class JawnThejawnTest {
         assertEquals(100f, trail[0], 0.01f);
     }
 
+    @Test public void firstUrlFindsTheAddressInTitleOrText() {
+        assertEquals("https://example.com/data",
+            JawnThejawn.firstUrl("Example", "Address: https://example.com/data, read more"));
+        assertEquals("https://example.com/a",
+            JawnThejawn.firstUrl("https://example.com/a", "body text"));
+        assertEquals("", JawnThejawn.firstUrl("No link", "plain words"));
+        assertEquals("", JawnThejawn.firstUrl(null, null));
+        assertEquals("http://localhost:8765/x",
+            JawnThejawn.firstUrl("", "http://localhost:8765/x)"));
+    }
+
     @Test public void nativeRequestsAreMarkedAsXhr() throws Exception {
         java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
             new java.net.URL("https://127.0.0.1:1/").openConnection();
