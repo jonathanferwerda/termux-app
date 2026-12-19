@@ -3,11 +3,15 @@ package com.jawnos.app;
 import android.Manifest;
 import android.animation.ValueAnimator;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.net.Uri;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -40,11 +44,13 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -52,6 +58,8 @@ import org.json.JSONObject;
 import android.util.Base64;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -61,6 +69,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import static com.jawnos.app.JawnThejawn.T;
 
 /**
  * The floating Jawn: the phone's companion in a real Android overlay window.
@@ -328,6 +338,16 @@ public final class JawnCompanionOverlay {
     private static TextView bubbleUp;
     private static TextView bubbleDown;
     private static EditText bubbleInput;
+    private static LinearLayout bubbleComposer;
+    private static HorizontalScrollView bubbleCaptureScroll;
+    private static LinearLayout bubbleCaptureActions;
+    private static LinearLayout bubbleShotPanel;
+    private static EditText bubbleShotApp;
+    private static LinearLayout bubbleShotSuggestions;
+    private static LinearLayout bubbleContextRow;
+    private static TextView bubbleContextLabel;
+    private static TextView bubbleContextResult;
+    private static LinearLayout bubbleContextChips;
     private static WindowManager.LayoutParams bubbleParams;
     private static String bubbleSide = "above";
     private static String bubbleTextValue = "";
@@ -337,6 +357,29 @@ public final class JawnCompanionOverlay {
     private static String bubbleReplyPrevValue = "";
     private static boolean bubbleChatOpen;
     private static boolean bubbleBusy;
+    // Circle capture (Read / Copy / Screenshot / Translate / Detect): held in
+    // memory, never written to the conversation thread or local exchange.
+    private static boolean bubbleCaptureActive;
+    private static String bubbleCaptureKind = "";
+    private static String bubbleCaptureText = "";
+    private static String bubbleCaptureImage = "";
+    private static String bubbleCaptureShape = "";
+    private static String bubbleCaptureMime = "image/png";
+    // Screenshot chooser state.
+    private static String bubbleShotSelectedApp = "";
+    private static boolean bubbleShotSettingText;
+    private static Runnable bubbleShotDebounce;
+    private static int bubbleShotGeneration;
+    // Context-aware tap state.
+    private static boolean bubbleContextActive;
+    private static JSONArray bubbleContextActions;
+    private static String bubbleContextPackage = "";
+    private static String bubbleContextApp = "";
+    private static String bubbleContextTitle = "";
+    private static String bubbleContextText = "";
+    private static String bubbleContextSelection = "";
+    private static int bubbleContextGeneration;
+    private static int bubbleThreadGeneration;
     private static int bubbleCardWidth;
     /** Soft-keyboard height in px while it is up (IME insets), else 0. */
     private static int bubbleImeHeight;
@@ -1501,59 +1544,214 @@ public final class JawnCompanionOverlay {
         }
     }
 
-    /** Post an already-cropped bitmap to the vision role and speak the
-     *  answer in the bubble. Runs off the UI thread; caller recycles. */
-    private static void postLookBitmap(final Bitmap crop, final String shape) {
-        voiceNotice("Looking\u2026");
-        new Thread(new Runnable() {
-            @Override public void run() {
-                String text = "I could not look at that just now.";
-                try {
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    if (crop != null && crop.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                        String image = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
-                        String body = "image=" + URLEncoder.encode(image, "UTF-8");
-                        if (shape != null) {
-                            body += "&shape=" + URLEncoder.encode(shape, "UTF-8");
-                        }
-                        String answer = managerRequest(app,
-                            "/manager/sound/wake/look", body, 120000);
-                        if (answer != null) {
-                            JSONObject json = new JSONObject(answer);
-                            text = json.optString("text",
-                                json.optString("error", text));
-                        }
-                    }
-                } catch (Throwable ignored) { }
-                finally {
-                    if (crop != null) { try { crop.recycle(); } catch (Throwable ignored) { } }
-                }
-                final String said = text;
-                ui.post(new Runnable() {
-                    @Override public void run() { voiceNotice(said); }
-                });
-            }
-        }).start();
+    private static JSONObject parseJsonObject(String raw) {
+        if (raw == null) { return null; }
+        try { return new JSONObject(raw); }
+        catch (Throwable ignored) { return null; }
     }
 
-    /** POST circled-region text to the same look route the image path uses.
-     *  Returns the spoken answer text, or null when the request or reply fails
-     *  so callers can fall back to the screenshot/WebView path. */
-    public static String postLookText(Context context, String text, String shape) {
-        if (context == null || text == null || text.trim().isEmpty()) { return null; }
-        try {
-            String body = "text=" + URLEncoder.encode(text, "UTF-8");
-            if (shape != null) {
-                body += "&shape=" + URLEncoder.encode(shape, "UTF-8");
+    private static boolean okJson(JSONObject json) {
+        if (json == null) { return false; }
+        return json.optInt("ok", 0) == 1 || json.optBoolean("ok", false);
+    }
+
+    /** Play an answer through the house voice, the same way the WebUI does. */
+    private static void speakAnswer(final Context context, String text) {
+        final String spoken = JawnThejawn.truncate(text == null ? "" : text.trim(), 800);
+        if (context == null || spoken.isEmpty()) { return; }
+        new Thread(() -> managerPost(context, "/manager/assistant/say",
+            "text=" + JawnThejawn.urlEncode(spoken) + "&kind=answer"),
+            "jawn-thejawn-speak").start();
+    }
+
+    private static void showCapturedFailure(final Context context, final String message) {
+        final Context application = context == null ? app : context.getApplicationContext();
+        if (application == null) { return; }
+        app = application;
+        show(application);
+        final String said = message == null || message.trim().isEmpty()
+            ? T("I could not look at that just now.") : message.trim();
+        ui.post(() -> {
+            if (window == null) { return; }
+            clearBubbleCapture();
+            clearBubbleContext();
+            if (bubble == null) { buildBubble(false); }
+            if (bubble == null) { return; }
+            bubbleTextValue = said;
+            bubbleChatOpen = false;
+            bubbleShownId = "";
+            bubbleVerdictId = "";
+            bubbleUnsolicited = false;
+            cancelBubbleIdle();
+            paintBubble();
+        });
+    }
+
+    /** Show a completed capture in the bubble with the five action chips.
+     *  The conversation pair/thread are deliberately untouched. */
+    private static void showCapturedBubble(final Context context, final String kind,
+            final String text, final String image, final String shape,
+            final String mime, final String note) {
+        final Context application = context == null ? app : context.getApplicationContext();
+        if (application == null) { return; }
+        app = application;
+        show(application);
+        ui.post(() -> {
+            if (window == null) { return; }
+            bubbleCaptureActive = true;
+            bubbleCaptureKind = kind == null ? "" : kind;
+            bubbleCaptureText = text == null ? "" : text;
+            bubbleCaptureImage = image == null ? "" : image;
+            bubbleCaptureShape = shape == null ? "" : shape;
+            bubbleCaptureMime = mime == null || mime.isEmpty() ? "image/png" : mime;
+            bubbleContextActive = false;
+            bubbleContextActions = null;
+            bubbleShownId = "";
+            bubbleVerdictId = "";
+            bubbleUnsolicited = false;
+            cancelBubbleIdle();
+            bubbleGuideGeneration++;
+            stopGuidePoll();
+            bubbleBusy = false;
+            String status = note == null ? "" : note.trim();
+            if (status.isEmpty()) {
+                status = T("Captured");
+                if ("text".equals(bubbleCaptureKind) && !bubbleCaptureText.trim().isEmpty()) {
+                    String words = bubbleCaptureText.replaceAll("\\s+", " ").trim();
+                    if (words.length() > 160) { words = words.substring(0, 160) + "\u2026"; }
+                    if (!words.isEmpty()) { status = T("Captured") + ": " + words; }
+                }
             }
-            String answer = managerRequest(context,
-                "/manager/sound/wake/look", body, 120000);
-            if (answer == null) { return null; }
-            JSONObject json = new JSONObject(answer);
-            return json.optString("text", json.optString("error", null));
-        } catch (Throwable ignored) {
-            return null;
+            bubbleTextValue = status;
+            if (bubble == null) {
+                buildBubble(false);
+            }
+            else {
+                hideKeyboard(bubble);
+                paintBubble();
+            }
+        });
+    }
+
+    private static void clearBubbleCapture() {
+        bubbleCaptureActive = false;
+        bubbleCaptureKind = "";
+        bubbleCaptureText = "";
+        bubbleCaptureImage = "";
+        bubbleCaptureShape = "";
+        bubbleCaptureMime = "image/png";
+        bubbleShotSelectedApp = "";
+        bubbleShotSettingText = false;
+        bubbleShotGeneration++;
+        if (bubbleShotDebounce != null) {
+            ui.removeCallbacks(bubbleShotDebounce);
+            bubbleShotDebounce = null;
         }
+        if (bubbleShotPanel != null) { bubbleShotPanel.setVisibility(View.GONE); }
+        if (bubbleShotSuggestions != null) { bubbleShotSuggestions.removeAllViews(); }
+        if (bubbleShotApp != null) {
+            bubbleShotSettingText = true;
+            bubbleShotApp.setText("");
+            bubbleShotSettingText = false;
+        }
+    }
+
+    private static void postLookImageBase64(final Context context, final String local,
+                                            final String shape) {
+        if (context == null || local == null || local.trim().isEmpty()) { return; }
+        final Context application = context.getApplicationContext();
+        app = application;
+        new Thread(() -> {
+            String body = JawnThejawn.lookBody("capture", "", local, shape, null);
+            String raw = managerRequest(application, "/manager/sound/wake/look", body, 120000);
+            JSONObject json = parseJsonObject(raw);
+            if (json != null && !okJson(json)) {
+                showCapturedFailure(application,
+                    json.optString("error", T("I could not look at that just now.")));
+                return;
+            }
+            String image = local;
+            String mime = "image/png";
+            String capturedShape = shape;
+            if (json != null) {
+                JSONObject img = json.optJSONObject("image");
+                if (img != null) {
+                    String data = JawnThejawn.stripDataUri(img.optString("data", ""));
+                    if (!data.isEmpty()) { image = data; }
+                    String m = img.optString("mime", "");
+                    if (!m.isEmpty()) { mime = m; }
+                }
+                String sh = json.optString("shape", "");
+                if (!sh.isEmpty()) { capturedShape = sh; }
+            }
+            showCapturedBubble(application, "image", "", image, capturedShape, mime, "");
+        }, "jawn-circle-capture-image").start();
+    }
+
+    /** Post an already-cropped bitmap as the capture image (op=capture, no
+     *  model call) and open the bubble with action chips. Runs off the UI
+     *  thread; takes ownership of the bitmap. */
+    private static void postLookBitmap(final Bitmap crop, final String shape) {
+        if (crop == null) {
+            final Context context = app;
+            if (context != null) {
+                show(context);
+                ui.post(() -> voiceNotice(T("I could not look at that just now.")));
+            }
+            return;
+        }
+        final Context context = app;
+        new Thread(() -> {
+            String local = null;
+            try {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                if (crop.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    byte[] bytes = out.toByteArray();
+                    if (bytes.length > 0) {
+                        local = Base64.encodeToString(bytes, Base64.NO_WRAP);
+                    }
+                }
+            }
+            catch (Throwable ignored) { }
+            finally {
+                try { crop.recycle(); } catch (Throwable ignored) { }
+            }
+            if (local == null) {
+                showCapturedFailure(context, T("I could not look at that just now."));
+                return;
+            }
+            postLookImageBase64(context, local, shape);
+        }, "jawn-circle-capture-encode").start();
+    }
+
+    /** POST circled-region text with op=capture and open the bubble with the
+     *  capture action chips. Returns true when the text was accepted. */
+    public static boolean postLookText(Context context, String text, String shape) {
+        if (context == null || text == null || text.trim().isEmpty()) { return false; }
+        final Context application = context.getApplicationContext();
+        app = application;
+        show(context);
+        final String trimmed = text.trim();
+        new Thread(() -> {
+            String body = JawnThejawn.lookBody("capture", trimmed, "", shape, null);
+            String raw = managerRequest(application, "/manager/sound/wake/look", body, 120000);
+            JSONObject json = parseJsonObject(raw);
+            if (json != null && !okJson(json)) {
+                showCapturedFailure(application,
+                    json.optString("error", T("I could not look at that just now.")));
+                return;
+            }
+            String captured = trimmed;
+            String capturedShape = shape;
+            if (json != null) {
+                String t = json.optString("text", "");
+                if (!t.trim().isEmpty()) { captured = t.trim(); }
+                String sh = json.optString("shape", "");
+                if (!sh.isEmpty()) { capturedShape = sh; }
+            }
+            showCapturedBubble(application, "text", captured, "", capturedShape, "", "");
+        }, "jawn-circle-capture-text").start();
+        return true;
     }
 
     /** Show the bubble and speak an already-parsed look answer. */
@@ -1568,7 +1766,7 @@ public final class JawnCompanionOverlay {
     }
 
     /** A screenshot handed over by the system assistant (ACTION_ASSIST /
-     *  VoiceInteractionSession): look at the whole frame. Takes ownership
+     *  VoiceInteractionSession): capture the whole frame. Takes ownership
      *  of the bitmap (recycled after posting). */
     public static void lookAtAssistScreenshot(Context context, Bitmap screenshot) {
         if (screenshot == null) { return; }
@@ -1578,7 +1776,7 @@ public final class JawnCompanionOverlay {
     }
 
     /** A full-screen capture plus the circle drawn on it (raw screen px):
-     *  crop to the box, black out everything outside the trail, and look.
+     *  crop to the box, black out everything outside the trail, and capture.
      *  Takes ownership of the full-frame bitmap. */
     public static void lookAtScreenCrop(Context context, Bitmap full,
                                         float minX, float minY, float maxX, float maxY,
@@ -1622,16 +1820,16 @@ public final class JawnCompanionOverlay {
         }
     }
 
-    /** A completed circle: snapshot its box, ask the vision role, and put
-     *  the answer in the speech bubble. Runs off the UI thread. */
+    /** A completed circle: capture only (no model call), keep the image or
+     *  accessibility text in memory, and open the bubble with action chips.
+     *  Runs off the UI thread. */
     private static void circleLook(final float minX, final float minY,
                                    final float maxX, final float maxY,
                                    final List<float[]> trail,
                                    final String shape) {
-        voiceNotice("Looking\u2026");
+        voiceNotice(T("Looking\u2026"));
         new Thread(new Runnable() {
             @Override public void run() {
-                String text = "I could not look at that just now.";
                 try {
                     // Accessibility mode is preferred when it is enabled and
                     // can read text from the circled region; otherwise fall
@@ -1639,14 +1837,7 @@ public final class JawnCompanionOverlay {
                     String region = JawnAccessibilityService.regionText(app,
                         minX, minY, maxX, maxY);
                     if (region != null && !region.isEmpty()) {
-                        String looked = postLookText(app, region, shape);
-                        if (looked != null) {
-                            final String said = looked;
-                            ui.post(new Runnable() {
-                                @Override public void run() { voiceNotice(said); }
-                            });
-                            return;
-                        }
+                        if (postLookText(app, region, shape)) { return; }
                     }
                     // The WebView snapshot is only honest while the manager
                     // page is actually on screen. Circled from another app
@@ -1661,7 +1852,7 @@ public final class JawnCompanionOverlay {
                             @Override public void run() {
                                 Object ctx = managerPage == null ? null : managerPage.getContext();
                                 if (!(ctx instanceof android.app.Activity)) {
-                                    voiceNotice("I could not look at that just now.");
+                                    showCapturedFailure(app, T("I could not look at that just now."));
                                     return;
                                 }
                                 float[] flat = new float[trail.size() * 2];
@@ -1676,7 +1867,8 @@ public final class JawnCompanionOverlay {
                                                 lookAtScreenCrop(app, bmp, minX, minY,
                                                     maxX, maxY, flat, shape);
                                             } else {
-                                                voiceNotice("I could not look at that just now.");
+                                                showCapturedFailure(app,
+                                                    T("I could not look at that just now."));
                                             }
                                         }
                                     });
@@ -1685,25 +1877,14 @@ public final class JawnCompanionOverlay {
                         return;
                     }
                     if (image != null) {
-                        String body = "image=" + URLEncoder.encode(image, "UTF-8");
-                        if (shape != null) {
-                            body += "&shape=" + URLEncoder.encode(shape, "UTF-8");
-                        }
-                        String answer = managerRequest(app,
-                            "/manager/sound/wake/look", body, 120000);
-                        if (answer != null) {
-                            JSONObject json = new JSONObject(answer);
-                            text = json.optString("text",
-                                json.optString("error", text));
-                        }
+                        postLookImageBase64(app, image, shape);
+                    }
+                    else {
+                        showCapturedFailure(app, T("I could not look at that just now."));
                     }
                 } catch (Throwable ignored) { }
-                final String said = text;
-                ui.post(new Runnable() {
-                    @Override public void run() { voiceNotice(said); }
-                });
             }
-        }).start();
+        }, "jawn-circle-capture-look").start();
     }
 
 
@@ -1937,6 +2118,664 @@ public final class JawnCompanionOverlay {
         return line;
     }
 
+    private static TextView addBubbleChip(LinearLayout row, String label,
+            View.OnClickListener click) {
+        if (row == null) { return null; }
+        TextView chip = bubbleAction(label);
+        chip.setOnClickListener(click);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT);
+        if (row.getChildCount() > 0) { lp.leftMargin = dp(app, 4); }
+        row.addView(chip, lp);
+        return chip;
+    }
+
+
+    // ---- circle capture actions, context-aware tap, shared thread ---------
+
+    private static void showCaptureResult(String text) {
+        if (bubble == null || !bubbleCaptureActive) { return; }
+        bubbleTextValue = text == null ? "" : text;
+        paintBubble();
+    }
+
+    private static void runCaptureAction(final String op) {
+        if (!bubbleCaptureActive) { return; }
+        final Context context = app;
+        if (op == null) { return; }
+        if ("copy".equals(op)) { copyCapture(); return; }
+        if ("screenshot".equals(op)) { openShotChooser(); return; }
+        if (!"detect".equals(op) && !"read".equals(op) && !"translate".equals(op)) { return; }
+        final String text = bubbleCaptureText == null ? "" : bubbleCaptureText;
+        final String image = bubbleCaptureImage == null ? "" : bubbleCaptureImage;
+        final String shape = bubbleCaptureShape == null ? "" : bubbleCaptureShape;
+        if (context == null) { return; }
+        if (text.trim().isEmpty() && image.trim().isEmpty()) {
+            showCaptureResult(T("Nothing to look at."));
+            return;
+        }
+        showCaptureResult(T("Working\u2026"));
+        new Thread(() -> {
+            String body = JawnThejawn.lookBody(op, text, image, shape, null);
+            String raw = managerRequest(context, "/manager/sound/wake/look", body, 120000);
+            JSONObject json = parseJsonObject(raw);
+            boolean ok = okJson(json);
+            String out = "";
+            boolean speak = false;
+            if (!ok) {
+                String err = json == null ? "" : json.optString("error", "");
+                out = err.isEmpty()
+                    ? ("translate".equals(op) ? T("I could not translate that.")
+                        : T("I could not look at that just now."))
+                    : err;
+            }
+            else if ("translate".equals(op)) {
+                out = json.optString("translation", json.optString("text", ""));
+                if (out.isEmpty()) { out = T("Nothing came back."); }
+            }
+            else if ("read".equals(op)) {
+                out = json.optString("text", "");
+                if (out.isEmpty()) { out = T("Nothing came back."); }
+                Object sp = json.opt("speak");
+                speak = (sp instanceof Boolean) ? (Boolean) sp : json.optInt("speak", 0) == 1;
+            }
+            else {
+                out = json.optString("text", "");
+                if (out.isEmpty()) { out = T("Nothing came back."); }
+            }
+            final String reply = out;
+            final boolean shouldSpeak = speak;
+            ui.post(() -> {
+                if (bubble == null || !bubbleCaptureActive) { return; }
+                showCaptureResult(reply);
+                if ("read".equals(op) && shouldSpeak) { speakAnswer(context, reply); }
+            });
+        }, "jawn-thejawn-capture-act").start();
+    }
+
+    private static void copyCapture() {
+        final Context context = app;
+        if (context == null) { return; }
+        String text = bubbleCaptureText == null ? "" : bubbleCaptureText;
+        String image = bubbleCaptureImage == null ? "" : bubbleCaptureImage;
+        try {
+            ClipboardManager clipboard = (ClipboardManager) context
+                .getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard == null) {
+                showCaptureResult(T("I could not copy that."));
+                return;
+            }
+            if (!text.trim().isEmpty()) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("Jawn", text));
+                showCaptureResult(T("Copied."));
+                return;
+            }
+            if (image.trim().isEmpty()) {
+                showCaptureResult(T("Nothing to look at."));
+                return;
+            }
+            byte[] bytes = Base64.decode(JawnThejawn.stripDataUri(image), Base64.DEFAULT);
+            File dir = new File(context.getCacheDir(), "captures");
+            if (!dir.exists() && !dir.mkdirs()) {
+                showCaptureResult(T("I could not copy that."));
+                return;
+            }
+            File file = new File(dir, "jawn-capture-" + System.currentTimeMillis() + ".png");
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                out.write(bytes);
+            }
+            Uri uri = FileProvider.getUriForFile(context,
+                context.getPackageName() + ".jawnupdates", file);
+            try {
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("image/png");
+                List<ResolveInfo> targets = context.getPackageManager()
+                    .queryIntentActivities(send, 0);
+                if (targets != null) {
+                    for (ResolveInfo info : targets) {
+                        if (info == null || info.activityInfo == null) { continue; }
+                        try {
+                            context.grantUriPermission(info.activityInfo.packageName, uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        } catch (Throwable ignored) { }
+                    }
+                }
+            } catch (Throwable ignored) { }
+            ClipData clip = ClipData.newUri(context.getContentResolver(), "Jawn capture", uri);
+            clipboard.setPrimaryClip(clip);
+            showCaptureResult(T("Copied."));
+        } catch (Throwable t) {
+            JawnLog.append("companion bubble: copy failed: " + t);
+            showCaptureResult(T("I could not copy that."));
+        }
+    }
+
+    private static void openShotChooser() {
+        if (!bubbleCaptureActive || bubble == null) { return; }
+        if (bubbleCaptureImage == null || bubbleCaptureImage.trim().isEmpty()) {
+            showCaptureResult(T("No picture to save."));
+            return;
+        }
+        if (bubbleShotPanel == null) { return; }
+        bubbleShotSelectedApp = "";
+        bubbleShotSettingText = true;
+        if (bubbleShotApp != null) { bubbleShotApp.setText(""); }
+        bubbleShotSettingText = false;
+        if (bubbleShotSuggestions != null) { bubbleShotSuggestions.removeAllViews(); }
+        bubbleShotPanel.setVisibility(View.VISIBLE);
+        scheduleShotSuggestions();
+        paintBubble();
+    }
+
+    private static void hideShotChooser() {
+        bubbleShotSelectedApp = "";
+        bubbleShotGeneration++;
+        if (bubbleShotDebounce != null) {
+            ui.removeCallbacks(bubbleShotDebounce);
+            bubbleShotDebounce = null;
+        }
+        if (bubbleShotPanel != null) { bubbleShotPanel.setVisibility(View.GONE); }
+        if (bubbleShotSuggestions != null) { bubbleShotSuggestions.removeAllViews(); }
+        if (bubbleShotApp != null) {
+            bubbleShotSettingText = true;
+            bubbleShotApp.setText("");
+            bubbleShotSettingText = false;
+        }
+        paintBubble();
+    }
+
+    private static void scheduleShotSuggestions() {
+        if (bubbleShotDebounce != null) { ui.removeCallbacks(bubbleShotDebounce); }
+        final String q = bubbleShotApp == null ? ""
+            : bubbleShotApp.getText().toString().trim();
+        final int generation = ++bubbleShotGeneration;
+        if (app == null) { return; }
+        bubbleShotDebounce = () -> {
+            bubbleShotDebounce = null;
+            fetchShotSuggestions(q, generation);
+        };
+        ui.postDelayed(bubbleShotDebounce, 220L);
+    }
+
+    private static void fetchShotSuggestions(final String q, final int generation) {
+        final Context context = app;
+        if (context == null) { return; }
+        new Thread(() -> {
+            String raw = managerGet(context, JawnThejawn.suggestPath(q, 6));
+            JSONObject json = parseJsonObject(raw);
+            JSONArray apps = json == null ? null : json.optJSONArray("apps");
+            final List<String[]> items = new ArrayList<>();
+            if (apps != null) {
+                for (int i = 0; i < apps.length(); i++) {
+                    JSONObject row = apps.optJSONObject(i);
+                    if (row == null) { continue; }
+                    String appKey = row.optString("app", "").trim();
+                    String title = row.optString("title", appKey).trim();
+                    if (appKey.isEmpty()) { continue; }
+                    items.add(new String[]{appKey, title.isEmpty() ? appKey : title});
+                }
+            }
+            ui.post(() -> applyShotSuggestions(items, generation));
+        }, "jawn-thejawn-suggest").start();
+    }
+
+    private static void applyShotSuggestions(final List<String[]> items,
+                                             final int generation) {
+        if (generation != bubbleShotGeneration || bubble == null
+                || !bubbleCaptureActive || bubbleShotSuggestions == null) { return; }
+        bubbleShotSuggestions.removeAllViews();
+        if (items == null || items.isEmpty()) { return; }
+        int count = Math.min(6, items.size());
+        for (int i = 0; i < count; i++) {
+            final String appKey = items.get(i)[0];
+            final String title = items.get(i)[1];
+            TextView row = new TextView(app);
+            row.setText(title);
+            row.setTextColor(COL_INK);
+            row.setTextSize(12);
+            row.setPadding(dp(app, 8), dp(app, 4), dp(app, 8), dp(app, 4));
+            row.setBackground(roundedBackground(COL_PANEL_2, 6f, COL_LINE, 1f));
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setContentDescription(title);
+            row.setOnClickListener(v -> {
+                bubbleShotSelectedApp = appKey;
+                bubbleShotSettingText = true;
+                if (bubbleShotApp != null) { bubbleShotApp.setText(title); }
+                bubbleShotSettingText = false;
+                if (bubbleShotSuggestions != null) {
+                    bubbleShotSuggestions.removeAllViews();
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i > 0) { lp.topMargin = dp(app, 3); }
+            bubbleShotSuggestions.addView(row, lp);
+        }
+    }
+
+    private static void saveCaptureScreenshot() {
+        if (bubble == null || !bubbleCaptureActive) { return; }
+        final Context context = app;
+        if (context == null) { return; }
+        final String image = bubbleCaptureImage == null ? "" : bubbleCaptureImage;
+        if (image.trim().isEmpty()) {
+            showCaptureResult(T("No picture to save."));
+            return;
+        }
+        String target = bubbleShotSelectedApp == null ? "" : bubbleShotSelectedApp.trim();
+        if (target.isEmpty() && bubbleShotApp != null) {
+            target = bubbleShotApp.getText().toString().trim();
+        }
+        final String appParam = target;
+        final String shape = bubbleCaptureShape == null ? "" : bubbleCaptureShape;
+        showCaptureResult(T("Saving\u2026"));
+        new Thread(() -> {
+            String body = JawnThejawn.captureSaveBody(image, appParam, shape);
+            String raw = managerPost(context, "/manager/thejawn/capture/save", body);
+            JSONObject json = parseJsonObject(raw);
+            boolean ok = okJson(json);
+            String appName = json == null ? "" : json.optString("app_name",
+                json.optString("app", ""));
+            boolean unclaimed = json != null && (json.optInt("unclaimed", 0) == 1
+                || json.optBoolean("unclaimed", false));
+            String error = json == null ? "" : json.optString("error", "");
+            final String message = JawnThejawn.savedConfirmation(ok, appName,
+                unclaimed, error);
+            ui.post(() -> {
+                if (bubble == null || !bubbleCaptureActive) { return; }
+                if (ok) { hideShotChooser(); }
+                showCaptureResult(message);
+            });
+        }, "jawn-thejawn-capture-save").start();
+    }
+
+    private static void clearBubbleContext() {
+        bubbleContextGeneration++;
+        bubbleContextActive = false;
+        bubbleContextActions = null;
+        bubbleContextPackage = "";
+        bubbleContextApp = "";
+        bubbleContextTitle = "";
+        bubbleContextText = "";
+        bubbleContextSelection = "";
+        if (bubbleContextRow != null) { bubbleContextRow.setVisibility(View.GONE); }
+        if (bubbleContextLabel != null) { bubbleContextLabel.setText(""); }
+        if (bubbleContextResult != null) {
+            bubbleContextResult.setText("");
+            bubbleContextResult.setVisibility(View.GONE);
+        }
+        if (bubbleContextChips != null) { bubbleContextChips.removeAllViews(); }
+    }
+
+    private static void loadBubbleContext() {
+        final Context context = app;
+        if (context == null) { return; }
+        final int generation = ++bubbleContextGeneration;
+        new Thread(() -> {
+            String pkg = "";
+            String label = "";
+            String title = "";
+            String text = "";
+            String selection = "";
+            try {
+                JSONObject ctx = JawnAccessibilityService.context(context, null);
+                if (ctx != null) {
+                    pkg = ctx.optString("package", "");
+                    label = ctx.optString("label", "");
+                    title = ctx.optString("window_title", "");
+                    text = ctx.optString("text", "");
+                    selection = ctx.optString("selection", "");
+                }
+            } catch (Throwable ignored) { }
+            if (label.trim().isEmpty() && !pkg.trim().isEmpty()) {
+                try {
+                    PackageManager pm = context.getPackageManager();
+                    CharSequence cs = pm.getApplicationLabel(
+                        pm.getApplicationInfo(pkg, 0));
+                    if (cs != null) { label = cs.toString(); }
+                } catch (Throwable ignored) { }
+            }
+            final String appKey = JawnThejawn.appKey(label);
+            text = JawnThejawn.truncate(text, 6000);
+            selection = JawnThejawn.truncate(selection, 4000);
+            String contextJson = "";
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("package", pkg);
+                payload.put("label", label);
+                payload.put("app", appKey);
+                payload.put("title", title);
+                payload.put("text", text);
+                payload.put("selection", selection);
+                contextJson = payload.toString();
+            } catch (Throwable ignored) { }
+            final String fpkg = pkg;
+            final String flabel = label;
+            final String ftitle = title;
+            final String ftext = text;
+            final String fselection = selection;
+            String body = JawnThejawn.contextBody(contextJson, appKey, flabel, fpkg,
+                ftitle, "", fselection, ftext, "");
+            String raw = managerPost(context, "/manager/thejawn/context", body);
+            ui.post(() -> {
+                if (generation != bubbleContextGeneration || bubble == null
+                        || bubbleCaptureActive || bubbleUnsolicited) { return; }
+                bubbleContextPackage = fpkg;
+                bubbleContextApp = appKey;
+                bubbleContextTitle = ftitle;
+                bubbleContextText = ftext;
+                bubbleContextSelection = fselection;
+                applyBubbleContext(raw, generation);
+            });
+        }, "jawn-thejawn-context").start();
+    }
+
+    private static void applyBubbleContext(String raw, int generation) {
+        if (generation != bubbleContextGeneration || bubble == null
+                || bubbleCaptureActive || bubbleUnsolicited) { return; }
+        JSONObject json = parseJsonObject(raw);
+        if (json == null || !okJson(json)) {
+            clearBubbleContext();
+            paintBubble();
+            return;
+        }
+        String label = json.optString("label", "");
+        String detail = json.optString("detail", "");
+        if (!label.trim().isEmpty()) { label = T(label.trim()); }
+        if (!detail.trim().isEmpty()) { detail = T(detail.trim()); }
+        JSONArray actions = json.optJSONArray("actions");
+        String pkg = json.optString("package", bubbleContextPackage);
+        String appKey = json.optString("app", bubbleContextApp);
+        if (pkg != null && !pkg.isEmpty()) { bubbleContextPackage = pkg; }
+        if (appKey != null && !appKey.isEmpty()) { bubbleContextApp = appKey; }
+        bubbleContextActions = actions;
+        String display = label;
+        if (!detail.isEmpty()) {
+            display = display.isEmpty() ? detail : display + " \u00b7 " + detail;
+        }
+        bubbleContextActive = !(display.isEmpty()
+            && (actions == null || actions.length() == 0));
+        if (bubbleContextLabel != null) {
+            bubbleContextLabel.setText(display);
+            bubbleContextLabel.setVisibility(display.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (bubbleContextChips != null) {
+            bubbleContextChips.removeAllViews();
+            if (actions != null) {
+                int count = Math.min(4, actions.length());
+                for (int i = 0; i < count; i++) {
+                    JSONObject act = actions.optJSONObject(i);
+                    if (act == null) { continue; }
+                    String alabel = act.optString("label",
+                        act.optString("id", act.optString("op", "")));
+                    if (alabel.trim().isEmpty()) { continue; }
+                    addBubbleChip(bubbleContextChips, T(alabel.trim()),
+                        v -> runContextAction(act));
+                }
+            }
+        }
+        if (bubbleContextResult != null) {
+            bubbleContextResult.setText("");
+            bubbleContextResult.setVisibility(View.GONE);
+        }
+        paintBubble();
+    }
+
+    private static void showContextResult(String text) {
+        if (bubble == null) { return; }
+        if (bubbleContextResult != null) {
+            bubbleContextResult.setText(text == null ? "" : text);
+            bubbleContextResult.setVisibility(
+                text == null || text.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        paintBubble();
+    }
+
+    private static void runContextAction(final JSONObject action) {
+        if (action == null) { return; }
+        String op = action.optString("op", action.optString("id", ""));
+        if ("web_measure".equals(op)) { handleWebMeasure(); return; }
+        if ("web_save".equals(op)) {
+            String text = action.optString("text", "");
+            if (text.trim().isEmpty()) { text = bubbleContextSelection; }
+            handleWebSave(text);
+            return;
+        }
+        if (!"reconcile".equals(op) && !"save_transcript".equals(op)
+                && !"save_selection".equals(op) && !"translate_selection".equals(op)
+                && !"read_selection".equals(op)) {
+            showContextResult(T("I do not know how to do that."));
+            return;
+        }
+        String text = action.optString("text", "");
+        if (text.isEmpty()) { text = bubbleContextSelection; }
+        if (text.isEmpty()) { text = bubbleContextText; }
+        String pkg = action.optString("package", bubbleContextPackage);
+        String appKey = action.optString("app", bubbleContextApp);
+        String to = action.optString("to", "");
+        runContextAct(op, pkg, appKey, text, to);
+    }
+
+    private static void runContextAct(final String op, final String pkg,
+            final String appKey, final String text, final String to) {
+        final Context context = app;
+        if (context == null) { return; }
+        showContextResult(T("Working\u2026"));
+        new Thread(() -> {
+            StringBuilder body = new StringBuilder();
+            body.append("op=").append(JawnThejawn.urlEncode(op));
+            if (pkg != null && !pkg.isEmpty()) {
+                body.append("&package=").append(JawnThejawn.urlEncode(pkg));
+            }
+            if (appKey != null && !appKey.isEmpty()) {
+                body.append("&app=").append(JawnThejawn.urlEncode(appKey));
+            }
+            if (text != null && !text.isEmpty()) {
+                body.append("&text=").append(JawnThejawn.urlEncode(text));
+            }
+            if (to != null && !to.isEmpty()) {
+                body.append("&to=").append(JawnThejawn.urlEncode(to));
+            }
+            String raw = managerPost(context, "/manager/thejawn/context/act", body.toString());
+            JSONObject json = parseJsonObject(raw);
+            String reply = contextActionText(json, op, text);
+            boolean speak = json != null && (json.optBoolean("speak", false)
+                || json.optInt("speak", 0) == 1);
+            ui.post(() -> {
+                if (bubble == null || !bubbleContextActive || bubbleCaptureActive
+                        || bubbleUnsolicited) { return; }
+                showContextResult(reply);
+                if ("read_selection".equals(op) && speak) {
+                    speakAnswer(context, reply);
+                }
+            });
+        }, "jawn-thejawn-context-act").start();
+    }
+
+    private static String contextActionText(JSONObject json, String op, String fallbackText) {
+        if (json == null) { return T("That action could not be completed."); }
+        if (!okJson(json)) {
+            String err = json.optString("error", "");
+            return err.isEmpty() ? T("That action could not be completed.") : err;
+        }
+        String text = json.optString("text", "");
+        if ("translate_selection".equals(op)) {
+            String tr = json.optString("translation", "");
+            if (!tr.isEmpty()) { return tr; }
+            return text.isEmpty() ? T("Translated.") : text;
+        }
+        if ("read_selection".equals(op)) {
+            if (!text.isEmpty()) { return text; }
+            String sel = json.optString("selection", "");
+            return sel.isEmpty() ? fallbackText : sel;
+        }
+        if (!text.isEmpty()) { return text; }
+        if ("reconcile".equals(op)) { return T("Checked."); }
+        return T("Saved.");
+    }
+
+    private static void handleWebMeasure() {
+        WebView page = managerPage;
+        if (page == null) {
+            showContextResult(T("Open a website in Web to use its data as a measure."));
+            return;
+        }
+        String js = "(function(){try{var e=document.querySelector('#web_measure_toggle');"
+            + "if(e&&e.offsetParent!==null){if(e.getAttribute('toggle')!=='on'){e.click();}"
+            + "return 'clicked';}return 'missing';}catch(e){return 'error';}})()";
+        try {
+            page.evaluateJavascript(js, value -> {
+                if (value != null && value.contains("clicked")) {
+                    showContextResult(T("Choose the value to measure on the page."));
+                }
+                else {
+                    showContextResult(T("Open a website in Web to use its data as a measure."));
+                }
+            });
+        } catch (Throwable ignored) {
+            showContextResult(T("Open a website in Web to use its data as a measure."));
+        }
+    }
+
+    private static void handleWebSave(String text) {
+        final Context context = app;
+        if (context == null) { return; }
+        final String trimmed = text == null ? "" : text.trim();
+        if (trimmed.isEmpty()) {
+            showContextResult(T("Select the text you want to save first."));
+            return;
+        }
+        showContextResult(T("Saving\u2026"));
+        new Thread(() -> {
+            String body = "text=" + JawnThejawn.urlEncode(trimmed)
+                + "&category=&timestamp=" + System.currentTimeMillis();
+            String raw = managerPost(context, "/manager/note_save", body);
+            JSONObject json = parseJsonObject(raw);
+            String error = json == null ? "" : json.optString("error", "");
+            boolean ok = json != null && json.optInt("ok", 1) != 0 && error.isEmpty();
+            final String message = !ok
+                ? (error.isEmpty() ? T("I could not save that.") : error)
+                : T("Saved to Notes.");
+            ui.post(() -> {
+                if (bubble == null || !bubbleContextActive || bubbleCaptureActive
+                        || bubbleUnsolicited) { return; }
+                showContextResult(message);
+            });
+        }, "jawn-thejawn-web-save").start();
+    }
+
+    private static boolean samePair(String[] a, String[] b) {
+        if (a == null || b == null || a.length < 2 || b.length < 2) { return false; }
+        return String.valueOf(a[0]).trim().equals(String.valueOf(b[0]).trim())
+            && String.valueOf(a[1]).trim().equals(String.valueOf(b[1]).trim());
+    }
+
+    private static List<String[]> localBubblePairs() {
+        List<String[]> pairs = new ArrayList<>();
+        if (!bubbleYouPrevValue.trim().isEmpty()
+                && !bubbleReplyPrevValue.trim().isEmpty()
+                && !bubbleReplyPrevValue.startsWith("Thinking")) {
+            pairs.add(new String[]{bubbleYouPrevValue.trim(), bubbleReplyPrevValue.trim()});
+        }
+        if (!bubbleYouValue.trim().isEmpty()
+                && !bubbleReplyValue.trim().isEmpty()
+                && !bubbleReplyValue.startsWith("Thinking")) {
+            pairs.add(new String[]{bubbleYouValue.trim(), bubbleReplyValue.trim()});
+        }
+        return pairs;
+    }
+
+    private static void loadBubbleThread() {
+        final Context context = app;
+        if (context == null || bubbleCaptureActive) { return; }
+        final int generation = ++bubbleThreadGeneration;
+        new Thread(() -> {
+            String raw = managerRequest(context, JawnThejawn.threadPath(6, ""), null, 8000);
+            JSONObject json = parseJsonObject(raw);
+            if (json == null || !okJson(json)) { return; }
+            JSONArray turns = json.optJSONArray("turns");
+            if (turns == null || turns.length() == 0) { return; }
+            final List<String[]> remote = new ArrayList<>();
+            String pendingUser = null;
+            for (int i = 0; i < turns.length(); i++) {
+                JSONObject turn = turns.optJSONObject(i);
+                if (turn == null) { continue; }
+                String role = turn.optString("role", "");
+                String content = turn.optString("content", "").trim();
+                if (content.isEmpty()) { continue; }
+                if ("user".equals(role)) {
+                    pendingUser = content;
+                }
+                else if ("assistant".equals(role)) {
+                    if (content.startsWith("{") || content.startsWith("[")) { continue; }
+                    if (pendingUser != null) {
+                        remote.add(new String[]{pendingUser, content});
+                        pendingUser = null;
+                    }
+                }
+            }
+            if (remote.size() > 2) {
+                remote.subList(0, remote.size() - 2).clear();
+            }
+            final List<String[]> remoteFinal = remote;
+            ui.post(() -> applyBubbleThreadPairs(remoteFinal, generation));
+        }, "jawn-thejawn-thread").start();
+    }
+
+    private static void applyBubbleThreadPairs(List<String[]> remote, int generation) {
+        if (generation != bubbleThreadGeneration || bubble == null
+                || bubbleCaptureActive || bubbleUnsolicited || bubbleBusy) { return; }
+        if (remote == null || remote.isEmpty()) { return; }
+        List<String[]> local = localBubblePairs();
+        List<String[]> chosen = remote;
+        if (!local.isEmpty()) {
+            String[] localLast = local.get(local.size() - 1);
+            String[] remoteLast = remote.get(remote.size() - 1);
+            boolean sameLast = samePair(localLast, remoteLast);
+            boolean remoteHasLocal = false;
+            for (String[] pair : remote) {
+                if (samePair(pair, localLast)) { remoteHasLocal = true; break; }
+            }
+            boolean localHasRemote = false;
+            for (String[] pair : local) {
+                if (samePair(pair, remoteLast)) { localHasRemote = true; break; }
+            }
+            if (sameLast) {
+                chosen = remote.size() > local.size() ? remote : local;
+            }
+            else if (remoteHasLocal) {
+                chosen = remote;
+            }
+            else if (localHasRemote) {
+                chosen = local;
+            }
+            else {
+                chosen = remote;
+            }
+        }
+        if (chosen == null || chosen.isEmpty()) { return; }
+        String[] last = chosen.get(chosen.size() - 1);
+        if (chosen.size() >= 2) {
+            String[] prev = chosen.get(chosen.size() - 2);
+            bubbleYouPrevValue = prev[0];
+            bubbleReplyPrevValue = prev[1];
+        }
+        else if (!samePair(last, new String[]{bubbleYouValue, bubbleReplyValue})) {
+            bubbleYouPrevValue = "";
+            bubbleReplyPrevValue = "";
+        }
+        bubbleYouValue = last[0];
+        bubbleReplyValue = last[1];
+        bubbleChatOpen = true;
+        if (bubbleExchangeAt == 0L) { bubbleExchangeAt = System.currentTimeMillis(); }
+        bubbleUnsolicited = false;
+        cancelBubbleIdle();
+        paintBubble();
+    }
+
     /** The server owns the canned openers (`Voice.pm`
      *  voice_companion_greetings); the last overlay reading is cached here so
      *  opening the bubble still shows a line at once, with no fetch on the
@@ -2108,6 +2947,7 @@ public final class JawnCompanionOverlay {
     }
 
     private static void applyServerBubble(JSONObject row, String currentCharacter) {
+        if (bubbleCaptureActive) { return; }
         if (row == null) {
             if (!bubbleBaselineSeen) {
                 bubbleBaselineSeen = true;
@@ -2243,6 +3083,7 @@ public final class JawnCompanionOverlay {
             focusBubbleInput();
             return;
         }
+        clearBubbleContext();
         bubbleTextValue = greetingLine();
         bubbleShownId = "";
         bubbleVerdictId = "";
@@ -2260,6 +3101,8 @@ public final class JawnCompanionOverlay {
             focusBubbleInput();
             return;
         }
+        clearBubbleCapture();
+        clearBubbleContext();
         if (serverLineTappable()) {
             bubbleTextValue = bubbleLineText;
             bubbleShownId = bubbleLineId;
@@ -2274,6 +3117,8 @@ public final class JawnCompanionOverlay {
         bubbleUnsolicited = false;
         cancelBubbleIdle();
         buildBubble(true);
+        loadBubbleThread();
+        loadBubbleContext();
     }
 
     private static boolean serverLineTappable() {
@@ -2286,6 +3131,8 @@ public final class JawnCompanionOverlay {
      *  idle-hides unless touched. */
     private static void showServerBubble(String id, String text, String kind) {
         if (app == null || window == null) { return; }
+        if (bubbleCaptureActive) { return; }
+        clearBubbleContext();
         bubbleShownId = id;
         bubbleVerdictId = JawnCompanionBubble.verdictsFor(kind) ? id : "";
         bubbleTextValue = text;
@@ -2367,6 +3214,42 @@ public final class JawnCompanionOverlay {
         topLp.bottomMargin = dp(app, 5);
         content.addView(top, topLp);
 
+        bubbleContextRow = new LinearLayout(app);
+        bubbleContextRow.setOrientation(LinearLayout.VERTICAL);
+        bubbleContextRow.setVisibility(View.GONE);
+        bubbleContextLabel = new TextView(app);
+        bubbleContextLabel.setTextColor(COL_MUTED);
+        bubbleContextLabel.setTextSize(12);
+        bubbleContextLabel.setPadding(dp(app, 2), dp(app, 2), dp(app, 2), dp(app, 2));
+        bubbleContextRow.addView(bubbleContextLabel, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        HorizontalScrollView contextScroll = new HorizontalScrollView(app);
+        contextScroll.setHorizontalScrollBarEnabled(false);
+        bubbleContextChips = new LinearLayout(app);
+        bubbleContextChips.setOrientation(LinearLayout.HORIZONTAL);
+        bubbleContextChips.setGravity(Gravity.CENTER_VERTICAL);
+        contextScroll.addView(bubbleContextChips, new FrameLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        bubbleContextRow.addView(contextScroll, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        bubbleContextResult = new TextView(app);
+        bubbleContextResult.setTextColor(COL_INK);
+        bubbleContextResult.setTextSize(13);
+        bubbleContextResult.setLineSpacing(dp(app, 2), 1f);
+        bubbleContextResult.setPadding(dp(app, 2), dp(app, 2), dp(app, 2), dp(app, 2));
+        bubbleContextResult.setVisibility(View.GONE);
+        bubbleContextRow.addView(bubbleContextResult, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams contextLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT);
+        contextLp.bottomMargin = dp(app, 5);
+        content.addView(bubbleContextRow, contextLp);
+
         bubbleText = new TextView(app);
         bubbleText.setTextColor(COL_INK);
         bubbleText.setTextSize(13);
@@ -2417,6 +3300,85 @@ public final class JawnCompanionOverlay {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         chatLp.bottomMargin = dp(app, 6);
         content.addView(bubbleChatScroll, chatLp);
+
+        bubbleCaptureScroll = new HorizontalScrollView(app);
+        bubbleCaptureScroll.setHorizontalScrollBarEnabled(false);
+        bubbleCaptureActions = new LinearLayout(app);
+        bubbleCaptureActions.setOrientation(LinearLayout.HORIZONTAL);
+        bubbleCaptureActions.setGravity(Gravity.CENTER_VERTICAL);
+        addBubbleChip(bubbleCaptureActions, T("Read"), v -> runCaptureAction("read"));
+        addBubbleChip(bubbleCaptureActions, T("Copy"), v -> runCaptureAction("copy"));
+        addBubbleChip(bubbleCaptureActions, T("Screenshot"), v -> runCaptureAction("screenshot"));
+        addBubbleChip(bubbleCaptureActions, T("Translate"), v -> runCaptureAction("translate"));
+        addBubbleChip(bubbleCaptureActions, T("Detect"), v -> runCaptureAction("detect"));
+        bubbleCaptureScroll.addView(bubbleCaptureActions, new FrameLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        bubbleCaptureScroll.setVisibility(View.GONE);
+        LinearLayout.LayoutParams captureLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT);
+        captureLp.topMargin = dp(app, 5);
+        captureLp.bottomMargin = dp(app, 5);
+        content.addView(bubbleCaptureScroll, captureLp);
+
+        bubbleShotPanel = new LinearLayout(app);
+        bubbleShotPanel.setOrientation(LinearLayout.VERTICAL);
+        bubbleShotPanel.setVisibility(View.GONE);
+        bubbleShotApp = new EditText(app);
+        bubbleShotApp.setHint(T("App name (blank for Camera)"));
+        bubbleShotApp.setHintTextColor(COL_MUTED);
+        bubbleShotApp.setTextColor(COL_INK);
+        bubbleShotApp.setTextSize(12);
+        bubbleShotApp.setSingleLine(true);
+        bubbleShotApp.setInputType(InputType.TYPE_CLASS_TEXT
+            | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        bubbleShotApp.setBackground(roundedBackground(COL_PANEL_2, 8f, COL_LINE, 1f));
+        bubbleShotApp.setPadding(dp(app, 8), dp(app, 4), dp(app, 8), dp(app, 4));
+        bubbleShotApp.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(android.text.Editable s) {
+                if (bubbleShotSettingText) { return; }
+                bubbleShotSelectedApp = "";
+                scheduleShotSuggestions();
+            }
+        });
+        bubbleShotPanel.addView(bubbleShotApp, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        bubbleShotSuggestions = new LinearLayout(app);
+        bubbleShotSuggestions.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams sugLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT);
+        sugLp.topMargin = dp(app, 3);
+        bubbleShotPanel.addView(bubbleShotSuggestions, sugLp);
+        LinearLayout shotButtons = new LinearLayout(app);
+        shotButtons.setOrientation(LinearLayout.HORIZONTAL);
+        shotButtons.setGravity(Gravity.CENTER_VERTICAL);
+        TextView saveShot = bubbleAction(T("Save"));
+        saveShot.setOnClickListener(v -> saveCaptureScreenshot());
+        shotButtons.addView(saveShot, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        TextView cancelShot = bubbleAction(T("Cancel"));
+        cancelShot.setOnClickListener(v -> hideShotChooser());
+        LinearLayout.LayoutParams cancelShotLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT);
+        cancelShotLp.leftMargin = dp(app, 4);
+        shotButtons.addView(cancelShot, cancelShotLp);
+        LinearLayout.LayoutParams shotButtonsLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT);
+        shotButtonsLp.topMargin = dp(app, 4);
+        bubbleShotPanel.addView(shotButtons, shotButtonsLp);
+        LinearLayout.LayoutParams shotPanelLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT);
+        shotPanelLp.bottomMargin = dp(app, 4);
+        content.addView(bubbleShotPanel, shotPanelLp);
 
         bubbleInput = new EditText(app);
         bubbleInput.setHint("Ask Jawn\u2026");
@@ -2472,20 +3434,21 @@ public final class JawnCompanionOverlay {
             voiceConverse = false;
             startNativeListening();
         });
-        LinearLayout bubbleComposer = new LinearLayout(app);
-        bubbleComposer.setOrientation(LinearLayout.HORIZONTAL);
-        bubbleComposer.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout composer = new LinearLayout(app);
+        composer.setOrientation(LinearLayout.HORIZONTAL);
+        composer.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        bubbleComposer.addView(bubbleInput, inputLp);
+        composer.addView(bubbleInput, inputLp);
         LinearLayout.LayoutParams askLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         askLp.leftMargin = dp(app, 4);
-        bubbleComposer.addView(bubbleAsk, askLp);
+        composer.addView(bubbleAsk, askLp);
         LinearLayout.LayoutParams composerLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         composerLp.topMargin = dp(app, 6);
-        content.addView(bubbleComposer, composerLp);
+        content.addView(composer, composerLp);
+        bubbleComposer = composer;
 
         bubbleActions = new LinearLayout(app);
         bubbleActions.setOrientation(LinearLayout.HORIZONTAL);
@@ -2591,10 +3554,13 @@ public final class JawnCompanionOverlay {
 
     private static void hideBubble() {
         bubbleGuideGeneration++;
+        bubbleThreadGeneration++;
         voiceConverse = false;
         stopGuidePoll();
         stopBubbleMirror();
         cancelBubbleIdle();
+        clearBubbleCapture();
+        clearBubbleContext();
         if (!bubbleShownId.isEmpty()) { bubbleDismissedId = bubbleShownId; }
         bubbleShownId = "";
         bubbleVerdictId = "";
@@ -2623,6 +3589,16 @@ public final class JawnCompanionOverlay {
         bubbleUp = null;
         bubbleDown = null;
         bubbleInput = null;
+        bubbleComposer = null;
+        bubbleCaptureScroll = null;
+        bubbleCaptureActions = null;
+        bubbleShotPanel = null;
+        bubbleShotApp = null;
+        bubbleShotSuggestions = null;
+        bubbleContextRow = null;
+        bubbleContextLabel = null;
+        bubbleContextResult = null;
+        bubbleContextChips = null;
         bubbleParams = null;
         bubbleTextValue = "";
         // The last exchange (you / reply / chat-open) stays for the next
@@ -2633,12 +3609,26 @@ public final class JawnCompanionOverlay {
 
     private static void paintBubble() {
         if (bubble == null) { return; }
+        boolean capture = bubbleCaptureActive;
         if (bubbleText != null) {
             bubbleText.setText(bubbleTextValue);
-            bubbleText.setVisibility(bubbleChatOpen ? View.GONE : View.VISIBLE);
+            bubbleText.setVisibility(capture || !bubbleChatOpen ? View.VISIBLE : View.GONE);
         }
         if (bubbleChatScroll != null) {
-            bubbleChatScroll.setVisibility(bubbleChatOpen ? View.VISIBLE : View.GONE);
+            bubbleChatScroll.setVisibility(!capture && bubbleChatOpen ? View.VISIBLE : View.GONE);
+        }
+        if (bubbleCaptureScroll != null) {
+            bubbleCaptureScroll.setVisibility(capture ? View.VISIBLE : View.GONE);
+        }
+        if (bubbleShotPanel != null && !capture) {
+            bubbleShotPanel.setVisibility(View.GONE);
+        }
+        if (bubbleComposer != null) {
+            bubbleComposer.setVisibility(capture ? View.GONE : View.VISIBLE);
+        }
+        boolean showContext = !capture && !bubbleUnsolicited && bubbleContextActive;
+        if (bubbleContextRow != null) {
+            bubbleContextRow.setVisibility(showContext ? View.VISIBLE : View.GONE);
         }
         if (bubbleYou != null) {
             bubbleYou.setText(bubbleYouValue);
@@ -2656,9 +3646,13 @@ public final class JawnCompanionOverlay {
             bubbleReplyPrev.setText(bubbleReplyPrevValue);
             bubbleReplyPrev.setVisibility(bubbleReplyPrevValue.trim().isEmpty() ? View.GONE : View.VISIBLE);
         }
-        if (bubbleInput != null) { bubbleInput.setVisibility(View.VISIBLE); }
-        if (bubbleActions != null) { bubbleActions.setVisibility(View.VISIBLE); }
-        boolean verdicts = !bubbleChatOpen && !bubbleVerdictId.isEmpty();
+        if (bubbleInput != null) {
+            bubbleInput.setVisibility(capture ? View.GONE : View.VISIBLE);
+        }
+        if (bubbleActions != null) {
+            bubbleActions.setVisibility(capture ? View.GONE : View.VISIBLE);
+        }
+        boolean verdicts = !capture && !bubbleChatOpen && !bubbleVerdictId.isEmpty();
         if (bubbleMore != null) { bubbleMore.setVisibility(verdicts ? View.VISIBLE : View.GONE); }
         if (bubbleLess != null) { bubbleLess.setVisibility(verdicts ? View.VISIBLE : View.GONE); }
         if (bubbleUp != null) { bubbleUp.setVisibility(verdicts ? View.VISIBLE : View.GONE); }
@@ -2794,6 +3788,9 @@ public final class JawnCompanionOverlay {
         if (bubbleInput == null) { return false; }
         String said = bubbleInput.getText().toString().trim();
         if (said.isEmpty()) { return false; }
+        clearBubbleCapture();
+        clearBubbleContext();
+        bubbleThreadGeneration++;
         consumeServerLine();
         bubbleExchangeAt = System.currentTimeMillis();
         bubbleUnsolicited = false;
@@ -3063,6 +4060,7 @@ public final class JawnCompanionOverlay {
     }
 
     private static void applyMirrorSnapshot(String json) {
+        if (bubbleCaptureActive) { return; }
         JSONObject snap;
         try {
             snap = new JSONObject(json == null || json.isEmpty() ? "{}" : json);
@@ -3539,6 +4537,8 @@ public final class JawnCompanionOverlay {
      *  until the next double tap or "bye jawn". */
     private static void startListening() {
         hideContextMenu();
+        clearBubbleCapture();
+        clearBubbleContext();
         voiceConverse = true;
         if (bubble == null) { showBubble(); }
         if (bubble != null) {
@@ -3763,6 +4763,8 @@ public final class JawnCompanionOverlay {
         if (app == null) { return; }
         if (bubble == null) { showBubble(); }
         if (bubble == null) { return; }
+        clearBubbleCapture();
+        clearBubbleContext();
         bubbleTextValue = message == null ? "" : message;
         bubbleChatOpen = false;
         bubbleShownId = "";

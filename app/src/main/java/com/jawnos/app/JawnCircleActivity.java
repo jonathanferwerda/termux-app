@@ -109,19 +109,15 @@ public class JawnCircleActivity extends Activity {
                     String region = JawnAccessibilityService.regionText(
                         getApplicationContext(), minX, minY, maxX, maxY);
                     if (region != null && !region.isEmpty()) {
-                        final String answer = JawnCompanionOverlay.postLookText(
+                        JawnCompanionOverlay.postLookText(
                             getApplicationContext(), region, shape);
-                        if (answer != null) {
-                            runOnUiThread(new Runnable() {
-                                @Override public void run() {
-                                    JawnCompanionOverlay.showLookAnswer(
-                                        JawnCircleActivity.this, answer);
-                                    finished = true;
-                                    finish();
-                                }
-                            });
-                            return;
-                        }
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                finished = true;
+                                finish();
+                            }
+                        });
+                        return;
                     }
                     runOnUiThread(new Runnable() {
                         @Override public void run() {

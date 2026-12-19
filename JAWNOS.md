@@ -1,4 +1,30 @@
 
+## The phone circle captures, acts on context, and shares the bubble thread (build 1521, 2026-12-19)
+
+- **Circle capture is capture-first.** `JawnCircleActivity` and
+  `JawnCompanionOverlay` post `op=capture` to `/manager/sound/wake/look`, keep
+  the masked PNG base64 or accessibility text in memory, and open the native
+  bubble with Read / Copy / Screenshot / Translate / Detect chips; no model
+  call runs until the person picks an action. Detect/Read/Translate post the
+  same route with `op=...`; Read speaks through `/manager/assistant/say` when
+  the response sets `speak`. Copy uses `ClipboardManager` (text) or a cache
+  file behind the existing `.jawnupdates` FileProvider (image). Screenshot
+  searches `/manager/thejawn/apps/suggest` and saves through
+  `/manager/thejawn/capture/save`, omitting `app` for Camera.
+- **A tap asks the server what the front window is.**
+  `JawnAccessibilityService.context` now reports the tracked app label and any
+  selected text; the bubble posts `/manager/thejawn/context` and renders its
+  label/actions, executing reconcile, transcript and selection
+  save/translate/read through `/manager/thejawn/context/act`. Web measure opens
+  the manager page's measure toggle when it is on screen; web save writes the
+  selection to Notes.
+- **The bubble and Guide share `thejawn_bubble` across devices.** Opening by
+  tap loads `/manager/thejawn/thread?limit=6` and shows the last pair (and the
+  pair before) from the synced archive, keeping the local exchange as fallback;
+  circle capture never enters the thread, and the poll/mirror do not overwrite
+  a capture bubble. `JawnThejawn` and `JawnThejawnTest` pin the pure
+  form/URL/confirmation rules in `scripts/t/sensors.t`.
+
 ## The phone bubble polls the server row and settles a closed line (build 1520, 2026-12-18)
 
 - **The floating Jawn now hears the initiative bubble row on Android.**

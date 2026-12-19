@@ -777,10 +777,13 @@ public class JawnAccessibilityService extends AccessibilityService {
                         out.put("nodes", new JSONArray());
                     } else {
                         CaptureResult result = captureRoot(root, includeText, redactFields, maxNodes);
+                        JSONObject appEntry = configuredApp(cfg, result.packageName);
                         out.put("package", result.packageName);
+                        out.put("label", appEntry == null ? "" : appEntry.optString("label", ""));
                         out.put("window_title", result.windowTitle);
                         out.put("line_count", result.lineCount);
                         out.put("text", result.text);
+                        out.put("selection", result.selection);
                         out.put("nodes", result.nodes);
                     }
                 }
@@ -1448,6 +1451,7 @@ public class JawnAccessibilityService extends AccessibilityService {
         String packageName = "";
         String windowTitle = "";
         String text = "";
+        String selection = "";
         int lineCount = 0;
         JSONArray nodes = new JSONArray();
     }
@@ -1463,19 +1467,21 @@ public class JawnAccessibilityService extends AccessibilityService {
         JSONArray nodes = new JSONArray();
         LinkedHashSet<String> lines = new LinkedHashSet<>();
         int[] visited = {0};
+        String[] selection = {""};
         walkNode(root, 0, maxNodes, includeText, redactFields,
-            nodes, lines, visited);
+            nodes, lines, visited, selection);
         String[] built = buildText(lines, TEXT_CAP);
         result.text = built[0];
         try { result.lineCount = Integer.parseInt(built[1]); }
         catch (Throwable ignored) { result.lineCount = 0; }
         result.nodes = nodes;
+        result.selection = selection[0];
         return result;
     }
 
     private static void walkNode(AccessibilityNodeInfo node, int depth, int maxNodes,
             boolean includeText, boolean redactFields, JSONArray nodes,
-            LinkedHashSet<String> lines, int[] visited) throws Exception {
+            LinkedHashSet<String> lines, int[] visited, String[] selection) throws Exception {
         if (node == null || depth > MAX_DEPTH) return;
         if (nodes.length() >= maxNodes) return;
         if (visited[0] >= Math.min(8000, maxNodes * 8)) return;
@@ -1486,6 +1492,12 @@ public class JawnAccessibilityService extends AccessibilityService {
         boolean editable = node.isEditable();
         boolean redacted = redactFields && (password || editable);
         String text = (includeText && !redacted) ? str(node.getText()) : "";
+        if (selection[0].isEmpty() && includeText && !password) {
+            String picked = selectedText(node, !redacted);
+            if (!picked.isEmpty()) {
+                selection[0] = picked.length() > 4000 ? picked.substring(0, 4000) : picked;
+            }
+        }
         String desc = (includeText && !redacted) ? str(node.getContentDescription()) : "";
         String viewId = str(node.getViewIdResourceName());
         String cls = str(node.getClassName());
@@ -1525,7 +1537,7 @@ public class JawnAccessibilityService extends AccessibilityService {
             try {
                 child = node.getChild(i);
                 if (child != null) walkNode(child, depth + 1, maxNodes, includeText,
-                    redactFields, nodes, lines, visited);
+                    redactFields, nodes, lines, visited, selection);
             } catch (Throwable ignored) {
             } finally {
                 if (child != null) {
@@ -1533,6 +1545,22 @@ public class JawnAccessibilityService extends AccessibilityService {
                 }
             }
         }
+    }
+
+    private static String selectedText(AccessibilityNodeInfo node, boolean allowSelectedView) {
+        try {
+            String text = str(node.getText());
+            if (text.isEmpty()) return "";
+            if (Build.VERSION.SDK_INT >= 28) {
+                int start = node.getTextSelectionStart();
+                int end = node.getTextSelectionEnd();
+                if (start >= 0 && end > start && end <= text.length()) {
+                    return text.substring(start, end).trim();
+                }
+            }
+            if (allowSelectedView && node.isSelected()) return text.trim();
+        } catch (Throwable ignored) { }
+        return "";
     }
 
     private static String[] buildText(LinkedHashSet<String> lines, int cap) {
