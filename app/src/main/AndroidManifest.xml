@@ -239,6 +239,7 @@
                 <action android:name="com.jawnos.app.JAWN_PERMISSIONS" />
                 <action android:name="com.jawnos.app.JAWN_TAILNET" />
                 <action android:name="com.jawnos.app.JAWN_CHIRP" />
+                <action android:name="com.jawnos.app.JAWN_WAKE_WORD" />
             </intent-filter>
         </receiver>
 
@@ -1047,6 +1048,17 @@
             android:name=".app.JawnChirpService"
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback"
+            android:stopWithTask="false" />
+
+        <!-- The always-on wake word: a microphone foreground service running
+             the same microWakeWord gate the watch, deck and desktop use. The
+             house's Sound -> Voice controls start/stop it through JAWN_WAKE_WORD;
+             a wake hands the microphone to the companion overlay, and the
+             service pauses while that listening turn runs. -->
+        <service
+            android:name=".app.JawnWakeService"
+            android:exported="false"
+            android:foregroundServiceType="microphone"
             android:stopWithTask="false" />
 
         <!-- The native USB take's anchor: the holder owns the

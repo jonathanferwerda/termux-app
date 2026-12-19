@@ -1899,3 +1899,28 @@ Dependencies added: `androidx.health.connect:connect-client:1.1.0`, `org.jetbrai
   house files a sent row as `status=sent`, signed by the house author, without
   the new-mail arrival or read-aloud, so a picture sent via the stock app joins
   the conversation as the house's own copy.
+
+## Deltas round X+44 (always-on wake word on the phone)
+
+- **The phone listens for the wake word in a foreground service.** `JawnWakeService`
+  runs the same microWakeWord gate the watch, deck and desktop use: the native
+  `jawnwake` library carries the shared `micro_features` front-end (16 kHz, 30 ms
+  window, 10 ms step, 40 channels, PCAN), the TFLite Java runtime runs the same
+  `hey_jawn`/`jawn_do`/`vad` models as assets, and the five-window cutoff and
+  one-pole high pass match `desktop/wakeword`. The service holds the `microphone`
+  FGS type, writes the same `voice-state.json` the Sound page reads, and the
+  house starts/stops/configures it through `JAWN_WAKE_WORD` (`op=start|stop`,
+  mode, preference, cutoff, state path).
+- **A wake hands the microphone to the companion, not to itself.** On a detection
+  the service releases AudioRecord, pauses itself and calls
+  `JawnCompanionOverlay.startFromWakeWord` with the model probability. The
+  overlay makes a passive claim (explicit=0) carrying the probability and the
+  per-device preference; a `yield` drops the turn silently and re-arms the
+  gate, while a `go` plays the listening chime and opens the recognizer. The
+  gate stays paused through the listening/conversation turn and re-arms on the
+  unlistening chime.
+- **Per-device preference rides the claim.** The phone claim, the desktop
+  listener and the page carry `preference` (`auto`, `prefer`, `avoid`); the
+  arbiter ranks explicit action, then preference, then focused surface,
+  closeness, capability, onset and id. The Sound page's Voice section has the
+  same dropdown and drives the app service on a phone.

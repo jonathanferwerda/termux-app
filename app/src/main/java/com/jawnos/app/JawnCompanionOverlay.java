@@ -312,6 +312,13 @@ public final class JawnCompanionOverlay {
     // session: the first listen arms them, the stop/bye releases them.
     private static boolean phoneChimeArmed;
     private static boolean phoneClaimed;
+    // The passive wake-word claim carries the model's probability and SNR,
+    // and waits for the arbiter before opening the microphone or chiming.
+    private static volatile int phoneWakeConfidence;
+    private static volatile int phoneWakeSnr;
+    private static volatile boolean voiceFromWakeWord;
+    private static volatile int phoneClaimGen;
+    private interface ClaimCallback { void done(boolean granted, String holder); }
 
     // The WebUI companion's palette and metrics (templates/manager.html.ep).
     private static final int COL_PANEL = 0xFF1B1D21;
@@ -953,6 +960,7 @@ public final class JawnCompanionOverlay {
                     recorder = null;
                 }
                 cancelVoiceFallbackTimeout();
+                if (app != null) { phoneListenStop(); }
                 voiceRequested = false;
                 voiceListening = false;
                 voiceFallback = false;
@@ -4724,40 +4732,76 @@ public final class JawnCompanionOverlay {
 
     /** Tell the house's arbiter this phone owns the microphone (or let it go). */
     private static void claimPhone(boolean claim) {
+        claimPhone(claim, false, 0, 0, null);
+    }
+
+    private static void claimPhone(boolean claim, boolean explicit, int confidence,
+                                   int snr, ClaimCallback done) {
         final Context context = app;
-        if (context == null) { return; }
+        if (context == null) {
+            if (done != null) { done.done(true, ""); }
+            return;
+        }
         final String device = phoneDeviceId();
+        String pref = "auto";
+        try {
+            pref = context.getSharedPreferences("jawn_wake_word", Context.MODE_PRIVATE)
+                    .getString("preference", "auto");
+        } catch (Throwable ignored) { }
+        final String preference = (pref == null || pref.isEmpty()) ? "auto" : pref;
         new Thread(() -> {
+            boolean granted = true;
+            String holder = "";
             try {
                 StringBuilder body = new StringBuilder();
                 body.append("action=").append(claim ? "claim" : "release");
                 body.append("&device=").append(urlEncode(device));
                 body.append("&kind=phone");
-                body.append("&explicit=").append(claim ? "1" : "0");
+                body.append("&explicit=").append(explicit ? "1" : "0");
                 body.append("&ui_focused=1");
+                body.append("&preference=").append(urlEncode(preference));
                 if (claim) {
                     body.append("&onset_ms=").append(System.currentTimeMillis());
-                    body.append("&confidence=1&snr=0&transport=http");
+                    body.append("&confidence=").append(Math.max(0, Math.min(255, confidence)));
+                    body.append("&snr=").append(Math.max(0, Math.min(50, snr)));
+                    body.append("&transport=http");
                 }
-                managerPost(context, "/manager/sound/wake/claim", body.toString());
+                String raw = managerPost(context, "/manager/sound/wake/claim", body.toString());
+                if (claim && raw != null && !raw.isEmpty()) {
+                    try {
+                        JSONObject answer = new JSONObject(raw);
+                        if ("yield".equals(answer.optString("decision"))) {
+                            granted = false;
+                            holder = answer.optString("holder");
+                        }
+                    } catch (Throwable ignored) { }
+                }
             } catch (Throwable ignored) { }
+            if (done != null) {
+                final boolean ok = granted;
+                final String who = holder;
+                ui.post(() -> done.done(ok, who));
+            }
         }, "jawn-claim").start();
     }
 
     /** The listening chime plays once per listening session, and the claim renews. */
     private static void phoneListenStart() {
         if (app == null) { return; }
+        phoneClaimGen++;
         if (!phoneChimeArmed) {
             phoneChimeArmed = true;
             JawnChime.wake(app);
         }
         phoneClaimed = true;
-        claimPhone(true);
+        claimPhone(true, true, 255, 0, null);
     }
 
     /** The unlistening chime plays once, and the room's lease is released. */
     private static void phoneListenStop() {
         if (app == null) { return; }
+        phoneClaimGen++;
+        voiceFromWakeWord = false;
         if (phoneChimeArmed) {
             phoneChimeArmed = false;
             JawnChime.done(app);
@@ -4766,12 +4810,46 @@ public final class JawnCompanionOverlay {
             phoneClaimed = false;
             claimPhone(false);
         }
+        JawnWakeService.resume(app);
     }
 
     /** A double tap: converse. The ring is the only listening indicator;
      *  no speech bubble opens. The mic reopens after each answer until
      *  the next double tap or "bye jawn". */
     private static void startListening() {
+        hideContextMenu();
+        clearBubbleCapture();
+        clearBubbleContext();
+        voiceConverse = true;
+        voiceFromWakeWord = false;
+        startNativeListening();
+    }
+
+    /** A wake word fired in JawnWakeService: show the face if needed and
+     *  start the passive claim before the microphone opens. */
+    public static void startFromWakeWord(final Context context, final int confidence,
+                                         final int snr) {
+        if (context == null) { return; }
+        final Context application = context.getApplicationContext();
+        ui.post(() -> {
+            phoneWakeConfidence = Math.max(0, Math.min(255, confidence));
+            phoneWakeSnr = Math.max(0, Math.min(50, snr));
+            voiceFromWakeWord = true;
+            if (app == null) {
+                show(application);
+            }
+            ui.post(() -> {
+                if (app == null) {
+                    voiceFromWakeWord = false;
+                    JawnWakeService.resume(application);
+                    return;
+                }
+                startListeningFromWake();
+            });
+        });
+    }
+
+    private static void startListeningFromWake() {
         hideContextMenu();
         clearBubbleCapture();
         clearBubbleContext();
@@ -4787,6 +4865,7 @@ public final class JawnCompanionOverlay {
         cancelVoiceFallbackTimeout();
         voiceFallback = false;
         if (!canRecord()) {
+            voiceFromWakeWord = false;
             voiceRequested = false;
             voiceListening = false;
             updateMicLabel();
@@ -4794,7 +4873,42 @@ public final class JawnCompanionOverlay {
                 + "settings, allow Microphone for JawnOS, then double-tap again.");
             return;
         }
+        JawnWakeService.pause(app);
+        if (voiceFromWakeWord) {
+            final int gen = ++phoneClaimGen;
+            voiceRequested = false;
+            voiceListening = false;
+            phoneClaimed = true;
+            claimPhone(true, false, phoneWakeConfidence, phoneWakeSnr, (granted, holder) -> {
+                if (gen != phoneClaimGen) { return; }
+                if (!granted) {
+                    phoneClaimed = false;
+                    voiceFromWakeWord = false;
+                    voiceConverse = false;
+                    voiceRequested = false;
+                    voiceListening = false;
+                    hideListeningRing();
+                    updateMicLabel();
+                    JawnLog.append("wake word yielded to "
+                        + (holder == null ? "" : holder));
+                    if (app != null) { JawnWakeService.resume(app); }
+                    return;
+                }
+                if (!phoneChimeArmed) {
+                    phoneChimeArmed = true;
+                    JawnChime.wake(app);
+                }
+                voiceFromWakeWord = false;
+                beginNativeListening();
+            });
+            return;
+        }
         phoneListenStart();
+        beginNativeListening();
+    }
+
+    private static void beginNativeListening() {
+        if (app == null) { return; }
         ensureSpeech();
         if (speech == null || !speech.available()) {
             // No Android recogniser: go straight to the local recorder, which

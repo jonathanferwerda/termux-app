@@ -84,6 +84,10 @@ android {
         // Oboe is the low-latency audio C++ library; the prefab package above
         // hands its headers and arm64-v8a library to app/src/main/cpp.
         implementation "com.google.oboe:oboe:1.11.0"
+        // The phone's wake-word gate runs the same microWakeWord tflite model
+        // the watch/deck/desktop use through the standard TFLite runtime; the
+        // 40-feature front-end is the native jawnwake library in src/main/cpp.
+        implementation "org.tensorflow:tensorflow-lite:2.16.1"
 
         implementation project(":jawnos-shared")
     }

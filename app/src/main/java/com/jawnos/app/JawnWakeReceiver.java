@@ -49,6 +49,12 @@ public class JawnWakeReceiver extends BroadcastReceiver {
      *  with a notification instead of recording. */
     public static final String CHIRP_ACTION = "com.jawnos.app.JAWN_CHIRP";
 
+    /** The always-on wake-word foreground service: op start/stop, with the
+     *  mode, preference, cutoff and the voice-state.json path the house's
+     *  Sound page reads back. The receiver accepts only the shell UID and its
+     *  own, like the other phone controls. */
+    public static final String WAKE_WORD_ACTION = "com.jawnos.app.JAWN_WAKE_WORD";
+
     @Override
     public void onReceive(Context context, Intent intent) {
         if (intent == null) return;
@@ -85,6 +91,28 @@ public class JawnWakeReceiver extends BroadcastReceiver {
             e.commit();
             JawnLog.append("tailnet: starting (key " + (key != null && !key.trim().isEmpty() ? "given" : "none") + ")");
             JawnTailnetController.startService(context);
+            return;
+        }
+        if (WAKE_WORD_ACTION.equals(action)) {
+            if (!allowed()) { return; }
+            String op = intent.getStringExtra("op");
+            String state = intent.getStringExtra("state");
+            if ("stop".equals(op)) {
+                String mode = intent.getStringExtra("mode");
+                String preference = intent.getStringExtra("preference");
+                JawnWakeService.stop(context);
+                JawnWakeService.writeStopped(state, mode, preference);
+            }
+            else if ("start".equals(op)) {
+                JawnWakeService.start(context,
+                        intent.getStringExtra("mode"),
+                        intent.getStringExtra("preference"),
+                        intent.getStringExtra("cutoff"),
+                        state);
+            }
+            else {
+                JawnLog.append("wake word: unknown op " + op);
+            }
             return;
         }
         if (CHIRP_ACTION.equals(action)) {
