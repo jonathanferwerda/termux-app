@@ -21,6 +21,22 @@ unlike($start, qr/showBubble\(/, 'a double tap opens no speech bubble');
 unlike($start, qr/paintBubble\(/, 'a double tap does not paint a bubble');
 unlike($start, qr/Listening\\u2026/, 'a double tap opens no Listening status line');
 
+# The listening ring: Active mode pulses it, Calm and Idle keep it solid,
+# and understanding turns it green until the answer settles.
+like($overlay, qr{private static String companionStatus = "active"}, 'the phone ring tracks the companion status');
+like($overlay, qr{setCompanionStatus}, 'a status helper updates the ring');
+like($overlay, qr{void setActive\(boolean on\)}, 'the listening view takes the Active flag');
+like($overlay, qr{active \? keyFrame\(elapsed / dur, 0\.4f, 1\.0f\) : 1\.0f}, 'only Active mode animates the phone ring');
+like($overlay, qr{understood \? 0xFF35D461}, 'understanding turns the phone ring green');
+like($overlay, qr{setListeningUnderstood\(true\)}, 'the final phrase keeps a green ring while he understands');
+like($overlay, qr{if \(!listeningUnderstood\) \{ hideListeningRing\(\); \}}, 'the recognizer stop keeps the understood ring');
+like($overlay, qr{private static void setListeningUnderstood\(boolean on\)}, 'the understood helper exists');
+my ($result) = $overlay =~ /(private static void onSpeechResult\(String text\).*?\n    \})/s;
+ok(defined $result, 'the speech result handler is readable');
+like($result, qr/setListeningUnderstood\(true\)/, 'a final phrase marks understanding');
+unlike($result, qr/\n        hideListeningRing\(\);\n        updateMicLabel\(\);\n        String said/,
+	'the final phrase does not hide the ring before the green beat');
+
 my ($stop) = $overlay =~ /(private static void stopNativeListening\(\).*?\n    \})/s;
 ok(defined $stop, 'the phone stop-listening helper is readable');
 like($stop, qr/voiceConverse = false;/, 'stopping sets conversing down');
@@ -33,6 +49,7 @@ unlike($close, qr/stopNativeListening\(\)/, 'the cross never stops the listener'
 my ($hide) = $overlay =~ /(private static void hideBubble\(\).*?\n    \})/s;
 ok(defined $hide, 'the bubble hide helper is readable');
 unlike($hide, qr/voiceConverse = false;/, 'hiding the bubble leaves converse listening intact');
+like($hide, qr/if \(listeningUnderstood\) \{ hideListeningRing\(\); \}/, 'dismissing the bubble drops the pending green ring');
 
 my ($label) = $overlay =~ /(private static void updateMicLabel\(\).*?\n    \})/s;
 ok(defined $label, 'the mic label helper is readable');

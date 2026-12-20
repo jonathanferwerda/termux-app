@@ -452,6 +452,8 @@ public final class JawnCompanionOverlay {
     private static float insetBottom;
     private static WindowManager.LayoutParams listeningParams;
     private static boolean listeningHearing;
+    private static boolean listeningUnderstood;
+    private static String companionStatus = "active";
     private static View contextMenu;
     private static WindowManager.LayoutParams contextMenuParams;
     private static boolean contextMenuListening;
@@ -820,14 +822,34 @@ public final class JawnCompanionOverlay {
     public static void applyLayout(final String json) {
         if (json == null || json.isEmpty()) { return; }
         lastLayout = json;
+        String status = "";
+        try {
+            status = new JSONObject(json).optString("status", "");
+        } catch (Throwable ignored) { }
+        final String nextStatus = status;
         ui.post(new Runnable() {
             @Override public void run() {
+                if (!nextStatus.isEmpty()) { setCompanionStatus(nextStatus); }
                 WebView page = web;
                 if (page == null) { return; }
                 noteManagerGeometry();
                 applyStoredLayout(page);
             }
         });
+    }
+
+    /** The Activity level (Active, Calm, Idle) the ring draws with: only
+     *  Active pulses it; Calm and Idle keep the ring solid. */
+    private static void setCompanionStatus(String status) {
+        String next = (status == null) ? "" : status.trim();
+        if (!"active".equals(next) && !"calm".equals(next) && !"idle".equals(next)) {
+            next = "active";
+        }
+        if (next.equals(companionStatus)) { return; }
+        companionStatus = next;
+        if (listeningRing != null) {
+            listeningRing.setActive("active".equals(companionStatus));
+        }
     }
 
     private static void applyStoredLayout(WebView page) {
@@ -1239,6 +1261,16 @@ public final class JawnCompanionOverlay {
             ui.post(() -> setListeningHearing(on));
         }
 
+        @JavascriptInterface
+        public void understood(final boolean on) {
+            ui.post(() -> setListeningUnderstood(on));
+        }
+
+        @JavascriptInterface
+        public void status(final String value) {
+            ui.post(() -> setCompanionStatus(value));
+        }
+
         /** The page's recorder owns the microphone while the phone's own
          *  recogniser is unavailable; this keeps the ring and the Stop label
          *  truthful and lets the second double tap stop the clip. */
@@ -1252,6 +1284,7 @@ public final class JawnCompanionOverlay {
                     voiceListening = true;
                     showListeningRing(true);
                     setListeningHearing(false);
+                    setListeningUnderstood(false);
                 }
                 else {
                     voiceFallback = false;
@@ -3957,6 +3990,7 @@ public final class JawnCompanionOverlay {
         // opening; only the view and its transient busy state go away.
         bubbleBusy = false;
         bubbleImeHeight = 0;
+        if (listeningUnderstood) { hideListeningRing(); }
     }
 
     private static void paintBubble() {
@@ -4352,6 +4386,7 @@ public final class JawnCompanionOverlay {
             startNativeListening();
             return;
         }
+        hideListeningRing();
         if (bubbleInput != null) { bubbleInput.requestFocus(); }
     }
 
@@ -4590,12 +4625,18 @@ public final class JawnCompanionOverlay {
         JawnWidgets.setListening(app, on);
         if (app == null || window == null) { return; }
         if (!on) { hideListeningRing(); return; }
-        if (listeningRing != null) { positionListeningRing(); return; }
+        if (listeningRing != null) {
+            listeningRing.setActive("active".equals(companionStatus));
+            positionListeningRing();
+            return;
+        }
         int faceW = params == null ? dp(app, 56) : params.width;
         int faceH = params == null ? dp(app, 67) : params.height;
         int margin = dp(app, 10);
         ListeningView view = new ListeningView(app);
+        view.setActive("active".equals(companionStatus));
         view.setHearing(listeningHearing);
+        view.setUnderstood(listeningUnderstood);
         listeningParams = new WindowManager.LayoutParams(
             faceW + 2 * margin, faceH + 2 * margin,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -4621,6 +4662,11 @@ public final class JawnCompanionOverlay {
         if (listeningRing != null) { listeningRing.setHearing(on); }
     }
 
+    private static void setListeningUnderstood(boolean on) {
+        listeningUnderstood = on;
+        if (listeningRing != null) { listeningRing.setUnderstood(on); }
+    }
+
     private static void positionListeningRing() {
         if (listeningRing == null || listeningParams == null || params == null || app == null) { return; }
         int margin = dp(app, 10);
@@ -4638,6 +4684,7 @@ public final class JawnCompanionOverlay {
         listeningRing = null;
         listeningParams = null;
         listeningHearing = false;
+        listeningUnderstood = false;
     }
 
     // ---- the bubble and listening renderers --------------------------------
@@ -4784,6 +4831,8 @@ public final class JawnCompanionOverlay {
         private final RectF oval = new RectF();
         private final long started = SystemClock.uptimeMillis();
         private boolean hearing;
+        private boolean understood;
+        private boolean active = true;
 
         ListeningView(Context context) {
             super(context);
@@ -4793,6 +4842,20 @@ public final class JawnCompanionOverlay {
         void setHearing(boolean on) {
             if (hearing != on) {
                 hearing = on;
+                invalidate();
+            }
+        }
+
+        void setUnderstood(boolean on) {
+            if (understood != on) {
+                understood = on;
+                invalidate();
+            }
+        }
+
+        void setActive(boolean on) {
+            if (active != on) {
+                active = on;
                 invalidate();
             }
         }
@@ -4827,9 +4890,10 @@ public final class JawnCompanionOverlay {
             float rx = pw / 2f + dp(getContext(), 4);
             float ry = ph / 2f + dp(getContext(), 4);
             float dur = hearing ? 0.55f : 1.8f;
-            float rAlpha = keyFrame(elapsed / dur, 0.4f, 1.0f);
-            float rScale = keyFrame(elapsed / dur, 0.98f, 1.04f);
-            int rColor = hearing ? 0xFFFF8C00 : 0xFFFFD400;
+            float rAlpha = active ? keyFrame(elapsed / dur, 0.4f, 1.0f) : 1.0f;
+            float rScale = active ? keyFrame(elapsed / dur, 0.98f, 1.04f) : 1.0f;
+            int rColor = understood ? 0xFF35D461
+                : (hearing ? 0xFFFF8C00 : 0xFFFFD400);
             oval.set(cx - rx, cy - ry, cx + rx, cy + ry);
             canvas.save();
             canvas.scale(rScale, rScale, cx, cy);
@@ -4847,22 +4911,23 @@ public final class JawnCompanionOverlay {
             canvas.drawOval(oval, paint);
             canvas.restore();
 
-            float dAlpha = keyFrame(elapsed / 1.8f, 0.65f, 1.0f);
-            float dScale = keyFrame(elapsed / 1.8f, 0.9f, 1.1f);
-            int dColor = hearing ? 0xFFFF8C00 : 0xFFFFD400;
+            float dAlpha = active ? keyFrame(elapsed / 1.8f, 0.65f, 1.0f) : 1.0f;
+            float dScale = active ? keyFrame(elapsed / 1.8f, 0.9f, 1.1f) : 1.0f;
+            int dColor = understood ? 0xFF35D461
+                : (hearing ? 0xFFFF8C00 : 0xFFFFD400);
             float dcx = margin + pw - dp(getContext(), 4);
             float dcy = margin + dp(getContext(), 4);
             canvas.save();
             canvas.scale(dScale, dScale, dcx, dcy);
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(withAlpha(0xFFFFD400, 0.28f * dAlpha));
+            paint.setColor(withAlpha(dColor, 0.28f * dAlpha));
             canvas.drawCircle(dcx, dcy, dp(getContext(), 8), paint);
             paint.setColor(withAlpha(0xFF141414, dAlpha));
             canvas.drawCircle(dcx, dcy, dp(getContext(), 6), paint);
             paint.setColor(withAlpha(dColor, dAlpha));
             canvas.drawCircle(dcx, dcy, dp(getContext(), 5), paint);
             canvas.restore();
-            postInvalidateOnAnimation();
+            if (active) { postInvalidateOnAnimation(); }
         }
     }
 
@@ -5109,6 +5174,7 @@ public final class JawnCompanionOverlay {
         // person must see he is being heard. Error/stop paths hide it.
         showListeningRing(true);
         setListeningHearing(false);
+        setListeningUnderstood(false);
         updateMicLabel();
         speech.start("en-US");
     }
@@ -5122,6 +5188,8 @@ public final class JawnCompanionOverlay {
         voiceListening = false;
         voiceFallback = false;
         showListeningRing(true);
+        setListeningHearing(false);
+        setListeningUnderstood(false);
         updateMicLabel();
         WebView page = web;
         if (page == null || recorder == null) {
@@ -5190,6 +5258,7 @@ public final class JawnCompanionOverlay {
             updateMicLabel();
             showListeningRing(true);
             setListeningHearing(true);
+            setListeningUnderstood(false);
             return;
         }
         if ("listening".equals(state)) {
@@ -5201,6 +5270,7 @@ public final class JawnCompanionOverlay {
             updateMicLabel();
             showListeningRing(true);
             setListeningHearing(false);
+            setListeningUnderstood(false);
             return;
         }
         if ("stopped".equals(state)) {
@@ -5210,7 +5280,7 @@ public final class JawnCompanionOverlay {
             voiceRequested = false;
             voiceListening = false;
             if (!voiceConverse) { phoneListenStop(); }
-            hideListeningRing();
+            if (!listeningUnderstood) { hideListeningRing(); }
             updateMicLabel();
             return;
         }
@@ -5271,10 +5341,10 @@ public final class JawnCompanionOverlay {
         voiceListening = false;
         // voiceConverse deliberately survives: finishGuide reopens the mic
         // when this turn settles, unless the phrase itself ends it.
-        hideListeningRing();
-        updateMicLabel();
         String said = text == null ? "" : text.trim();
         if (said.isEmpty()) {
+            hideListeningRing();
+            updateMicLabel();
             if (voiceConverse) { startNativeListening(); }
             else { phoneListenStop(); }
             return;
@@ -5283,12 +5353,22 @@ public final class JawnCompanionOverlay {
                 + "that's all|that is all|we're done)[,!\\. ]+jawn\\b.*")) {
             voiceConverse = false;
             phoneListenStop();
+            hideListeningRing();
+            updateMicLabel();
             voiceNotice("Alright \u2014 I'll be here.");
             return;
         }
+        // He understood the phrase: keep the ring on in green until the answer
+        // settles (finishGuide hides it, or reopens the mic for the next turn).
+        setListeningHearing(false);
+        setListeningUnderstood(true);
+        updateMicLabel();
         if (!voiceConverse) { phoneListenStop(); }
         if (bubble == null) { showBubble(); }
-        if (bubble == null || bubbleInput == null) { return; }
+        if (bubble == null || bubbleInput == null) {
+            hideListeningRing();
+            return;
+        }
         bubbleInput.setText(said);
         sendBubble();
     }
@@ -5445,6 +5525,7 @@ public final class JawnCompanionOverlay {
         try {
             JSONObject state = new JSONObject(stateRaw == null ? "{}" : stateRaw);
             contextMenuStatus = state.optString("status", "active");
+            setCompanionStatus(contextMenuStatus);
             cacheGreetings(state);
             String size = state.optString("size", "");
             if (size.equals("small") || size.equals("medium") || size.equals("large")

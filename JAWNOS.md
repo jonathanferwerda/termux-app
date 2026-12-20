@@ -1,3 +1,15 @@
+## The listening ring follows the Active mode and turns green on understanding (build 1536, 2026-12-20)
+
+- **Only Active mode animates the ring.** Calm and Idle keep the listening dot
+  and ring solid, still changing colour as he listens (yellow, orange while
+  hearing, green once he understands the words). The phone's native
+  `ListeningView` follows the companion status from the layout report and
+  `companion?state=1`; the ring stops redrawing itself while solid.
+- **A understood phrase keeps a green ring.** On the phone the final phrase
+  turns the ring green and leaves it on through the Guide turn until the answer
+  settles (`finishGuide` hides it or reopens the mic for the next converse
+  turn). Dismissing the bubble drops the pending green ring too.
+
 ## Reconcile suggestions in the bubble, and the bubble fits above the keyboard (build 1534, 2026-12-19)
 
 - **Record / Dismiss from the speech bubble.** After a Reconcile context action,
