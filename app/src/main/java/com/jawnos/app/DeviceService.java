@@ -992,6 +992,12 @@ public class DeviceService extends Service {
                 reply.put("result", JawnAccessibilityService.pointerClick(
                     this, args == null ? new JSONObject() : args));
             }
+            else if ("pointer.drag".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnAccessibilityService.pointerDrag(
+                    this, args == null ? new JSONObject() : args));
+            }
             else if ("pointer.hide".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", JawnAccessibilityService.pointerHide(this));

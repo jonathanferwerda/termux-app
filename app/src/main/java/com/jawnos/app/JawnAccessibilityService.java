@@ -1081,7 +1081,7 @@ public class JawnAccessibilityService extends AccessibilityService {
         return out;
     }
 
-    /** Tap the display at a normalized point through the gesture API. */
+    /** Tap or long-press the display at a normalized point through the gesture API. */
     public static JSONObject pointerClick(Context context, JSONObject args) {
         JSONObject out = new JSONObject();
         try {
@@ -1101,54 +1101,16 @@ public class JawnAccessibilityService extends AccessibilityService {
                 out.put("error", "gesture_unavailable");
                 return out;
             }
+            boolean right = args != null && "right".equalsIgnoreCase(args.optString("button", "left"));
             int[] size = JawnDisplayMetrics.fullSize(context);
-            final int px = JawnPointerMath.pixelFor(x, size[0]);
-            final int py = JawnPointerMath.pixelFor(y, size[1]);
+            int px = JawnPointerMath.pixelFor(x, size[0]);
+            int py = JawnPointerMath.pixelFor(y, size[1]);
             svc.showGazePointer(px, py);
-            final Path path = new Path();
+            Path path = new Path();
             path.moveTo(px, py);
-            final GestureDescription gesture = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0L, 60L))
-                .build();
-            final CountDownLatch done = new CountDownLatch(1);
-            final boolean[] tapped = new boolean[1];
-            svc.mainHandler.post(new Runnable() {
-                @Override public void run() {
-                    boolean queued = false;
-                    try {
-                        queued = svc.dispatchGesture(gesture, new AccessibilityService.GestureResultCallback() {
-                            @Override public void onCompleted(GestureDescription g) {
-                                tapped[0] = true;
-                                done.countDown();
-                            }
-                            @Override public void onCancelled(GestureDescription g) {
-                                tapped[0] = false;
-                                done.countDown();
-                            }
-                        }, null);
-                    } catch (Throwable ignored) {
-                        queued = false;
-                    }
-                    if (!queued) {
-                        tapped[0] = false;
-                        done.countDown();
-                    }
-                }
-            });
-            boolean finished;
-            try {
-                finished = done.await(1500, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                out.put("error", "gesture_interrupted");
-                return out;
-            }
-            if (!finished) {
-                out.put("error", "gesture_timeout");
-                return out;
-            }
-            if (!tapped[0]) {
-                out.put("error", "gesture_refused");
+            JSONObject sent = dispatchGazeGesture(svc, path, right ? 650L : 60L);
+            if (!sent.optBoolean("ok", false)) {
+                out.put("error", sent.optString("error", "gesture_refused"));
                 return out;
             }
             out.put("ok", true);
@@ -1156,6 +1118,107 @@ public class JawnAccessibilityService extends AccessibilityService {
             out.put("y", py);
             out.put("width", size[0]);
             out.put("height", size[1]);
+            if (right) out.put("button", "right");
+        } catch (Throwable t) {
+            try { out.put("ok", false); out.put("error", safeMessage(t)); } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    /** Drag the display from one normalized point to another as one gesture. */
+    public static JSONObject pointerDrag(Context context, JSONObject args) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("ok", false);
+            JawnAccessibilityService svc = instance;
+            if (svc == null || !svc.connected) {
+                out.put("error", "service_not_enabled");
+                return out;
+            }
+            double x = args == null ? Double.NaN : args.optDouble("x", Double.NaN);
+            double y = args == null ? Double.NaN : args.optDouble("y", Double.NaN);
+            double tx = args == null ? Double.NaN : args.optDouble("to_x", Double.NaN);
+            double ty = args == null ? Double.NaN : args.optDouble("to_y", Double.NaN);
+            if (!JawnPointerMath.validFraction(x) || !JawnPointerMath.validFraction(y)
+                || !JawnPointerMath.validFraction(tx) || !JawnPointerMath.validFraction(ty)) {
+                out.put("error", "invalid_point");
+                return out;
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                out.put("error", "gesture_unavailable");
+                return out;
+            }
+            int[] size = JawnDisplayMetrics.fullSize(context);
+            int px = JawnPointerMath.pixelFor(x, size[0]);
+            int py = JawnPointerMath.pixelFor(y, size[1]);
+            int ex = JawnPointerMath.pixelFor(tx, size[0]);
+            int ey = JawnPointerMath.pixelFor(ty, size[1]);
+            svc.showGazePointer(px, py);
+            Path path = new Path();
+            path.moveTo(px, py);
+            path.lineTo(ex, ey);
+            JSONObject sent = dispatchGazeGesture(svc, path, 700L);
+            if (!sent.optBoolean("ok", false)) {
+                out.put("error", sent.optString("error", "gesture_refused"));
+                return out;
+            }
+            svc.showGazePointer(ex, ey);
+            out.put("ok", true);
+            out.put("x", ex);
+            out.put("y", ey);
+            out.put("from_x", px);
+            out.put("from_y", py);
+            out.put("width", size[0]);
+            out.put("height", size[1]);
+        } catch (Throwable t) {
+            try { out.put("ok", false); out.put("error", safeMessage(t)); } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    private static JSONObject dispatchGazeGesture(final JawnAccessibilityService svc, final Path path, final long durationMs) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("ok", false);
+            final GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0L, durationMs))
+                .build();
+            final CountDownLatch done = new CountDownLatch(1);
+            final boolean[] completed = new boolean[1];
+            svc.mainHandler.post(new Runnable() {
+                @Override public void run() {
+                    boolean queued = false;
+                    try {
+                        queued = svc.dispatchGesture(gesture, new AccessibilityService.GestureResultCallback() {
+                            @Override public void onCompleted(GestureDescription g) {
+                                completed[0] = true;
+                                done.countDown();
+                            }
+                            @Override public void onCancelled(GestureDescription g) {
+                                completed[0] = false;
+                                done.countDown();
+                            }
+                        }, null);
+                    } catch (Throwable ignored) {
+                        queued = false;
+                    }
+                    if (!queued) {
+                        completed[0] = false;
+                        done.countDown();
+                    }
+                }
+            });
+            boolean finished;
+            try {
+                finished = done.await(Math.max(1500L, durationMs + 1200L), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                out.put("error", "gesture_interrupted");
+                return out;
+            }
+            if (!finished) { out.put("error", "gesture_timeout"); return out; }
+            if (!completed[0]) { out.put("error", "gesture_refused"); return out; }
+            out.put("ok", true);
         } catch (Throwable t) {
             try { out.put("ok", false); out.put("error", safeMessage(t)); } catch (Throwable ignored) {}
         }

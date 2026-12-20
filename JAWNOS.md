@@ -1,3 +1,15 @@
+## The phone long-presses and drags at the gaze point (build 1538, 2026-12-20)
+
+- **`pointer.click` takes a right button.** With `button` as `right`,
+  `JawnAccessibilityService.pointerClick` holds the point for 650 ms instead of
+  the 60 ms left tap, so apps see a long-press; the reply names `button: right`.
+- **`pointer.drag` replays a drag as one gesture.** `DeviceService` answers
+  `pointer.drag` (`x`/`y` start and `to_x`/`to_y` end normalized screen
+  fractions) through `JawnAccessibilityService.pointerDrag`, which draws a line
+  stroke from the grab point to the drop point in 700 ms and leaves the gaze
+  dot at the destination. Both gestures share `dispatchGazeGesture` and keep the
+  gaze dot shown.
+
 ## The phone taps at the gaze point (build 1537, 2026-12-20)
 
 - **`pointer.click` taps the screen with the accessibility service.**
