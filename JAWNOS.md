@@ -1,3 +1,16 @@
+## The phone taps at the gaze point (build 1537, 2026-12-20)
+
+- **`pointer.click` taps the screen with the accessibility service.**
+  `DeviceService` answers `pointer.click` (`x`/`y` as normalized screen
+  fractions) through `JawnAccessibilityService.pointerClick`: it shows the gaze
+  dot at that point and dispatches a 60 ms tap gesture for it, returning `ok`,
+  the pixels and the full display size. The service metadata now declares
+  `canPerformGestures`; `service_not_enabled` still means the accessibility
+  service is off.
+- **Dwell click uses it.** With `health/eye_click` on, the Manager's gaze route
+  calls `pointer.click` for `click=1` instead of declining; `pointer.move`
+  still moves the gaze dot, and the phone ignores edge-push wheel events.
+
 ## The listening ring follows the Active mode and turns green on understanding (build 1536, 2026-12-20)
 
 - **Only Active mode animates the ring.** Calm and Idle keep the listening dot

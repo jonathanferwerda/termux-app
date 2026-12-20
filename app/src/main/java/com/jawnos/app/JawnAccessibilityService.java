@@ -2,12 +2,14 @@ package com.jawnos.app;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.GestureDescription;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
@@ -1073,6 +1075,87 @@ public class JawnAccessibilityService extends AccessibilityService {
         try {
             gazePointerHandler.post(gazePointerHide);
             out.put("ok", true);
+        } catch (Throwable t) {
+            try { out.put("ok", false); out.put("error", safeMessage(t)); } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    /** Tap the display at a normalized point through the gesture API. */
+    public static JSONObject pointerClick(Context context, JSONObject args) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("ok", false);
+            JawnAccessibilityService svc = instance;
+            if (svc == null || !svc.connected) {
+                out.put("error", "service_not_enabled");
+                return out;
+            }
+            double x = args == null ? Double.NaN : args.optDouble("x", Double.NaN);
+            double y = args == null ? Double.NaN : args.optDouble("y", Double.NaN);
+            if (!JawnPointerMath.validFraction(x) || !JawnPointerMath.validFraction(y)) {
+                out.put("error", "invalid_point");
+                return out;
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                out.put("error", "gesture_unavailable");
+                return out;
+            }
+            int[] size = JawnDisplayMetrics.fullSize(context);
+            final int px = JawnPointerMath.pixelFor(x, size[0]);
+            final int py = JawnPointerMath.pixelFor(y, size[1]);
+            svc.showGazePointer(px, py);
+            final Path path = new Path();
+            path.moveTo(px, py);
+            final GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0L, 60L))
+                .build();
+            final CountDownLatch done = new CountDownLatch(1);
+            final boolean[] tapped = new boolean[1];
+            svc.mainHandler.post(new Runnable() {
+                @Override public void run() {
+                    boolean queued = false;
+                    try {
+                        queued = svc.dispatchGesture(gesture, new AccessibilityService.GestureResultCallback() {
+                            @Override public void onCompleted(GestureDescription g) {
+                                tapped[0] = true;
+                                done.countDown();
+                            }
+                            @Override public void onCancelled(GestureDescription g) {
+                                tapped[0] = false;
+                                done.countDown();
+                            }
+                        }, null);
+                    } catch (Throwable ignored) {
+                        queued = false;
+                    }
+                    if (!queued) {
+                        tapped[0] = false;
+                        done.countDown();
+                    }
+                }
+            });
+            boolean finished;
+            try {
+                finished = done.await(1500, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                out.put("error", "gesture_interrupted");
+                return out;
+            }
+            if (!finished) {
+                out.put("error", "gesture_timeout");
+                return out;
+            }
+            if (!tapped[0]) {
+                out.put("error", "gesture_refused");
+                return out;
+            }
+            out.put("ok", true);
+            out.put("x", px);
+            out.put("y", py);
+            out.put("width", size[0]);
+            out.put("height", size[1]);
         } catch (Throwable t) {
             try { out.put("ok", false); out.put("error", safeMessage(t)); } catch (Throwable ignored) {}
         }
