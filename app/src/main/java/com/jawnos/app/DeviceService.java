@@ -980,6 +980,16 @@ public class DeviceService extends Service {
                 reply.put("result", JawnAccessibilityService.performAction(
                     this, args == null ? new JSONObject() : args));
             }
+            else if ("pointer.move".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnAccessibilityService.pointerMove(
+                    this, args == null ? new JSONObject() : args));
+            }
+            else if ("pointer.hide".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", JawnAccessibilityService.pointerHide(this));
+            }
             else if ("accessibility.open_settings".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", accessibilitySettings());
@@ -1217,6 +1227,16 @@ public class DeviceService extends Service {
             // Displays and the dock dream. All local: DisplayManager's list,
             // the house status on a chosen display, and whether the dream is
             // declared and selected in Settings. No network.
+            else if ("display.metrics".equals(method)) {
+                int[] size = JawnDisplayMetrics.fullSize(this);
+                JSONObject m = new JSONObject();
+                m.put("width", size[0]);
+                m.put("height", size[1]);
+                m.put("density", getResources().getDisplayMetrics().density);
+                m.put("orientation", displayOrientation());
+                reply.put("ok", true);
+                reply.put("result", m);
+            }
             else if ("display.list".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", displayList());

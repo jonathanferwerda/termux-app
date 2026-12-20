@@ -210,6 +210,9 @@ public class JawnWebViewActivity extends Activity {
         // The manager page's layout report goes straight to the floating
         // window in this same process; the overlay does not poll for it.
         bridges.put("JawnOverlay", new CompanionLayoutBridge());
+        // The eye-tracking calibration needs the real display and the WebView
+        // rect in physical pixels, not just the page viewport between the bars.
+        bridges.put("JawnDisplay", new DisplayBridge());
         bridges.put("JawnRecorder", recorder);
         // the paired-device id survives an origin change (the view moving to
         // 127.0.0.1) because universal.js mirrors it here
@@ -675,6 +678,32 @@ public class JawnWebViewActivity extends Activity {
         @android.webkit.JavascriptInterface
         public void surface(String value) {
             JawnCompanionOverlay.setSurface(value);
+        }
+    }
+
+    /** window.JawnDisplay - the full display and where this WebView sits on it,
+     *  in physical pixels, so gaze calibration maps dots to the true screen. */
+    public class DisplayBridge {
+        @android.webkit.JavascriptInterface
+        public String metrics() {
+            try {
+                int[] full = JawnDisplayMetrics.fullSize(JawnWebViewActivity.this);
+                org.json.JSONObject out = new org.json.JSONObject();
+                out.put("width", full[0]);
+                out.put("height", full[1]);
+                out.put("density", getResources().getDisplayMetrics().density);
+                if (web != null) {
+                    int[] loc = new int[2];
+                    web.getLocationOnScreen(loc);
+                    out.put("pageLeft", loc[0]);
+                    out.put("pageTop", loc[1]);
+                    out.put("pageWidth", Math.max(1, web.getWidth()));
+                    out.put("pageHeight", Math.max(1, web.getHeight()));
+                }
+                return out.toString();
+            } catch (Throwable t) {
+                return "{}";
+            }
         }
     }
 

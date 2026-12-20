@@ -8,13 +8,18 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.drawable.GradientDrawable;
 import android.hardware.HardwareBuffer;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.Base64;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -88,6 +93,18 @@ public class JawnAccessibilityService extends AccessibilityService {
     private static final Object LOCK = new Object();
     private static volatile JawnAccessibilityService instance;
     private volatile boolean connected = false;
+
+    // The gaze cursor: one small accessibility overlay that the eye-tracking
+    // page moves through DeviceService's pointer.move call. It hides itself
+    // when the gaze stops so a locked face leaves no cursor behind.
+    private static View gazePointer;
+    private static WindowManager gazePointerWm;
+    private static WindowManager.LayoutParams gazePointerLp;
+    private static int gazePointerSize;
+    private static final Handler gazePointerHandler = new Handler(Looper.getMainLooper());
+    private static final Runnable gazePointerHide = new Runnable() {
+        @Override public void run() { hideGazePointerNow(); }
+    };
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Object pendingLock = new Object();
@@ -311,6 +328,7 @@ public class JawnAccessibilityService extends AccessibilityService {
     public boolean onUnbind(Intent intent) {
         connected = false;
         cancelPending();
+        hideGazePointerNow();
         if (instance == this) instance = null;
         return super.onUnbind(intent);
     }
@@ -319,6 +337,7 @@ public class JawnAccessibilityService extends AccessibilityService {
     public void onDestroy() {
         connected = false;
         cancelPending();
+        hideGazePointerNow();
         if (worker != null) {
             try { worker.shutdownNow(); } catch (Throwable ignored) {}
             worker = null;
@@ -1013,6 +1032,103 @@ public class JawnAccessibilityService extends AccessibilityService {
             catch (Throwable ignored) {}
             return out;
         }
+    }
+
+    // --- gaze cursor --------------------------------------------------------
+
+    /** Move the accessibility gaze cursor to a normalized display point. */
+    public static JSONObject pointerMove(Context context, JSONObject args) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("ok", false);
+            JawnAccessibilityService svc = instance;
+            if (svc == null || !svc.connected) {
+                out.put("error", "service_not_enabled");
+                return out;
+            }
+            double x = args == null ? Double.NaN : args.optDouble("x", Double.NaN);
+            double y = args == null ? Double.NaN : args.optDouble("y", Double.NaN);
+            if (!JawnPointerMath.validFraction(x) || !JawnPointerMath.validFraction(y)) {
+                out.put("error", "invalid_point");
+                return out;
+            }
+            int[] size = JawnDisplayMetrics.fullSize(context);
+            int px = JawnPointerMath.pixelFor(x, size[0]);
+            int py = JawnPointerMath.pixelFor(y, size[1]);
+            svc.showGazePointer(px, py);
+            out.put("ok", true);
+            out.put("x", px);
+            out.put("y", py);
+            out.put("width", size[0]);
+            out.put("height", size[1]);
+        } catch (Throwable t) {
+            try { out.put("ok", false); out.put("error", safeMessage(t)); } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    /** Hide the gaze cursor at once (eye tracking stopped). */
+    public static JSONObject pointerHide(Context context) {
+        JSONObject out = new JSONObject();
+        try {
+            gazePointerHandler.post(gazePointerHide);
+            out.put("ok", true);
+        } catch (Throwable t) {
+            try { out.put("ok", false); out.put("error", safeMessage(t)); } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    private void showGazePointer(final int px, final int py) {
+        mainHandler.post(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (gazePointer == null) {
+                        float density = getResources().getDisplayMetrics().density;
+                        gazePointerSize = Math.max(24, Math.round(26f * density));
+                        View v = new View(JawnAccessibilityService.this);
+                        GradientDrawable d = new GradientDrawable();
+                        d.setShape(GradientDrawable.OVAL);
+                        d.setColor(0xFFFFCC00);
+                        d.setStroke(Math.max(2, Math.round(2f * density)), 0xFF101010);
+                        v.setBackground(d);
+                        v.setAlpha(0.92f);
+                        WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                            gazePointerSize, gazePointerSize,
+                            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                            PixelFormat.TRANSLUCENT);
+                        lp.gravity = Gravity.TOP | Gravity.START;
+                        wm.addView(v, lp);
+                        gazePointer = v;
+                        gazePointerWm = wm;
+                        gazePointerLp = lp;
+                    }
+                    gazePointerLp.x = px - gazePointerSize / 2;
+                    gazePointerLp.y = py - gazePointerSize / 2;
+                    gazePointerWm.updateViewLayout(gazePointer, gazePointerLp);
+                    gazePointerHandler.removeCallbacks(gazePointerHide);
+                    gazePointerHandler.postDelayed(gazePointerHide, 2500L);
+                } catch (Throwable t) {
+                    hideGazePointerNow();
+                }
+            }
+        });
+    }
+
+    private static void hideGazePointerNow() {
+        gazePointerHandler.removeCallbacks(gazePointerHide);
+        try {
+            if (gazePointerWm != null && gazePointer != null) gazePointerWm.removeView(gazePointer);
+        } catch (Throwable ignored) { }
+        gazePointer = null;
+        gazePointerWm = null;
+        gazePointerLp = null;
+        gazePointerSize = 0;
     }
 
     private static AccessibilityNodeInfo findActionNode(AccessibilityNodeInfo node, int depth,

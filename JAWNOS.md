@@ -1946,3 +1946,21 @@ Dependencies added: `androidx.health.connect:connect-client:1.1.0`, `org.jetbrai
   arbiter ranks explicit action, then preference, then focused surface,
   closeness, capability, onset and id. The Sound page's Voice section has the
   same dropdown and drives the app service on a phone.
+
+## Deltas round X+45 (eye-tracking gaze cursor on the phone)
+
+- **The phone can move a gaze cursor with the eyes.** `DeviceService` gains
+  `pointer.move` (`x`/`y` as normalized screen fractions) and `pointer.hide`;
+  `JawnAccessibilityService` draws a small yellow dot in a
+  `TYPE_ACCESSIBILITY_OVERLAY` window (the accessibility service's own window,
+  no draw-over permission needed) and hides it after 2.5 s without a move or
+  when eye tracking stops. The service declares no gesture capability yet; the
+  cursor only moves.
+- **The calibration knows the real display.** `JawnWebViewActivity` registers
+  `window.JawnDisplay.metrics()`, returning the full display in physical pixels
+  plus the WebView's own location and size, so the page maps calibration dots to
+  true screen fractions between the system bars. `DeviceService` also answers
+  `display.metrics` for the Manager's gaze route and diagnostics.
+- `JawnPointerMath` is the pure fraction-to-pixel clamp, pinned by
+  `JawnPointerMathTest` in `scripts/t/sensors.t`.
+
