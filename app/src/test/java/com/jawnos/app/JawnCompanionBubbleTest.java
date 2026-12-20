@@ -93,6 +93,15 @@ public class JawnCompanionBubbleTest {
                         true, "a", "", "", false, false));
     }
 
+    @Test public void bubbleContentFitsBetweenTopAndKeyboard() {
+        assertEquals("the full glass is the cap with no keyboard",
+                800, JawnCompanionBubble.bubbleMaxContent(40, 840, 120));
+        assertEquals("the keyboard top caps the bubble",
+                500, JawnCompanionBubble.bubbleMaxContent(40, 540, 120));
+        assertEquals("a tiny glass keeps the minimum",
+                120, JawnCompanionBubble.bubbleMaxContent(40, 80, 120));
+    }
+
     @Test public void pollCadenceIsFastOnlyWhileABubbleIsUp() {
         assertEquals(5000L, JawnCompanionBubble.pollDelayMs(true));
         assertEquals(60000L, JawnCompanionBubble.pollDelayMs(false));

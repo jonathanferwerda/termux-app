@@ -59,6 +59,17 @@ public final class JawnCompanionBubble {
         return true;
     }
 
+    /**
+     * The tallest a bubble's content may be: the glass between its top margin
+     * and its lower edge (the keyboard's top while it is up), never below a
+     * minimum. A bubble that overflows this would be panned by the system to
+     * show its focused entry, pushing the top and its action chips off screen.
+     */
+    public static int bubbleMaxContent(int topMargin, int bottomEdge, int minHeightPx) {
+        int min = Math.max(1, minHeightPx);
+        return Math.max(min, bottomEdge - topMargin);
+    }
+
     /** The WebUI's poll ear: 5s while a bubble is up, otherwise 60s. */
     public static long pollDelayMs(boolean visible) {
         return visible ? 5000L : 60000L;

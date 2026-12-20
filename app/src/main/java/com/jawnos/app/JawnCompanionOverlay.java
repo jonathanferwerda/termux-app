@@ -359,6 +359,8 @@ public final class JawnCompanionOverlay {
     private static TextView bubbleContextLabel;
     private static TextView bubbleContextResult;
     private static LinearLayout bubbleContextChips;
+    private static LinearLayout bubbleSuggestionsBox;
+    private static BubbleScrollView bubbleScroll;
     private static WindowManager.LayoutParams bubbleParams;
     private static String bubbleSide = "above";
     private static String bubbleTextValue = "";
@@ -2493,6 +2495,7 @@ public final class JawnCompanionOverlay {
             bubbleContextResult.setVisibility(View.GONE);
         }
         if (bubbleContextChips != null) { bubbleContextChips.removeAllViews(); }
+        clearBubbleSuggestions();
     }
 
     private static void loadBubbleContext() {
@@ -2609,6 +2612,7 @@ public final class JawnCompanionOverlay {
             bubbleContextResult.setText("");
             bubbleContextResult.setVisibility(View.GONE);
         }
+        clearBubbleSuggestions();
         paintBubble();
     }
 
@@ -2620,6 +2624,147 @@ public final class JawnCompanionOverlay {
                 text == null || text.isEmpty() ? View.GONE : View.VISIBLE);
         }
         paintBubble();
+    }
+
+    /** The suggestions list a reconcile reply carries: either a bare array or
+     *  the {"suggestions": [...]} payload the suggestion action returns. */
+    private static JSONArray extractBubbleSuggestions(JSONObject json) {
+        if (json == null) { return null; }
+        JSONArray direct = json.optJSONArray("suggestions");
+        if (direct != null) { return direct; }
+        JSONObject wrapped = json.optJSONObject("suggestions");
+        return wrapped == null ? null : wrapped.optJSONArray("suggestions");
+    }
+
+    private static void clearBubbleSuggestions() {
+        if (bubbleSuggestionsBox != null) {
+            bubbleSuggestionsBox.removeAllViews();
+            bubbleSuggestionsBox.setVisibility(View.GONE);
+        }
+    }
+
+    /** Show the reconcile findings inside the speech bubble, each with its
+     *  Record / Dismiss actions, so a transaction can be added without leaving
+     *  the bubble. */
+    private static void applyBubbleSuggestions(JSONArray rows) {
+        if (bubbleSuggestionsBox == null) { return; }
+        bubbleSuggestionsBox.removeAllViews();
+        if (rows == null || rows.length() == 0) {
+            bubbleSuggestionsBox.setVisibility(View.GONE);
+            if (bubble != null) {
+                bubble.post(() -> { if (bubble != null) { placeBubble(); } });
+            }
+            return;
+        }
+        TextView head = new TextView(app);
+        head.setText(T("Suggested actions"));
+        head.setTextColor(COL_MUTED);
+        head.setTextSize(11.5f);
+        head.setPadding(dp(app, 2), dp(app, 3), dp(app, 2), dp(app, 2));
+        bubbleSuggestionsBox.addView(head, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        int count = Math.min(rows.length(), 80);
+        for (int i = 0; i < count; i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) { continue; }
+            String title = row.optString("title", "");
+            String detail = row.optString("detail", "");
+            String id = row.optString("id", "");
+            LinearLayout card = new LinearLayout(app);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackground(roundedBackground(COL_PANEL_2, 9f, COL_LINE, 1f));
+            card.setPadding(dp(app, 8), dp(app, 6), dp(app, 8), dp(app, 6));
+            if (!title.isEmpty()) {
+                TextView tv = new TextView(app);
+                tv.setText(T(title));
+                tv.setTextColor(COL_INK);
+                tv.setTextSize(12.5f);
+                tv.setLineSpacing(dp(app, 1), 1f);
+                card.addView(tv, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+            }
+            if (!detail.isEmpty()) {
+                TextView tv = new TextView(app);
+                tv.setText(T(detail));
+                tv.setTextColor(COL_MUTED);
+                tv.setTextSize(12f);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+                dlp.topMargin = dp(app, 2);
+                card.addView(tv, dlp);
+            }
+            JSONArray actions = row.optJSONArray("actions");
+            if (actions != null && actions.length() > 0 && !id.isEmpty()) {
+                LinearLayout chips = new LinearLayout(app);
+                chips.setOrientation(LinearLayout.HORIZONTAL);
+                chips.setGravity(Gravity.CENTER_VERTICAL);
+                int maxActions = Math.min(4, actions.length());
+                for (int j = 0; j < maxActions; j++) {
+                    JSONObject act = actions.optJSONObject(j);
+                    if (act == null) { continue; }
+                    String aop = act.optString("id", "");
+                    String alabel = act.optString("label", aop);
+                    if (aop.isEmpty() || alabel.isEmpty()) { continue; }
+                    final String fid = id;
+                    final String fop = aop;
+                    addBubbleChip(chips, T(alabel), v -> runBubbleSuggestionAction(fid, fop));
+                }
+                if (chips.getChildCount() > 0) {
+                    LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+                    clp.topMargin = dp(app, 4);
+                    card.addView(chips, clp);
+                }
+            }
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+            cardLp.bottomMargin = dp(app, 5);
+            bubbleSuggestionsBox.addView(card, cardLp);
+        }
+        bubbleSuggestionsBox.setVisibility(View.VISIBLE);
+        if (bubble != null) {
+            bubble.post(() -> { if (bubble != null) { placeBubble(); } });
+        }
+    }
+
+    private static void runBubbleSuggestionAction(final String id, final String op) {
+        final Context context = app;
+        if (context == null || id == null || id.isEmpty() || op == null || op.isEmpty()) { return; }
+        showContextResult(T("Working\u2026"));
+        new Thread(() -> {
+            String body = "id=" + JawnThejawn.urlEncode(id)
+                + "&op=" + JawnThejawn.urlEncode(op);
+            String raw = managerPost(context, "/manager/accessibility/suggestions/act", body);
+            JSONObject json = parseJsonObject(raw);
+            boolean ok = json != null && okJson(json);
+            JSONArray rows = ok ? extractBubbleSuggestions(json) : null;
+            String reply = "";
+            if (!ok) {
+                String err = json == null ? "" : json.optString("error", "");
+                reply = err.isEmpty() ? T("That action could not be completed.") : err;
+            }
+            else if ("record".equals(op)) {
+                reply = T("Recorded.");
+            }
+            final String freply = reply;
+            final boolean fok = ok;
+            final JSONArray frows = rows;
+            ui.post(() -> {
+                if (bubble == null || bubbleSuggestionsBox == null) { return; }
+                if (!fok) {
+                    showContextResult(freply);
+                    return;
+                }
+                showContextResult(freply);
+                if (frows != null) { applyBubbleSuggestions(frows); }
+                paintBubble();
+            });
+        }, "jawn-thejawn-suggestion-act").start();
     }
 
     private static void runContextAction(final JSONObject action) {
@@ -2644,14 +2789,17 @@ public final class JawnCompanionOverlay {
         String pkg = action.optString("package", bubbleContextPackage);
         String appKey = action.optString("app", bubbleContextApp);
         String to = action.optString("to", "");
-        runContextAct(op, pkg, appKey, text, to);
+        String account = action.optString("account", "");
+        runContextAct(op, pkg, appKey, text, to, account);
     }
 
     private static void runContextAct(final String op, final String pkg,
-            final String appKey, final String text, final String to) {
+            final String appKey, final String text, final String to,
+            final String account) {
         final Context context = app;
         if (context == null) { return; }
         showContextResult(T("Working\u2026"));
+        clearBubbleSuggestions();
         new Thread(() -> {
             StringBuilder body = new StringBuilder();
             body.append("op=").append(JawnThejawn.urlEncode(op));
@@ -2667,15 +2815,22 @@ public final class JawnCompanionOverlay {
             if (to != null && !to.isEmpty()) {
                 body.append("&to=").append(JawnThejawn.urlEncode(to));
             }
+            if (account != null && !account.isEmpty()) {
+                body.append("&account=").append(JawnThejawn.urlEncode(account));
+            }
             String raw = managerPost(context, "/manager/thejawn/context/act", body.toString());
             JSONObject json = parseJsonObject(raw);
             String reply = contextActionText(json, op, text);
             boolean speak = json != null && (json.optBoolean("speak", false)
                 || json.optInt("speak", 0) == 1);
+            final boolean reconcileOp = "reconcile".equals(op);
+            final JSONArray suggestionRows = reconcileOp ? extractBubbleSuggestions(json) : null;
             ui.post(() -> {
                 if (bubble == null || !bubbleContextActive || bubbleCaptureActive
                         || bubbleUnsolicited) { return; }
                 showContextResult(reply);
+                if (reconcileOp) { applyBubbleSuggestions(suggestionRows); }
+                else { clearBubbleSuggestions(); }
                 if ("read_selection".equals(op) && speak) {
                     speakAnswer(context, reply);
                 }
@@ -3255,7 +3410,7 @@ public final class JawnCompanionOverlay {
             return;
         }
         bubbleParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-        bubbleParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+        bubbleParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
             | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE;
         try {
             window.updateViewLayout(bubble, bubbleParams);
@@ -3428,6 +3583,12 @@ public final class JawnCompanionOverlay {
         bubbleContextResult.setPadding(dp(app, 2), dp(app, 2), dp(app, 2), dp(app, 2));
         bubbleContextResult.setVisibility(View.GONE);
         bubbleContextRow.addView(bubbleContextResult, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        bubbleSuggestionsBox = new LinearLayout(app);
+        bubbleSuggestionsBox.setOrientation(LinearLayout.VERTICAL);
+        bubbleSuggestionsBox.setVisibility(View.GONE);
+        bubbleContextRow.addView(bubbleSuggestionsBox, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams contextLp = new LinearLayout.LayoutParams(
@@ -3673,8 +3834,12 @@ public final class JawnCompanionOverlay {
         actionsLp.topMargin = dp(app, 6);
         content.addView(bubbleActions, actionsLp);
 
-        root.addView(content, new FrameLayout.LayoutParams(
+        BubbleScrollView scroll = new BubbleScrollView(app);
+        scroll.addView(content, new FrameLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, new FrameLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        bubbleScroll = scroll;
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (bubble == v && (r - l != or - ol || b - t != ob - ot)) {
                 placeBubble();
@@ -3703,9 +3868,9 @@ public final class JawnCompanionOverlay {
         bubbleParams.x = dp(app, 8);
         bubbleParams.y = topInset(app) + dp(app, 8);
         bubbleParams.softInputMode = focusInput
-            ? (WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+            ? (WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-            : WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN;
+            : WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
         try {
             window.addView(root, bubbleParams);
             bubble = root;
@@ -3784,6 +3949,8 @@ public final class JawnCompanionOverlay {
         bubbleContextLabel = null;
         bubbleContextResult = null;
         bubbleContextChips = null;
+        bubbleSuggestionsBox = null;
+        bubbleScroll = null;
         bubbleParams = null;
         bubbleTextValue = "";
         // The last exchange (you / reply / chat-open) stays for the next
@@ -3880,6 +4047,14 @@ public final class JawnCompanionOverlay {
         if (ime > 0) {
             int keyboardTop = display(app)[1] - ime;
             bottomEdge = Math.min(bottomEdge, keyboardTop - dp(app, 8));
+        }
+        if (bubbleScroll != null) {
+            int cap = JawnCompanionBubble.bubbleMaxContent(topMargin, bottomEdge, dp(app, 120))
+                - dp(app, 14);
+            if (bubbleScroll.setMaxHeight(cap)) {
+                bubbleScroll.requestLayout();
+                bubble.post(() -> { if (bubble != null) { placeBubble(); } });
+            }
         }
         int gap = dp(app, 12);
         int faceX = params.x;
@@ -4564,6 +4739,29 @@ public final class JawnCompanionOverlay {
                 canvas.drawPath(cardPath, strokePaint);
             }
             super.dispatchDraw(canvas);
+        }
+    }
+
+    private static final class BubbleScrollView extends ScrollView {
+        private int maxHeight;
+
+        BubbleScrollView(Context context) {
+            super(context);
+            setFillViewport(false);
+        }
+
+        boolean setMaxHeight(int px) {
+            int cap = Math.max(1, px);
+            if (cap == maxHeight) { return false; }
+            maxHeight = cap;
+            return true;
+        }
+
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int spec = maxHeight > 0
+                ? View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST)
+                : heightMeasureSpec;
+            super.onMeasure(widthMeasureSpec, spec);
         }
     }
 

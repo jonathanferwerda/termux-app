@@ -1,3 +1,16 @@
+## Reconcile suggestions in the bubble, and the bubble fits above the keyboard (build 1534, 2026-12-19)
+
+- **Record / Dismiss from the speech bubble.** After a Reconcile context action,
+  `JawnCompanionOverlay` renders the returned suggestions inside the bubble
+  (title, detail and their action chips) and posts Record/Dismiss to
+  `/manager/accessibility/suggestions/act`, redrawing the list as items are
+  handled. The context action also forwards the card's `account`.
+- **The bubble keeps its top while the keyboard is up.** The bubble content
+  sits in a `BubbleScrollView` capped to the glass between the top margin and
+  the keyboard's top (`JawnCompanionBubble.bubbleMaxContent`), and the bubble
+  window uses `SOFT_INPUT_ADJUST_NOTHING`, so the system no longer pans the
+  window up and clips the context chips and Reconcile button.
+
 ## The phone drops the listening chimes (build 1533, 2026-12-19)
 
 - **No chime into the open microphone.** The phone's listening claim and
