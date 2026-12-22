@@ -55,6 +55,7 @@ bin/openssl	file	bin_openssl
 bin/perl	file	bin_perl
 bin/pgrep	file	bin_pgrep
 bin/ping	file	bin_ping
+bin/piper	file	bin_piper
 bin/pkill	file	bin_pkill
 bin/printf	link	bin/coreutils
 bin/ps	file	bin_ps

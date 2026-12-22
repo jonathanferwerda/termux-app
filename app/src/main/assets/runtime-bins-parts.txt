@@ -55,6 +55,7 @@ core	bin/openssl	file
 core	bin/perl	file
 core	bin/pgrep	file
 core	bin/ping	file
+core	bin/piper	file
 core	bin/pkill	file
 core	bin/printf	link
 core	bin/ps	file
