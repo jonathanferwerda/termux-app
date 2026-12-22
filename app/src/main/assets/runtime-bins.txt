@@ -41,6 +41,7 @@ bin/import	link	bin/magick
 bin/ip	file	bin_ip
 bin/kill	link	bin/coreutils
 bin/killall	file	bin_killall
+bin/ld-linux-aarch64.so.1	file	bin_ld_linux
 bin/llama-server	file	bin_llama
 bin/ln	link	bin/coreutils
 bin/ls	link	bin/coreutils
@@ -272,6 +273,17 @@ libexec/git-core/git-worktree	link	bin/git
 libexec/git-core/git-write-tree	link	bin/git
 libexec/git-core/scalar	link	bin/scalar
 libexec/sftp-server	file	libexec_sftp_server
+libexec/glibc/ld-linux-aarch64.so.1	file	bin_ld_linux
+libexec/glibc/libc.so.6	file	gc_libc
+libexec/glibc/libdl.so.2	file	gc_libdl
+libexec/glibc/libgcc_s.so.1	file	gc_libgcc_s
+libexec/glibc/libm.so.6	file	gc_libm
+libexec/glibc/libnss_files.so.2	file	gc_libnss_files
+libexec/glibc/libpthread.so.0	file	gc_libpthread
+libexec/glibc/libresolv.so.2	file	gc_libresolv
+libexec/glibc/librt.so.1	file	gc_librt
+libexec/glibc/libstdc++.so.6	file	gc_libstdcxx
+libexec/glibc/libutil.so.1	file	gc_libutil
 libexec/ssh-keysign	file	libexec_ssh_keysign
 libexec/ssh-pkcs11-helper	file	libexec_ssh_pkcs11_helper
 libexec/ssh-sk-helper	file	libexec_ssh_sk_helper

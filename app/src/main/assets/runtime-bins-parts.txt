@@ -41,6 +41,7 @@ media	bin/import	link
 core	bin/ip	file
 core	bin/kill	link
 core	bin/killall	file
+core	bin/ld-linux-aarch64.so.1	file
 core	bin/llama-server	file
 core	bin/ln	link
 core	bin/ls	link
@@ -272,6 +273,17 @@ core	libexec/git-core/git-worktree	link
 core	libexec/git-core/git-write-tree	link
 core	libexec/git-core/scalar	link
 core	libexec/sftp-server	file
+core	libexec/glibc/ld-linux-aarch64.so.1	file
+core	libexec/glibc/libc.so.6	file
+core	libexec/glibc/libdl.so.2	file
+core	libexec/glibc/libgcc_s.so.1	file
+core	libexec/glibc/libm.so.6	file
+core	libexec/glibc/libnss_files.so.2	file
+core	libexec/glibc/libpthread.so.0	file
+core	libexec/glibc/libresolv.so.2	file
+core	libexec/glibc/librt.so.1	file
+core	libexec/glibc/libstdc++.so.6	file
+core	libexec/glibc/libutil.so.1	file
 core	libexec/ssh-keysign	file
 core	libexec/ssh-pkcs11-helper	file
 core	libexec/ssh-sk-helper	file
