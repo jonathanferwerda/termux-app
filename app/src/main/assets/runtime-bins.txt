@@ -285,6 +285,9 @@ libexec/glibc/libresolv.so.2	file	gc_libresolv
 libexec/glibc/librt.so.1	file	gc_librt
 libexec/glibc/libstdc++.so.6	file	gc_libstdcxx
 libexec/glibc/libutil.so.1	file	gc_libutil
+libexec/piper/libonnxruntime.so.1	file	bin_piper_ort
+libexec/piper/libonnxruntime_providers_shared.so	file	bin_piper_ort_shared
+libexec/piper/libpiper.so	file	bin_piper_lib
 libexec/ssh-keysign	file	libexec_ssh_keysign
 libexec/ssh-pkcs11-helper	file	libexec_ssh_pkcs11_helper
 libexec/ssh-sk-helper	file	libexec_ssh_sk_helper

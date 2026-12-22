@@ -285,6 +285,9 @@ core	libexec/glibc/libresolv.so.2	file
 core	libexec/glibc/librt.so.1	file
 core	libexec/glibc/libstdc++.so.6	file
 core	libexec/glibc/libutil.so.1	file
+core	libexec/piper/libonnxruntime.so.1	file
+core	libexec/piper/libonnxruntime_providers_shared.so	file
+core	libexec/piper/libpiper.so	file
 core	libexec/ssh-keysign	file
 core	libexec/ssh-pkcs11-helper	file
 core	libexec/ssh-sk-helper	file
