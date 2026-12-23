@@ -2053,3 +2053,18 @@ Dependencies added: `androidx.health.connect:connect-client:1.1.0`, `org.jetbrai
 - **WRITE_CONTACTS is declared and requested.** The manifest, the dashboard
   Permissions list and the contacts bridge ask for it beside READ_CONTACTS, so
   assigning an unknown sms number to a person can update the phone too.
+
+## Deltas round X+18 (runtime engine part)
+
+- **The Android engines can update without an APK reinstall.** `scripts/runtime_engine_part.pl`
+  in the jawnos tree packs `libjawn_audio.so` and `libjawn_ui.so` as the optional `engine`
+  runtime part (`jawnrt-aarch64-engine-<version>.zip`) and pins it in `jawnrt.json`.
+  `JawnRuntime` now reads the newest local/cached `jawnrt.json` and refreshes it from the fixed
+  `releases` tag in the background, so a new part pin needs no APK update; a staged archive in
+  the house's `releases/` dir is preferred over a download when its sha256 matches.
+- **The JNI shims load the runtime part first.** `JawnEngineLib.h` copies
+  `$PREFIX/lib/libjawn_audio.so` / `libjawn_ui.so` into a memfd and calls
+  `android_dlopen_ext(ANDROID_DLEXT_USE_LIBRARY_FD)` (the linker skips its namespace path check
+  for tmpfs fds); a missing library or symbol falls back to the APK's `nativeLibraryDir` copy.
+  `JawnAudioEngine` and `JawnNativeUi` pass `JawnConstants.TERMUX_LIB_PREFIX_DIR_PATH` before
+  first use.
