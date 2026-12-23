@@ -89,7 +89,7 @@ public final class JawnContactWrite {
     private static long contactIdForNumber(ContentResolver cr, String number) {
         Cursor c = null;
         try {
-            Uri lookup = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_URI, Uri.encode(number));
+            Uri lookup = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number));
             c = cr.query(lookup, new String[]{ ContactsContract.PhoneLookup._ID }, null, null, null);
             if (c != null && c.moveToFirst()) return c.getLong(0);
         } finally {
