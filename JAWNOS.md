@@ -1,4 +1,4 @@
-## Fling opens the panel at 250 ms, shared history character, and a steady bubble while the keyboard opens (build 1542, 2026-12-22)
+## Fling opens the panel at 250 ms, shared history character, and a steady bubble while the keyboard opens (build 1543, 2026-12-22)
 
 - **A fling is under 250 ms.** `JawnCompanionBubble.isFling` now uses the
   shorter 250 ms window (matching the WebUI and GTK widget), so a slow drag is
