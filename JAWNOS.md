@@ -1,3 +1,27 @@
+## The native Clock screen pilot on the phone (build 1544, 2026-12-23)
+
+- **A SurfaceView renders the Rust engine's Clock.** `JawnNativeClockActivity`
+  hosts a `SurfaceView` and calls the engine through `JawnNativeUi` /
+  `libjawn_ui.so` (the `jawn-ui` crate's Android C ABI). The scene is the first
+  native Manager screen: large Eastern time, date, next/ringing alarm and
+  running timer countdowns, with a Refresh button. The WebUI stays the normal
+  app; the activity is exported for the slice-2 pilot.
+- **The state comes from the existing route.** The activity fetches
+  `/manager/clock/state` with the app's own cookie and house trust, hands the
+  JSON line to the engine, and refreshes every 15 s; the engine ticks the local
+  clock and only repaints when the rendered state changes.
+- **The engine arrives as a second cdylib.** `JawnNativeUiJni.cpp` is compiled
+  into the existing `libjawnaudio.so` shim (the same pattern as
+  `JawnAudioEngineJni.cpp`), dlopen()s `libjawn_ui.so` and exports
+  `Java_com_jawnos_app_JawnNativeUi_*`. A build without the library answers 0
+  with the error string instead of throwing. Touch presses are forwarded to the
+  scene; tapping Refresh refetches the state.
+- **A stale session remints itself.** If the route answers 401/403 the activity
+  clears the unreadable `president` cookie and retries once from the ticket,
+  which is what lets a standalone native screen work after the jawn master
+  restarts. The activity hides the system bars so the scene owns the full
+  surface.
+
 ## Fling opens the panel at 250 ms, shared history character, and a steady bubble while the keyboard opens (build 1543, 2026-12-22)
 
 - **A fling is under 250 ms.** `JawnCompanionBubble.isFling` now uses the

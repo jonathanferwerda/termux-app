@@ -17,7 +17,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(oboe REQUIRED CONFIG)
 
-add_library(jawnaudio SHARED JawnAudioOboe.cpp JawnAudioEngineJni.cpp JawnUsbIso.cpp)
+add_library(jawnaudio SHARED JawnAudioOboe.cpp JawnAudioEngineJni.cpp JawnUsbIso.cpp JawnNativeUiJni.cpp)
 target_link_libraries(jawnaudio PRIVATE oboe::oboe android log dl)
 
 # The wake-word feature front-end: the same micro_features code the watch, deck

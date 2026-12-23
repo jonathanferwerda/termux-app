@@ -47,6 +47,7 @@
     <!-- The dock dream and the second-display surface. -->
     <string name="jawn_dream_label">JawnOS house display</string>
     <string name="jawn_display_label">JawnOS display</string>
+    <string name="jawn_native_clock_label">JawnOS native clock</string>
     <string name="jawn_dream_brand">JawnOS</string>
     <string name="jawn_display_dismiss">Tap to dismiss</string>
 
