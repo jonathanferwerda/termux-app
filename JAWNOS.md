@@ -1,3 +1,19 @@
+## Fling opens the panel at 250 ms, shared history character, and a steady bubble while the keyboard opens (build 1542, 2026-12-22)
+
+- **A fling is under 250 ms.** `JawnCompanionBubble.isFling` now uses the
+  shorter 250 ms window (matching the WebUI and GTK widget), so a slow drag is
+  a placement again.
+- **The native panel and bubble join the shared thread.** `JawnCompanionOverlay`
+  reads the character the page reports in its layout and sends it with
+  `/manager/thejawn/thread` and `/manager/help/act`, so the panel and the
+  native bubble fallback show and write the same `thejawn_bubble` conversation
+  as the WebUI and GTK.
+- **The bubble stays steady while the keyboard resizes it.** `placeBubble`
+  uses the card's fixed content width (instead of the window width minus the
+  moving tail padding) and coalesces layout/inset placement passes, so the
+  keyboard opening no longer feeds a resize loop that made the bubble flash.
+- `JawnCompanionBubbleTest` pins the 250 ms threshold.
+
 ## The phone long-presses and drags at the gaze point (build 1538, 2026-12-20)
 
 - **`pointer.click` takes a right button.** With `button` as `right`,

@@ -407,6 +407,7 @@ public final class JawnCompanionOverlay {
     private static int bubbleContextGeneration;
     private static int bubbleThreadGeneration;
     private static int bubbleCardWidth;
+    private static boolean bubblePlacePosted;
     /** Soft-keyboard height in px while it is up (IME insets), else 0. */
     private static int bubbleImeHeight;
     private static long lastTapAt;
@@ -1102,7 +1103,7 @@ public final class JawnCompanionOverlay {
         if (web == null || window == null || params == null) { return; }
         try { window.updateViewLayout(web, params); } catch (Throwable ignored) { }
         positionListeningRing();
-        if (bubble != null) { placeBubble(); }
+        if (bubble != null) { schedulePlaceBubble(); }
     }
 
     private static void remember(Context context, WindowManager.LayoutParams lp, long manual) {
@@ -3064,12 +3065,26 @@ public final class JawnCompanionOverlay {
         return pairs;
     }
 
+    /** The character the page reports on the glass, or "" when unknown. */
+    private static String companionCharacter() {
+        String json = lastLayout;
+        if (json == null || json.isEmpty()) { return ""; }
+        try {
+            String character = new JSONObject(json).optString("character", "").trim();
+            if (!character.isEmpty() && !"shuffle".equalsIgnoreCase(character)) {
+                return character;
+            }
+        } catch (Throwable ignored) { }
+        return "";
+    }
+
     private static void loadBubbleThread() {
         final Context context = app;
         if (context == null || bubbleCaptureActive) { return; }
+        final String character = companionCharacter();
         final int generation = ++bubbleThreadGeneration;
         new Thread(() -> {
-            String raw = managerRequest(context, JawnThejawn.threadPath(6, ""), null, 8000);
+            String raw = managerRequest(context, JawnThejawn.threadPath(6, character), null, 8000);
             JSONObject json = parseJsonObject(raw);
             if (json == null || !okJson(json)) { return; }
             JSONArray turns = json.optJSONArray("turns");
@@ -3875,15 +3890,18 @@ public final class JawnCompanionOverlay {
         bubbleScroll = scroll;
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (bubble == v && (r - l != or - ol || b - t != ob - ot)) {
-                placeBubble();
+                schedulePlaceBubble();
             }
         });
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
-                bubbleImeHeight = insets.isVisible(android.view.WindowInsets.Type.ime())
+                int next = insets.isVisible(android.view.WindowInsets.Type.ime())
                     ? insets.getInsets(android.view.WindowInsets.Type.ime()).bottom : 0;
-                onManagerIme(bubbleImeHeight);
-                if (bubble == v) { placeBubble(); }
+                if (next != bubbleImeHeight) {
+                    bubbleImeHeight = next;
+                    onManagerIme(bubbleImeHeight);
+                    if (bubble == v) { schedulePlaceBubble(); }
+                }
                 return insets;
             });
         }
@@ -4052,8 +4070,18 @@ public final class JawnCompanionOverlay {
                 if (bubbleChatScroll != null) { bubbleChatScroll.fullScroll(View.FOCUS_DOWN); }
             });
         }
-        bubble.post(() -> {
-            if (bubble != null) { placeBubble(); }
+        schedulePlaceBubble();
+    }
+
+    /** Coalesce placement passes: a layout or insets callback runs once after
+     *  the frame instead of re-entering placement from inside layout, which
+     *  made the bubble flash while the keyboard resized it. */
+    private static void schedulePlaceBubble() {
+        if (bubblePlacePosted) { return; }
+        bubblePlacePosted = true;
+        ui.post(() -> {
+            bubblePlacePosted = false;
+            placeBubble();
         });
     }
 
@@ -4061,13 +4089,15 @@ public final class JawnCompanionOverlay {
      *  tail pointing at his mouth; stay on the glass if no side fully fits. */
     private static void placeBubble() {
         if (bubble == null || bubbleParams == null || app == null || params == null) { return; }
-        int w = bubble.getWidth();
         int h = bubble.getHeight();
-        if (w <= 0 || h <= 0) { return; }
-        int cardW = w - bubble.getPaddingLeft() - bubble.getPaddingRight();
+        if (h <= 0) { return; }
+        int[] usable = screen(app);
+        // A fixed content width keeps the side choice and text wrapping stable
+        // while the tail padding moves between sides; measuring it from the
+        // window instead fed a resize loop during the keyboard animation.
+        int cardW = Math.min(dp(app, 300), Math.max(dp(app, 120), usable[0] - dp(app, 16)));
         int cardH = h - bubble.getPaddingTop() - bubble.getPaddingBottom();
         if (cardW <= 0 || cardH <= 0) { return; }
-        int[] usable = screen(app);
         int topEdge = topInset(app);
         int leftEdge = dp(app, 8);
         int topMargin = topEdge + dp(app, 8);
@@ -4087,7 +4117,7 @@ public final class JawnCompanionOverlay {
                 - dp(app, 14);
             if (bubbleScroll.setMaxHeight(cap)) {
                 bubbleScroll.requestLayout();
-                bubble.post(() -> { if (bubble != null) { placeBubble(); } });
+                schedulePlaceBubble();
             }
         }
         int gap = dp(app, 12);
@@ -4556,8 +4586,11 @@ public final class JawnCompanionOverlay {
             messages.put(line);
             thread = messages.toString();
         } catch (Throwable ignored) { }
+        String character = companionCharacter();
+        String contextJson = character.isEmpty() ? "{}"
+            : "{\"character\":" + JSONObject.quote(character) + "}";
         String body = "transcript=" + urlEncode(thread)
-            + "&context=" + urlEncode("{}")
+            + "&context=" + urlEncode(contextJson)
             + "&topic=&conversation=thejawn_bubble&model=" + urlEncode(model)
             + "&unlock=";
         String raw = model.isEmpty() ? null : managerPost(context, "/manager/help/act", body);
@@ -6107,9 +6140,10 @@ public final class JawnCompanionOverlay {
     private static void loadPanelThread() {
         final Context context = app;
         if (context == null) { return; }
+        final String character = companionCharacter();
         final int generation = ++panelThreadGeneration;
         new Thread(() -> {
-            String raw = managerRequest(context, JawnThejawn.threadPath(20, ""), null, 8000);
+            String raw = managerRequest(context, JawnThejawn.threadPath(20, character), null, 8000);
             JSONObject json = parseJsonObject(raw);
             if (json == null || !okJson(json)) { return; }
             JSONArray turns = json.optJSONArray("turns");
@@ -6300,6 +6334,9 @@ public final class JawnCompanionOverlay {
         } catch (Throwable ignored) { }
         new Thread(() -> {
             String model = managerGuideModel(context);
+            String character = companionCharacter();
+            String contextJson = character.isEmpty() ? "{}"
+                : "{\"character\":" + JSONObject.quote(character) + "}";
             java.util.HashSet<String> seen = new java.util.HashSet<>();
             String lastOk = "";
             String obs = "";
@@ -6309,7 +6346,7 @@ public final class JawnCompanionOverlay {
                     long since = System.currentTimeMillis();
                     String body = "question=" + urlEncode(said)
                         + "&transcript=" + urlEncode(messages.toString())
-                        + "&context=" + urlEncode("{}")
+                        + "&context=" + urlEncode(contextJson)
                         + "&topic=&conversation=thejawn_bubble&model=" + urlEncode(model)
                         + "&source=companion&since=" + since;
                     JSONObject json = parseJsonObject(

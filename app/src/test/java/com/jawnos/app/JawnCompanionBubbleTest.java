@@ -109,8 +109,10 @@ public class JawnCompanionBubbleTest {
 
     @Test public void aQuickThrowTogglesTheNativePanel() {
         assertTrue("a quick long drag is a fling",
+                JawnCompanionBubble.isFling(120f, 200L, 80f));
+        assertFalse("a slower drag is a placement",
                 JawnCompanionBubble.isFling(120f, 300L, 80f));
-        assertFalse("a slow drag is a placement",
+        assertFalse("a 500 ms drag is a placement",
                 JawnCompanionBubble.isFling(120f, 600L, 80f));
         assertFalse("a small nudge is not a fling",
                 JawnCompanionBubble.isFling(40f, 200L, 80f));
