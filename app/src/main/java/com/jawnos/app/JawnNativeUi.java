@@ -2,6 +2,8 @@ package com.jawnos.app;
 
 import android.view.Surface;
 
+import com.jawnos.shared.jawnos.JawnConstants;
+
 /**
  * The JNI facade for libjawn_ui.so, the Rust engine's first native screen.
  * The JNI symbols live in the existing libjawnaudio.so shim
@@ -18,6 +20,7 @@ public final class JawnNativeUi {
         String error = "";
         try {
             System.loadLibrary("jawnaudio");
+            nativeSetLibraryDir(JawnConstants.TERMUX_LIB_PREFIX_DIR_PATH);
             loaded = true;
         } catch (UnsatisfiedLinkError e) {
             error = e.getMessage() == null ? "the native UI shim is missing" : e.getMessage();
@@ -74,6 +77,8 @@ public final class JawnNativeUi {
         if (!LOADED) return 0;
         try { return nativeDetach(); } catch (Throwable t) { return 0; }
     }
+
+    private static native void nativeSetLibraryDir(String dir);
 
     private static native int nativeAttach(Surface surface, int width, int height);
     private static native int nativeDetach();

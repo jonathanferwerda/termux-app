@@ -54,6 +54,7 @@ import com.jawnos.shared.jawnos.JawnConstants;
 public final class JawnRuntime {
 
     private static final String MANIFEST = "jawnrt.json";
+    private static final String MANIFEST_CACHE = "jawnrt-remote.json";
     private static final String BASE = "https://github.com/jonathanferwerda/jawnos/releases/download/releases/";
 
     // Written into $PREFIX after a successful install. The installer used to
@@ -90,16 +91,56 @@ public final class JawnRuntime {
         return abis.length > 0 ? abis[0] : null;
     }
 
+    private static JSONObject parseManifest(String text) {
+        if (text == null) return null;
+        try {
+            JSONObject manifest = new JSONObject(text);
+            return manifest.optJSONObject("abi") == null ? null : manifest;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static JSONObject readManifestFile(File file) {
+        if (file == null || !file.isFile()) return null;
+        return parseManifest(read(file));
+    }
+
+    /** The newest local manifest (house releases dir or cached GitHub copy), else the APK asset. */
+    private static JSONObject manifest(Context context) {
+        try {
+            File local = new File(JawnUpdater.releasesDir(context), MANIFEST);
+            File cached = new File(context.getFilesDir(), MANIFEST_CACHE);
+            File pick = null;
+            if (local.isFile() && cached.isFile()) {
+                pick = local.lastModified() >= cached.lastModified() ? local : cached;
+            } else if (local.isFile()) {
+                pick = local;
+            } else if (cached.isFile()) {
+                pick = cached;
+            }
+            if (pick != null) {
+                JSONObject found = readManifestFile(pick);
+                if (found != null) return found;
+            }
+        } catch (Throwable ignored) { }
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (InputStream in = context.getAssets().open(MANIFEST)) {
+                copy(in, out);
+            }
+            return parseManifest(out.toString("UTF-8"));
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /** The pinned entry for this ABI: { file, sha256 }, or null. */
     private static JSONObject entry(Context context) throws Exception {
         String abi = abiName();
         if (abi == null) return null;
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try (InputStream in = context.getAssets().open(MANIFEST)) {
-            copy(in, out);
-        }
-        JSONObject manifest = new JSONObject(out.toString("UTF-8"));
-        JSONObject abis = manifest.optJSONObject("abi");
+        JSONObject manifest = manifest(context);
+        JSONObject abis = manifest == null ? null : manifest.optJSONObject("abi");
         return abis == null ? null : abis.optJSONObject(abi);
     }
 
@@ -204,7 +245,7 @@ public final class JawnRuntime {
                     // Parts are optional and must never hold up the tree's start:
                     // the gate above is already open, and a failed download only
                     // means the feature keeps its fallback until the next start.
-                    syncPartsInBackground(app);
+                    refreshManifestInBackground(app);
                 }
             }, "jawnrt-sync");
             t.setDaemon(true);
@@ -337,15 +378,64 @@ public final class JawnRuntime {
     private static final String PART_MARKER_PREFIX = ".jawnrt-part-";
     private static volatile boolean sPartsSyncing;
 
+    private static volatile boolean sManifestRefreshing;
+
+    /** Fetch the small published runtime manifest and then reconcile its parts. */
+    public static void refreshManifestInBackground(final Context context) {
+        final Context app = context.getApplicationContext();
+        synchronized (JawnRuntime.class) {
+            if (sManifestRefreshing) { syncPartsInBackground(app); return; }
+            sManifestRefreshing = true;
+        }
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                try {
+                    File check = new File(app.getFilesDir(), MANIFEST_CACHE + ".check");
+                    if (check.exists()) check.delete();
+                    download(BASE + MANIFEST, check);
+                    if (readManifestFile(check) == null) {
+                        check.delete();
+                        JawnLog.append("runtime: fetched " + MANIFEST + " was not a manifest");
+                    } else {
+                        File cache = new File(app.getFilesDir(), MANIFEST_CACHE);
+                        if (!check.renameTo(cache)) {
+                            cache.delete();
+                            if (!check.renameTo(cache)) {
+                                check.delete();
+                                throw new RuntimeException("could not move " + MANIFEST_CACHE);
+                            }
+                        }
+                        JawnLog.append("runtime: refreshed " + MANIFEST);
+                    }
+                } catch (Throwable e) {
+                    JawnLog.append("runtime: " + MANIFEST + " refresh failed: " + e);
+                } finally {
+                    synchronized (JawnRuntime.class) { sManifestRefreshing = false; }
+                    syncPartsInBackground(app);
+                }
+            }
+        }, "jawnrt-manifest");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** A staged release file on this device (the house's releases dir). */
+    private static File localArchive(Context context, String filename) {
+        if (filename == null || filename.length() == 0 || filename.indexOf('/') >= 0
+                || filename.indexOf('\\') >= 0 || filename.contains("..")) return null;
+        try {
+            File file = new File(JawnUpdater.releasesDir(context), filename);
+            return file.isFile() ? file : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /** The parts offered for this device's ABI, or null when the pin has none. */
     private static JSONObject parts(Context context) {
         try {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            try (InputStream in = context.getAssets().open(MANIFEST)) {
-                copy(in, out);
-            }
-            JSONObject manifest = new JSONObject(out.toString("UTF-8"));
-            JSONObject parts = manifest.optJSONObject("parts");
+            JSONObject manifest = manifest(context);
+            JSONObject parts = manifest == null ? null : manifest.optJSONObject("parts");
             if (parts == null) return null;
             return parts.optJSONObject(abiName());
         } catch (Throwable t) {
@@ -418,16 +508,23 @@ public final class JawnRuntime {
         File marker = new File(prefix, PART_MARKER_PREFIX + name);
         if (partMatches(marker, version, want)) return false;
 
-        File cache = new File(context.getCacheDir(), file);
-        if (!cache.isFile() || !want.equalsIgnoreCase(sha256(cache))) {
-            step(progress, "Downloading the " + name + " runtime");
-            download(BASE + file, cache);
-            String got = sha256(cache);
-            if (!want.equalsIgnoreCase(got)) {
-                cache.delete();
-                throw new RuntimeException("download failed its checksum (want "
-                        + want + ", got " + got + ")");
+        File archive;
+        File local = localArchive(context, file);
+        if (local != null && want.equalsIgnoreCase(sha256(local))) {
+            archive = local;
+        } else {
+            File cache = new File(context.getCacheDir(), file);
+            if (!cache.isFile() || !want.equalsIgnoreCase(sha256(cache))) {
+                step(progress, "Downloading the " + name + " runtime");
+                download(BASE + file, cache);
+                String got = sha256(cache);
+                if (!want.equalsIgnoreCase(got)) {
+                    cache.delete();
+                    throw new RuntimeException("download failed its checksum (want "
+                            + want + ", got " + got + ")");
+                }
             }
+            archive = cache;
         }
 
         // The old marker's path list is this part's ownership record. A path the
@@ -444,7 +541,7 @@ public final class JawnRuntime {
         }
 
         step(progress, "Unpacking the " + name + " runtime");
-        unpack(cache, prefix);
+        unpack(archive, prefix);
 
         List<String> keep = new ArrayList<>();
         JSONArray provides = pin.optJSONArray("provides");
@@ -512,10 +609,13 @@ public final class JawnRuntime {
     }
 
     private static File verifiedArchive(Context context, JSONObject pinned, String want, Progress progress) throws Exception {
-        File cache = new File(context.getCacheDir(), pinned.getString("file"));
+        String file = pinned.getString("file");
+        File local = localArchive(context, file);
+        if (local != null && want.equalsIgnoreCase(sha256(local))) return local;
+        File cache = new File(context.getCacheDir(), file);
         if (!cache.isFile() || !want.equalsIgnoreCase(sha256(cache))) {
             step(progress, "Downloading the runtime");
-            download(BASE + pinned.getString("file"), cache);
+            download(BASE + file, cache);
             String got = sha256(cache);
             if (!want.equalsIgnoreCase(got)) {
                 // A corrupt or substituted download must not be unpacked.

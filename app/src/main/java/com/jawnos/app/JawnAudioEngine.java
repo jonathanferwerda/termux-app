@@ -1,5 +1,7 @@
 package com.jawnos.app;
 
+import com.jawnos.shared.jawnos.JawnConstants;
+
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -32,6 +34,7 @@ public final class JawnAudioEngine {
         try {
             // The shim, not the Rust library: these JNI symbols live here.
             System.loadLibrary("jawnaudio");
+            nativeSetLibraryDir(JawnConstants.TERMUX_LIB_PREFIX_DIR_PATH);
             loaded = true;
         } catch (UnsatisfiedLinkError e) {
             error = e.getMessage() == null ? "the native library is missing" : e.getMessage();
@@ -42,6 +45,8 @@ public final class JawnAudioEngine {
 
     private JawnAudioEngine() {
     }
+
+    private static native void nativeSetLibraryDir(String dir);
 
     private static native String nativeStart(int deviceId, double seconds, String out);
 

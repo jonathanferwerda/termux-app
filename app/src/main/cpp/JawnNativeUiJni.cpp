@@ -5,6 +5,8 @@
 #include <dlfcn.h>
 #include <string>
 
+#include "JawnEngineLib.h"
+
 namespace {
 constexpr const char *kTag = "JawnNativeUiJni";
 constexpr const char *kLibrary = "libjawn_ui.so";
@@ -39,7 +41,8 @@ UiEngine &engine() {
                             "libc++_shared.so not promoted: %s",
                             why == nullptr ? "unknown" : why);
     }
-    void *handle = dlopen(kLibrary, RTLD_NOW | RTLD_LOCAL);
+    bool from_runtime = false;
+    void *handle = jawn_engine_lib::open(kLibrary, kTag, &from_runtime);
     if (handle == nullptr) {
         const char *why = dlerror();
         cached.error = std::string("the UI engine is not in this build: ")
@@ -47,22 +50,41 @@ UiEngine &engine() {
         __android_log_print(ANDROID_LOG_WARN, kTag, "%s", cached.error.c_str());
         return cached;
     }
-    cached.attach = reinterpret_cast<AttachFn>(dlsym(handle, "jawn_ui_android_attach"));
-    cached.detach = reinterpret_cast<DetachFn>(dlsym(handle, "jawn_ui_android_detach"));
-    cached.resize = reinterpret_cast<ResizeFn>(dlsym(handle, "jawn_ui_android_resize"));
-    cached.set_state = reinterpret_cast<SetStateFn>(dlsym(handle, "jawn_ui_android_set_state"));
-    cached.tick = reinterpret_cast<TickFn>(dlsym(handle, "jawn_ui_android_tick"));
-    cached.present = reinterpret_cast<PresentFn>(dlsym(handle, "jawn_ui_android_present"));
-    cached.pointer = reinterpret_cast<PointerFn>(dlsym(handle, "jawn_ui_android_pointer"));
-    if (cached.attach == nullptr || cached.detach == nullptr || cached.resize == nullptr
+    auto resolve = [](void *lib) {
+        cached.attach = reinterpret_cast<AttachFn>(dlsym(lib, "jawn_ui_android_attach"));
+        cached.detach = reinterpret_cast<DetachFn>(dlsym(lib, "jawn_ui_android_detach"));
+        cached.resize = reinterpret_cast<ResizeFn>(dlsym(lib, "jawn_ui_android_resize"));
+        cached.set_state = reinterpret_cast<SetStateFn>(dlsym(lib, "jawn_ui_android_set_state"));
+        cached.tick = reinterpret_cast<TickFn>(dlsym(lib, "jawn_ui_android_tick"));
+        cached.present = reinterpret_cast<PresentFn>(dlsym(lib, "jawn_ui_android_present"));
+        cached.pointer = reinterpret_cast<PointerFn>(dlsym(lib, "jawn_ui_android_pointer"));
+    };
+    resolve(handle);
+    if ((cached.attach == nullptr || cached.detach == nullptr || cached.resize == nullptr
             || cached.set_state == nullptr || cached.tick == nullptr
-            || cached.present == nullptr || cached.pointer == nullptr) {
+            || cached.present == nullptr || cached.pointer == nullptr) && from_runtime) {
+        __android_log_print(ANDROID_LOG_WARN, kTag,
+                            "runtime libjawn_ui.so is missing symbols; using the APK copy");
+        dlclose(handle);
+        handle = dlopen(kLibrary, RTLD_NOW | RTLD_LOCAL);
+        if (handle != nullptr) resolve(handle);
+    }
+    if (handle == nullptr || cached.attach == nullptr || cached.detach == nullptr
+            || cached.resize == nullptr || cached.set_state == nullptr
+            || cached.tick == nullptr || cached.present == nullptr
+            || cached.pointer == nullptr) {
         cached.error = "libjawn_ui.so does not export the jawn_ui_android_* symbols";
         __android_log_print(ANDROID_LOG_WARN, kTag, "%s", cached.error.c_str());
     }
     return cached;
 }
 }  // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_jawnos_app_JawnNativeUi_nativeSetLibraryDir(
+        JNIEnv *env, jclass, jstring dir) {
+    jawn_engine_lib::setRuntimeDir(env, dir);
+}
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_jawnos_app_JawnNativeUi_nativeAttach(

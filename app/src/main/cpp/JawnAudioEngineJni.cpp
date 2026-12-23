@@ -17,6 +17,8 @@
 #include <cstdio>
 #include <string>
 
+#include "JawnEngineLib.h"
+
 namespace {
 
 constexpr const char *kTag = "JawnAudioEngineJni";
@@ -111,7 +113,8 @@ Engine &engine() {
                             why == nullptr ? "unknown error" : why);
     }
 
-    void *handle = dlopen(kLibrary, RTLD_NOW | RTLD_LOCAL);
+    bool from_runtime = false;
+    void *handle = jawn_engine_lib::open(kLibrary, kTag, &from_runtime);
     if (handle == nullptr) {
         const char *why = dlerror();
         cached.error = std::string("the audio engine is not in this build: ")
@@ -119,21 +122,32 @@ Engine &engine() {
         __android_log_print(ANDROID_LOG_WARN, kTag, "%s", cached.error.c_str());
         return cached;
     }
-    cached.start = reinterpret_cast<StartFn>(dlsym(handle, "jawn_audio_start"));
-    cached.start_plan = reinterpret_cast<StartPlanFn>(dlsym(handle, "jawn_audio_start_plan"));
-    cached.fixture_plan = reinterpret_cast<FixturePlanFn>(dlsym(handle, "jawn_audio_fixture_plan"));
-    cached.stop = reinterpret_cast<StopFn>(dlsym(handle, "jawn_audio_stop"));
-    cached.status = reinterpret_cast<StatusFn>(dlsym(handle, "jawn_audio_status"));
-    cached.backends = reinterpret_cast<BackendsFn>(dlsym(handle, "jawn_audio_backends"));
-    cached.roundtrip = reinterpret_cast<RoundTripFn>(dlsym(handle, "jawn_audio_roundtrip"));
-    cached.start_usb = reinterpret_cast<StartUsbFn>(dlsym(handle, "jawn_audio_start_usb"));
-    cached.set_usb_depth = reinterpret_cast<SetUsbDepthFn>(
-            dlsym(handle, "jawn_audio_set_usb_depth"));
-    cached.roundtrip_usb = reinterpret_cast<RoundTripUsbFn>(
-            dlsym(handle, "jawn_audio_roundtrip_usb"));
-    cached.free = reinterpret_cast<FreeFn>(dlsym(handle, "jawn_audio_free"));
-    if (cached.start == nullptr || cached.stop == nullptr || cached.status == nullptr
-            || cached.free == nullptr) {
+    auto resolve = [](void *lib) {
+        cached.start = reinterpret_cast<StartFn>(dlsym(lib, "jawn_audio_start"));
+        cached.start_plan = reinterpret_cast<StartPlanFn>(dlsym(lib, "jawn_audio_start_plan"));
+        cached.fixture_plan = reinterpret_cast<FixturePlanFn>(dlsym(lib, "jawn_audio_fixture_plan"));
+        cached.stop = reinterpret_cast<StopFn>(dlsym(lib, "jawn_audio_stop"));
+        cached.status = reinterpret_cast<StatusFn>(dlsym(lib, "jawn_audio_status"));
+        cached.backends = reinterpret_cast<BackendsFn>(dlsym(lib, "jawn_audio_backends"));
+        cached.roundtrip = reinterpret_cast<RoundTripFn>(dlsym(lib, "jawn_audio_roundtrip"));
+        cached.start_usb = reinterpret_cast<StartUsbFn>(dlsym(lib, "jawn_audio_start_usb"));
+        cached.set_usb_depth = reinterpret_cast<SetUsbDepthFn>(
+                dlsym(lib, "jawn_audio_set_usb_depth"));
+        cached.roundtrip_usb = reinterpret_cast<RoundTripUsbFn>(
+                dlsym(lib, "jawn_audio_roundtrip_usb"));
+        cached.free = reinterpret_cast<FreeFn>(dlsym(lib, "jawn_audio_free"));
+    };
+    resolve(handle);
+    if ((cached.start == nullptr || cached.stop == nullptr || cached.status == nullptr
+            || cached.free == nullptr) && from_runtime) {
+        __android_log_print(ANDROID_LOG_WARN, kTag,
+                            "runtime libjawn_audio.so is missing symbols; using the APK copy");
+        dlclose(handle);
+        handle = dlopen(kLibrary, RTLD_NOW | RTLD_LOCAL);
+        if (handle != nullptr) resolve(handle);
+    }
+    if (handle == nullptr || cached.start == nullptr || cached.stop == nullptr
+            || cached.status == nullptr || cached.free == nullptr) {
         cached.error = "libjawn_audio.so does not export the jawn_audio_* symbols";
         __android_log_print(ANDROID_LOG_WARN, kTag, "%s", cached.error.c_str());
     }
@@ -155,6 +169,12 @@ jstring answer(JNIEnv *env, Engine &engine, char *text) {
 }
 
 }  // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_jawnos_app_JawnAudioEngine_nativeSetLibraryDir(
+        JNIEnv *env, jclass, jstring dir) {
+    jawn_engine_lib::setRuntimeDir(env, dir);
+}
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_jawnos_app_JawnAudioEngine_nativeStart(
