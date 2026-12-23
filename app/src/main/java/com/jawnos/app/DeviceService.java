@@ -777,6 +777,13 @@ public class DeviceService extends Service {
                 reply.put("ok", true);
                 reply.put("result", contacts(request.optJSONObject("args")));
             }
+            else if ("contact.save".equals(method)) {
+                JSONObject args = request.optJSONObject("args");
+                reply.put("ok", true);
+                reply.put("result", JawnContactWrite.save(this,
+                    args == null ? "" : args.optString("name", ""),
+                    args == null ? "" : args.optString("number", "")));
+            }
             else if ("location.current".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", location(request.optJSONObject("args")));

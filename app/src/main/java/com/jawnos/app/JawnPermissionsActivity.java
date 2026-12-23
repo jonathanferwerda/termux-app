@@ -134,6 +134,7 @@ public class JawnPermissionsActivity extends Activity {
         l.add(android.Manifest.permission.SEND_SMS);
         l.add(android.Manifest.permission.READ_CALL_LOG);
         l.add(android.Manifest.permission.READ_CONTACTS);
+        l.add(android.Manifest.permission.WRITE_CONTACTS);
         // the phone app's own half: termux-telephony-call needs CALL_PHONE and the
         // call-state listener needs READ_PHONE_STATE, both declared in the manifest
         l.add(android.Manifest.permission.READ_PHONE_STATE);

@@ -2041,3 +2041,15 @@ Dependencies added: `androidx.health.connect:connect-client:1.1.0`, `org.jetbrai
 - `JawnPointerMath` is the pure fraction-to-pixel clamp, pinned by
   `JawnPointerMathTest` in `scripts/t/sensors.t`.
 
+
+## Deltas round X+46 (assigning an unknown number updates the phone's address book)
+
+- **The phone's address book can be written from the bridge.** `JawnContactWrite`
+  adds a named number to an existing contact holding that name (or already
+  holding the number) or creates a local contact with the name and a mobile
+  number. `DeviceService` exposes it as `contact.save`, and `window.JawnContacts`
+  exposes `save(name, number)` for the Chat page. The number is matched on the
+  last ten digits, and a contact already holding it is left alone.
+- **WRITE_CONTACTS is declared and requested.** The manifest, the dashboard
+  Permissions list and the contacts bridge ask for it beside READ_CONTACTS, so
+  assigning an unknown sms number to a person can update the phone too.

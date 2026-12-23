@@ -22,11 +22,11 @@ import java.util.Map;
 /**
  * The native half of the phone/contacts surface for the manager WebView.
  *
- * Exposes window.JawnContacts to the page: contacts (list/search), the call
+ * Exposes window.JawnContacts to the page: contacts (list/search/save), the call
  * log, and live call-state events (RINGING / OFFHOOK / IDLE) through
- * window.__jawnPhoneEvent. Read-only, no system role: the three READ_* runtime
- * permissions are asked for when the page calls request() (or granted by hand
- * with `pm grant` on a sideloaded device).
+ * window.__jawnPhoneEvent. Reading needs the READ_* runtime permissions;
+ * save() also needs WRITE_CONTACTS. They are asked for when the page calls
+ * request() (or granted by hand with `pm grant` on a sideloaded device).
  *
  * Call-state note: on Android 12+ the number is only reliable once the call has
  * reached the call log (incoming caller identity is withheld from plain
@@ -44,10 +44,16 @@ public class JawnContactsBridge {
     public static final int REQ_PERMS = 7004;
     public static final int REQ_SCREENING = 7005;
 
-    private static final String[] PERMS = {
+    private static final String[] READ_PERMS = {
         Manifest.permission.READ_CONTACTS,
         Manifest.permission.READ_CALL_LOG,
         Manifest.permission.READ_PHONE_STATE
+    };
+    private static final String[] PERMS = {
+        Manifest.permission.READ_CONTACTS,
+        Manifest.permission.READ_CALL_LOG,
+        Manifest.permission.READ_PHONE_STATE,
+        Manifest.permission.WRITE_CONTACTS
     };
 
     private final Activity activity;
@@ -71,7 +77,7 @@ public class JawnContactsBridge {
 
     @JavascriptInterface
     public void request() {
-        if (hasPerms()) { emitContacts("permission", "{\"granted\":true}"); return; }
+        if (hasPerms() && hasWritePerm()) { emitContacts("permission", "{\"granted\":true}"); return; }
         activity.runOnUiThread(() -> {
             if (Build.VERSION.SDK_INT >= 23) activity.requestPermissions(PERMS, REQ_PERMS);
         });
@@ -87,6 +93,12 @@ public class JawnContactsBridge {
     public String callLog(int limit) {
         if (!hasPerms()) return "{\"error\":\"no-permission\"}";
         return callLogJson(limit);
+    }
+
+    @JavascriptInterface
+    public String save(String name, String number) {
+        if (!hasPerms() || !hasWritePerm()) return "{\"ok\":false,\"error\":\"no-permission\"}";
+        return JawnContactWrite.save(activity, name, number).toString();
     }
 
     @JavascriptInterface
@@ -129,7 +141,7 @@ public class JawnContactsBridge {
     }
 
     public void onPermissionResult() {
-        emitContacts("permission", hasPerms() ? "{\"granted\":true}" : "{\"granted\":false}");
+        emitContacts("permission", (hasPerms() && hasWritePerm()) ? "{\"granted\":true}" : "{\"granted\":false}");
         if (hasPerms() && foreground) registerCallListener();
     }
 
@@ -137,10 +149,15 @@ public class JawnContactsBridge {
 
     private boolean hasPerms() {
         if (Build.VERSION.SDK_INT < 23) return true;
-        for (String p : PERMS) {
+        for (String p : READ_PERMS) {
             if (activity.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return false;
         }
         return true;
+    }
+
+    private boolean hasWritePerm() {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        return activity.checkSelfPermission(Manifest.permission.WRITE_CONTACTS) == PackageManager.PERMISSION_GRANTED;
     }
 
     private void registerCallListener() {
