@@ -48,6 +48,7 @@
     <string name="jawn_dream_label">JawnOS house display</string>
     <string name="jawn_display_label">JawnOS display</string>
     <string name="jawn_native_clock_label">JawnOS native clock</string>
+    <string name="jawn_native_web_label">JawnOS native web</string>
     <string name="jawn_dream_brand">JawnOS</string>
     <string name="jawn_display_dismiss">Tap to dismiss</string>
 

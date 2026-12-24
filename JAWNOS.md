@@ -13,6 +13,38 @@
   keeps the width and tail stable while the glass resizes, so the bubble no
   longer loops or flashes.
 
+## The native web pilot: the Rust web engine's page view on the phone (build 1548, 2026-12-24)
+
+- **A SurfaceView renders a jawn-web page.** `JawnNativeWebActivity` hosts a
+  `SurfaceView` and drives the Rust web engine's Android host (A8) through
+  `JawnWebEngine` / `libjawn_web_android.so`. The activity fetches the house
+  Manager page with the app's own cookie and house trust, loads it into the
+  engine as first-party content and presents frames only when the page changes
+  (the engine is damage-driven; the activity ticks `present` at 250 ms).
+- **The engine arrives as a third cdylib, behind the same shim pattern.**
+  `JawnWebAndroidJni.cpp` is compiled into the existing `libjawnaudio.so`
+  (`CMakeLists.txt`) like `JawnNativeUiJni.cpp`, dlopen()s
+  `libjawn_web_android.so` through the runtime-first loader
+  (`JawnEngineLib.h`), and exports `Java_com_jawnos_app_JawnWebEngine_*` for the
+  core page host, touch, IME, lifecycle and the A8 parity surface
+  (notifications, runtime permissions, the file chooser, accessibility, Back,
+  display metrics). A build without the library answers 0 with the error string.
+- **The app's own bridges back the page.** `JawnWebBridgeHost` maps the
+  engine's validated `jawnos.android.call` JNI class names onto the app's
+  existing bridge objects (`JawnWebBridges` builds them for the activity), so
+  SMS, contacts, camera, location, phone, network, sensors, NFC, speech, scan,
+  VPN and biometrics are the same implementations the WebView exposes.
+- **Notifications use the app's own path.** `JawnWebNotifyHost` posts through
+  `JawnNotify`'s channel/group/icon naming, the `JawnWebIntent` house gate and
+  `JawnNotifyReceiver`'s content intent. A notice destination is kept only
+  under `/manager` and never escapes it with `..`.
+- **Hardware Back follows the app's order.** The engine hides the soft
+  keyboard, then honours a page's `windowFullViewportBack()`, then pops session
+  history (firing `popstate`), then exits the activity. Display facts
+  (`DisplayMetrics`, rotation, insets) reach the engine through
+  `setDisplay`. The activity is exported for the pilot; the WebUI stays the
+  normal app.
+
 ## The native Clock screen pilot on the phone (build 1544, 2026-12-23)
 
 - **A SurfaceView renders the Rust engine's Clock.** `JawnNativeClockActivity`

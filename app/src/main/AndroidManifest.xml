@@ -1157,6 +1157,22 @@
             android:turnScreenOn="true"
             tools:targetApi="27" />
 
+        <!-- The A8 pilot: the Rust web engine's page view (jawn-web) in a
+             SurfaceView through libjawn_web_android.so, with the app's own
+             bridges, notifications, permissions, file chooser and Back.
+             Exported so the pilot can be opened with am start; the WebUI
+             remains the normal app. -->
+        <activity
+            android:name=".app.JawnNativeWebActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|uiMode|keyboard|keyboardHidden|navigation"
+            android:enableOnBackInvokedCallback="false"
+            android:exported="true"
+            android:label="@string/jawn_native_web_label"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.Termux.JawnDisplay"
+            android:turnScreenOn="true"
+            tools:targetApi="27" />
+
         <!-- The ringing alarm's own face: full screen, over the keyguard,
              woken and kept lit. Not exported - it is reached from the app's
              own notification and content intents only. -->
