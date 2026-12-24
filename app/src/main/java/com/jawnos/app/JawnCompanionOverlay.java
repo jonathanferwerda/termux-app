@@ -4086,7 +4086,12 @@ public final class JawnCompanionOverlay {
     }
 
     /** Place the bubble on the WebUI's preferred side of the face, with the
-     *  tail pointing at his mouth; stay on the glass if no side fully fits. */
+     *  tail pointing at his mouth; stay on the glass if no side fully fits.
+     *  While the soft keyboard/IME is up the bubble leaves his side and takes
+     *  the same fixed strip the WebUI's lifted search row uses: full width
+     *  across the glass, its foot on the keyboard top edge and no tail, so the
+     *  resizing glass no longer makes it flash. When the keys go it returns to
+     *  its 300dp panel beside his face. */
     private static void placeBubble() {
         if (bubble == null || bubbleParams == null || app == null || params == null) { return; }
         int h = bubble.getHeight();
@@ -4104,13 +4109,39 @@ public final class JawnCompanionOverlay {
         int rightEdge = usable[0] - dp(app, 8);
         int bottomEdge = topEdge + usable[1] - dp(app, 8);
         // While the soft keyboard is up, the usable glass ends at its top:
-        // a beside-the-face spot that would run under the keys is clamped so
-        // the bubble's foot rests just above the keyboard, where the Ask
-        // entry stays tappable. No keyboard: the full glass, beside him.
+        // the bubble anchors to the keyboard's top edge as a fixed strip
+        // instead of chasing a beside-the-face spot under the keys.
         int ime = bubbleImeHeight > 0 ? bubbleImeHeight : imeHeightPx(app);
         if (ime > 0) {
             int keyboardTop = display(app)[1] - ime;
-            bottomEdge = Math.min(bottomEdge, keyboardTop - dp(app, 8));
+            int anchorMargin = dp(app, 10);
+            cardW = JawnCompanionBubble.bubbleAnchoredWidth(usable[0], anchorMargin);
+            bottomEdge = keyboardTop;
+            if (bubbleScroll != null) {
+                int cap = JawnCompanionBubble.bubbleMaxContent(topMargin, bottomEdge, dp(app, 120))
+                    - dp(app, 14);
+                if (bubbleScroll.setMaxHeight(cap)) {
+                    bubbleScroll.requestLayout();
+                    schedulePlaceBubble();
+                }
+            }
+            int cardLeft = Math.max(0, Math.min(anchorMargin, Math.max(0, usable[0] - cardW)));
+            int cardTop = JawnCompanionBubble.bubbleAnchoredTop(keyboardTop, cardH, topMargin);
+            bubbleSide = "none";
+            bubble.setTail("none", 0);
+            int displayW = display(app)[0];
+            int winX = Math.max(0, Math.min(cardLeft, Math.max(0, displayW - cardW)));
+            int winY = Math.max(0, cardTop);
+            boolean changed = bubbleParams.width != cardW
+                || bubbleParams.x != winX || bubbleParams.y != winY;
+            bubbleParams.width = cardW;
+            bubbleParams.x = winX;
+            bubbleParams.y = winY;
+            try {
+                if (changed) { window.updateViewLayout(bubble, bubbleParams); }
+                else { bubble.invalidate(); }
+            } catch (Throwable ignored) { }
+            return;
         }
         if (bubbleScroll != null) {
             int cap = JawnCompanionBubble.bubbleMaxContent(topMargin, bottomEdge, dp(app, 120))
@@ -4766,7 +4797,7 @@ public final class JawnCompanionOverlay {
             if ("right".equals(side)) { l = Math.round(tailLength); }
             else if ("left".equals(side)) { r = Math.round(tailLength); }
             else if ("above".equals(side)) { b = Math.round(tailLength); }
-            else { t = Math.round(tailLength); }
+            else if ("below".equals(side)) { t = Math.round(tailLength); }
             if (getPaddingLeft() != l || getPaddingTop() != t
                     || getPaddingRight() != r || getPaddingBottom() != b) {
                 setPadding(l, t, r, b);
@@ -4789,32 +4820,34 @@ public final class JawnCompanionOverlay {
                 cardPath.addRoundRect(body, r, r, Path.Direction.CW);
                 tailPath.reset();
                 int edge = dp(getContext(), 18);
-                if ("right".equals(side)) {
-                    float ay = Math.max(top + edge, Math.min(bottom - edge, top + arrow));
-                    tailPath.moveTo(left - tailLength, ay);
-                    tailPath.lineTo(left + border, ay - tailHalf);
-                    tailPath.lineTo(left + border, ay + tailHalf);
+                if (!"none".equals(side)) {
+                    if ("right".equals(side)) {
+                        float ay = Math.max(top + edge, Math.min(bottom - edge, top + arrow));
+                        tailPath.moveTo(left - tailLength, ay);
+                        tailPath.lineTo(left + border, ay - tailHalf);
+                        tailPath.lineTo(left + border, ay + tailHalf);
+                    }
+                    else if ("left".equals(side)) {
+                        float ay = Math.max(top + edge, Math.min(bottom - edge, top + arrow));
+                        tailPath.moveTo(right + tailLength, ay);
+                        tailPath.lineTo(right - border, ay - tailHalf);
+                        tailPath.lineTo(right - border, ay + tailHalf);
+                    }
+                    else if ("above".equals(side)) {
+                        float ax = Math.max(left + edge, Math.min(right - edge, left + arrow));
+                        tailPath.moveTo(ax, bottom + tailLength);
+                        tailPath.lineTo(ax - tailHalf, bottom - border);
+                        tailPath.lineTo(ax + tailHalf, bottom - border);
+                    }
+                    else {
+                        float ax = Math.max(left + edge, Math.min(right - edge, left + arrow));
+                        tailPath.moveTo(ax, top - tailLength);
+                        tailPath.lineTo(ax - tailHalf, top + border);
+                        tailPath.lineTo(ax + tailHalf, top + border);
+                    }
+                    tailPath.close();
+                    cardPath.op(tailPath, Path.Op.UNION);
                 }
-                else if ("left".equals(side)) {
-                    float ay = Math.max(top + edge, Math.min(bottom - edge, top + arrow));
-                    tailPath.moveTo(right + tailLength, ay);
-                    tailPath.lineTo(right - border, ay - tailHalf);
-                    tailPath.lineTo(right - border, ay + tailHalf);
-                }
-                else if ("above".equals(side)) {
-                    float ax = Math.max(left + edge, Math.min(right - edge, left + arrow));
-                    tailPath.moveTo(ax, bottom + tailLength);
-                    tailPath.lineTo(ax - tailHalf, bottom - border);
-                    tailPath.lineTo(ax + tailHalf, bottom - border);
-                }
-                else {
-                    float ax = Math.max(left + edge, Math.min(right - edge, left + arrow));
-                    tailPath.moveTo(ax, top - tailLength);
-                    tailPath.lineTo(ax - tailHalf, top + border);
-                    tailPath.lineTo(ax + tailHalf, top + border);
-                }
-                tailPath.close();
-                cardPath.op(tailPath, Path.Op.UNION);
                 canvas.drawPath(cardPath, fillPaint);
                 canvas.drawPath(cardPath, strokePaint);
             }

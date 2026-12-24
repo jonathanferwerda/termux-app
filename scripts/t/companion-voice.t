@@ -46,6 +46,24 @@ ok(defined $close, 'the bubble cross handler is readable');
 like($close, qr/hideBubble\(\);/, 'the cross still hides the bubble');
 unlike($close, qr/stopNativeListening\(\)/, 'the cross never stops the listener');
 
+# With the soft keyboard up the bubble leaves his side and takes the same fixed
+# strip the WebUI's lifted search row uses: full width between side margins, its
+# foot on the keyboard top and no tail. When the keys go it returns to its
+# 300dp panel beside his face.
+like($overlay, qr/JawnCompanionBubble\.bubbleAnchoredWidth\(usable\[0\], anchorMargin\)/,
+	'the keyboarded bubble spans the glass between side margins');
+like($overlay, qr/JawnCompanionBubble\.bubbleAnchoredTop\(keyboardTop, cardH, topMargin\)/,
+	'and its foot rests on the keyboard top edge');
+like($overlay, qr/bubble\.setTail\("none", 0\)/, 'the anchored strip drops the tail');
+like($overlay, qr/else if \("below"\.equals\(side\)\) \{ t = Math\.round\(tailLength\); \}/,
+	'a bubble with no tail keeps no tail padding');
+like($overlay, qr/if \(!"none"\.equals\(side\)\) \{[\s\S]{0,2400}cardPath\.op\(tailPath, Path\.Op\.UNION\);/,
+	'and draws no tail while anchored');
+like($overlay, qr/int ime = bubbleImeHeight > 0 \? bubbleImeHeight : imeHeightPx\(app\);/,
+	'the bubble reads its own IME insets');
+like($overlay, qr/int cardW = Math\.min\(dp\(app, 300\)[\s\S]{0,900}bubbleAnchoredWidth/,
+	'the regular 300dp panel returns when the keyboard closes');
+
 my ($hide) = $overlay =~ /(private static void hideBubble\(\).*?\n    \})/s;
 ok(defined $hide, 'the bubble hide helper is readable');
 unlike($hide, qr/voiceConverse = false;/, 'hiding the bubble leaves converse listening intact');

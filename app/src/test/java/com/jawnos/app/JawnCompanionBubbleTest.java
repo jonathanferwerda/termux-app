@@ -102,6 +102,19 @@ public class JawnCompanionBubbleTest {
                 120, JawnCompanionBubble.bubbleMaxContent(40, 80, 120));
     }
 
+    @Test public void anchoredBubbleTakesTheSearchStrip() {
+        assertEquals("full width between equal margins",
+                1080, JawnCompanionBubble.bubbleAnchoredWidth(1080, 0));
+        assertEquals("side margins come off both edges",
+                1060, JawnCompanionBubble.bubbleAnchoredWidth(1080, 10));
+        assertEquals("a tiny width keeps one pixel",
+                1, JawnCompanionBubble.bubbleAnchoredWidth(5, 10));
+        assertEquals("the foot rests on the keyboard top",
+                1280, JawnCompanionBubble.bubbleAnchoredTop(1400, 120, 48));
+        assertEquals("a tall bubble keeps the glass top margin",
+                48, JawnCompanionBubble.bubbleAnchoredTop(140, 120, 48));
+    }
+
     @Test public void pollCadenceIsFastOnlyWhileABubbleIsUp() {
         assertEquals(5000L, JawnCompanionBubble.pollDelayMs(true));
         assertEquals(60000L, JawnCompanionBubble.pollDelayMs(false));

@@ -1,3 +1,18 @@
+## The speech bubble anchors to the soft keyboard (build 1547, 2026-12-24)
+
+- **With the keys up, the bubble takes the search row's strip.** `placeBubble`
+  checks the keyboard's IME height (`bubbleImeHeight` or `imeHeightPx`): while
+  it is up the bubble spans the glass between 10dp side margins, its foot rests
+  on the keyboard top edge and its tail is dropped, matching the WebUI's lifted
+  search row. It returns to its 300dp panel beside his face when the keyboard
+  closes. The geometry is pure (`JawnCompanionBubble.bubbleAnchoredWidth`,
+  `bubbleAnchoredTop`, pinned by `JawnCompanionBubbleTest` and
+  `scripts/t/companion-voice.t`).
+- **Why it flashed.** The old clamped beside-the-face placement re-measured and
+  re-positioned the wrapping bubble as the keyboard animated; the fixed strip
+  keeps the width and tail stable while the glass resizes, so the bubble no
+  longer loops or flashes.
+
 ## The native Clock screen pilot on the phone (build 1544, 2026-12-23)
 
 - **A SurfaceView renders the Rust engine's Clock.** `JawnNativeClockActivity`

@@ -70,6 +70,26 @@ public final class JawnCompanionBubble {
         return Math.max(min, bottomEdge - topMargin);
     }
 
+    /**
+     * The bubble's width while it rides the soft keyboard: the strip across the
+     * glass between equal side margins, like the WebUI's lifted search row.
+     * Never narrower than one pixel.
+     */
+    public static int bubbleAnchoredWidth(int usableWidth, int marginPx) {
+        int margin = Math.max(0, marginPx);
+        return Math.max(1, Math.max(0, usableWidth) - margin * 2);
+    }
+
+    /**
+     * The anchored bubble's top so its foot rests on the keyboard's top edge,
+     * never above the glass's top margin. A bubble taller than the room keeps
+     * the top margin rather than climbing off the screen.
+     */
+    public static int bubbleAnchoredTop(int keyboardTop, int bubbleHeight, int topMargin) {
+        int floor = Math.max(0, topMargin);
+        return Math.max(floor, keyboardTop - Math.max(0, bubbleHeight));
+    }
+
     /** The WebUI's poll ear: 5s while a bubble is up, otherwise 60s. */
     public static long pollDelayMs(boolean visible) {
         return visible ? 5000L : 60000L;
