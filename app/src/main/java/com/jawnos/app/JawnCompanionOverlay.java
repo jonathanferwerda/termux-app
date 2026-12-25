@@ -1225,6 +1225,34 @@ public final class JawnCompanionOverlay {
             });
         }
 
+        /** Jump the window to a spot at once, with no glide. The page uses this
+            at the middle of a relocation transition, after its face has played
+            the outgoing half at the old spot. */
+        @JavascriptInterface
+        public void placeAt(final float x, final float y) {
+            final int px = app == null ? 0 : dp(app, x);
+            final int py = app == null ? 0 : dp(app, y);
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (web == null || params == null || app == null) { return; }
+                    if (draggingNow) { return; }
+                    if (facePreImeY != null) { return; }
+                    if (System.currentTimeMillis() < imeRestoreHoldUntil) { return; }
+                    int[] whole = display(app);
+                    int targetX = Math.max(-Math.round(insetLeft * params.width),
+                        Math.min(px, whole[0] - params.width + Math.round(insetRight * params.width)));
+                    int targetY = Math.max(-Math.round(insetTop * params.height),
+                        Math.min(py, whole[1] - params.height + Math.round(insetBottom * params.height)));
+                    if (moveAnimator != null) {
+                        try { moveAnimator.cancel(); } catch (Throwable ignored) { }
+                    }
+                    params.x = targetX;
+                    params.y = targetY;
+                    update();
+                }
+            });
+        }
+
         @JavascriptInterface
         public String metrics() {
             try {
