@@ -511,6 +511,7 @@ public class JawnWebViewActivity extends Activity {
             return JawnLauncher.getDomainUiUrl(this, port);
         }
         String manager = JawnLauncher.getManagerUrl(this, port);
+        copySessionToLoopback(manager);
         if (hasSession(manager)) return manager;
         return JawnLauncher.getUiUrl(this, port);
     }

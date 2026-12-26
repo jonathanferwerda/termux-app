@@ -1347,10 +1347,23 @@ public class JawnPhoneBridge {
      * so a plain request is enough (the same way JawnAutofillService does it).
      */
     static String presidentCookie(Context app, String origin, int port) {
-        try {
-            String cookie = CookieManager.getInstance().getCookie(origin + "/");
-            if (cookie != null && cookie.contains("president=")) return cookie;
-        } catch (Throwable ignored) { }
+        return presidentCookie(app, origin, port, false);
+    }
+
+    /**
+     * The app's session cookie, or a fresh one minted from the saved ticket.
+     * {@code forceMint} skips the CookieManager cache so a stale cookie that
+     * the manager cannot decrypt (a 401 after a restart) is replaced by the
+     * ticket's fresh one. The ticket page sets the cookie on its response
+     * before its own redirect, so a plain request is enough.
+     */
+    static String presidentCookie(Context app, String origin, int port, boolean forceMint) {
+        if (!forceMint) {
+            try {
+                String cookie = CookieManager.getInstance().getCookie(origin + "/");
+                if (cookie != null && cookie.contains("president=")) return cookie;
+            } catch (Throwable ignored) { }
+        }
         HttpURLConnection conn = null;
         try {
             String ticket = JawnLauncher.getUiUrl(app, port);
@@ -1367,7 +1380,8 @@ public class JawnPhoneBridge {
                 if (at < 0) continue;
                 int end = raw.indexOf(';', at);
                 String value = end > 0 ? raw.substring(at, end) : raw.substring(at);
-                try { CookieManager.getInstance().setCookie(origin + "/", value); } catch (Throwable ignored) { }
+                String withAttrs = end > 0 ? raw.substring(at) : value + "; Secure; HttpOnly";
+                try { CookieManager.getInstance().setCookie(origin + "/", withAttrs); } catch (Throwable ignored) { }
                 return value;
             }
         } catch (Throwable ignored) {

@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# tests-for: app/src/main/cpp/JawnWebAndroidJni.cpp app/src/main/cpp/CMakeLists.txt app/src/main/java/com/jawnos/app/JawnWebEngine.java app/src/main/java/com/jawnos/app/JawnNativeWebActivity.java app/src/main/java/com/jawnos/app/JawnWebBridgeHost.java app/src/main/java/com/jawnos/app/JawnWebNotifyHost.java app/src/main/java/com/jawnos/app/JawnWebBridges.java app/src/main/java/com/jawnos/app/JawnWebIntent.java app/src/main/AndroidManifest.xml app/src/main/res/values/strings.xml app/build.gradle
+# tests-for: app/src/main/java/com/jawnos/app/JawnPhoneBridge.java app/src/main/java/com/jawnos/app/JawnWebViewActivity.java app/src/main/cpp/JawnWebAndroidJni.cpp app/src/main/cpp/CMakeLists.txt app/src/main/java/com/jawnos/app/JawnWebEngine.java app/src/main/java/com/jawnos/app/JawnNativeWebActivity.java app/src/main/java/com/jawnos/app/JawnWebBridgeHost.java app/src/main/java/com/jawnos/app/JawnWebNotifyHost.java app/src/main/java/com/jawnos/app/JawnWebBridges.java app/src/main/java/com/jawnos/app/JawnWebIntent.java app/src/main/AndroidManifest.xml app/src/main/res/values/strings.xml app/build.gradle
 # The A8 native web pilot: the JNI facade over libjawn_web_android.so, the
 # SurfaceView activity, the bridge/notify hosts, the parity calls and the
 # manifest declaration are all present and wired.
@@ -66,5 +66,20 @@ like($manifest, qr/android:name="\.app\.JawnNativeWebActivity"/,
 like($manifest, qr/jawn_native_web_label/, 'with its own label');
 like(slurp("$root/app/src/main/res/values/strings.xml"), qr/jawn_native_web_label/,
 	'and the label string exists');
+
+my $phone_bridge = slurp("$root/app/src/main/java/com/jawnos/app/JawnPhoneBridge.java");
+like($phone_bridge, qr/static String presidentCookie\(Context app, String origin, int port, boolean forceMint\)/,
+	'the session cookie can be force-minted from the ticket');
+like($phone_bridge, qr/raw\.substring\(at\)/,
+	'the minted cookie is stored with its server attributes');
+like($activity, qr/engineError/,
+	'the activity logs the engine failure summary after loadHtml');
+like($activity, qr/presidentCookie\(this, base, port, attempt > 0\)/,
+	'a 401 retry force-mints the session cookie');
+like($activity, qr/Max-Age=0; expires=.*path=\/; Secure; HttpOnly/,
+	'clearing the session cookie uses the secure attributes');
+like(slurp("$root/app/src/main/java/com/jawnos/app/JawnWebViewActivity.java"),
+	qr/copySessionToLoopback\(manager\);\n\s*if \(hasSession\(manager\)\)/,
+	'the loopback destination copies a domain session before checking it');
 
 done_testing();

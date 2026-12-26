@@ -152,9 +152,12 @@ public class JawnNativeWebActivity extends Activity {
                         if (!attached || html == null) return;
                         int loaded = JawnWebEngine.loadHtml(html, origin, true);
                         JawnLog.append("native web: loadHtml=" + loaded);
+                        String engineError = JawnWebEngine.error();
+                        if (engineError != null && !engineError.isEmpty()) {
+                            JawnLog.append("native web: engine: " + engineError);
+                        }
                         if (loaded == 0) {
-                            JawnLog.append("native web: engine rejected page: "
-                                + JawnWebEngine.error());
+                            JawnLog.append("native web: engine rejected page: " + engineError);
                         }
                         JawnWebEngine.present();
                     }
@@ -171,7 +174,7 @@ public class JawnNativeWebActivity extends Activity {
                 String base = "https://" + JawnLauncher.managerHost(this) + ":" + port;
                 origin = base;
                 if (attempt > 0) clearPresidentCookie(base);
-                String cookie = JawnPhoneBridge.presidentCookie(this, base, port);
+                String cookie = JawnPhoneBridge.presidentCookie(this, base, port, attempt > 0);
                 conn = (HttpURLConnection) new URL(base + "/manager/").openConnection();
                 JawnPhoneBridge.trustHouse(conn, this);
                 conn.setConnectTimeout(3000);
@@ -208,7 +211,7 @@ public class JawnNativeWebActivity extends Activity {
     private void clearPresidentCookie(String base) {
         try {
             CookieManager cm = CookieManager.getInstance();
-            cm.setCookie(base + "/", "jawnos_president=; Max-Age=0; path=/");
+            cm.setCookie(base + "/", "president=; Max-Age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; Secure; HttpOnly");
             cm.flush();
         } catch (Throwable ignored) { }
     }
