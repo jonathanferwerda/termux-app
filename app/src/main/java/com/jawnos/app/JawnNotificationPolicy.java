@@ -103,6 +103,11 @@ public final class JawnNotificationPolicy {
         // The switch is the policy's off switch: no cue, no quiet. It defaults
         // on, so nothing changes until the person turns it off.
         if (!boolValue(config, "enabled", DEFAULT_ENABLED)) return;
+        // Media/transport playback controls (browser/social video or audio, the
+        // system media carousel) repost on every playback tick; they stay in the
+        // shade for the person, but never cue the house or get quieted/snoozed.
+        // Web push and real messages carry no media session and proceed below.
+        if (isMediaNotification(sbn)) return;
         try {
             cueSoon(context);
         } catch (Throwable t) {
@@ -113,6 +118,32 @@ public final class JawnNotificationPolicy {
         } catch (Throwable t) {
             JawnLog.append("assistant: quiet check failed: " + t);
         }
+    }
+
+    /**
+     * Extract the media/transport signals from one posted notification and ask
+     * the pure {@link JawnNotificationMedia#decide} rule. Never throws: an
+     * extraction failure reports not-media so the normal cue path is kept.
+     */
+    static boolean isMediaNotification(StatusBarNotification sbn) {
+        if (sbn == null) return false;
+        Notification n = sbn.getNotification();
+        if (n == null) return false;
+        String category = null;
+        boolean hasSession = false;
+        String template = null;
+        try {
+            category = n.category;
+        } catch (Throwable ignored) { }
+        try {
+            if (n.extras != null) {
+                hasSession = n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION);
+                CharSequence extraTemplate =
+                    n.extras.getCharSequence(Notification.EXTRA_TEMPLATE);
+                if (extraTemplate != null) template = extraTemplate.toString();
+            }
+        } catch (Throwable ignored) { }
+        return JawnNotificationMedia.decide(category, hasSession, template);
     }
 
     /** One debounced house check per burst, as the listener always did. */
