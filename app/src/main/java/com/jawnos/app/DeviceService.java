@@ -3083,6 +3083,10 @@ public class DeviceService extends Service {
         if (active == null) throw new IllegalStateException("notification access not granted");
         JSONArray list = new JSONArray();
         for (StatusBarNotification sbn : active) {
+            // Media/transport playback controls are not house notices: skip them
+            // before serialization so a pull never records browser/social video
+            // playback. Web push and chat are not media and still come through.
+            if (JawnNotificationPolicy.isMediaNotification(sbn)) continue;
             Notification notification = sbn.getNotification();
             Bundle extras = notification == null ? null : notification.extras;
             CharSequence title = extras == null ? null : extras.getCharSequence(Notification.EXTRA_TITLE);
