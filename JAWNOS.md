@@ -21,6 +21,14 @@
   Manager page with the app's own cookie and house trust, loads it into the
   engine as first-party content and presents frames only when the page changes
   (the engine is damage-driven; the activity ticks `present` at 250 ms).
+- **A8.2 content process.** When the engine exports the `jawn_web_android_content_*`
+  symbols and the staged guest binary `libjawn_web_host.so` sits in the native
+  library directory, `JawnNativeWebActivity` attaches the Surface to the
+  content-process host (`JawnWebEngine.contentAttach/contentLoad`), ticks
+  `contentPump`/`contentStep`/`contentPresent`, forwards touch as pointer
+  input and logs the guest's crash/relaunch JSON; the launch intent's boolean
+  `content_process` extra forces the choice, and a build or guest without the
+  ABI keeps the in-process host.
 - **The engine arrives as a third cdylib, behind the same shim pattern.**
   `JawnWebAndroidJni.cpp` is compiled into the existing `libjawnaudio.so`
   (`CMakeLists.txt`) like `JawnNativeUiJni.cpp`, dlopen()s

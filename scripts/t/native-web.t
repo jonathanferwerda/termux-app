@@ -38,6 +38,11 @@ like($shim, qr/Java_com_jawnos_app_JawnWebEngine_nativeFileChooserOpen\b/, 'the 
 like($shim, qr/Java_com_jawnos_app_JawnWebEngine_nativeAccessibilityJson\b/, 'the accessibility tree');
 like($shim, qr/Java_com_jawnos_app_JawnWebEngine_nativeBack\b/, 'Back');
 like($shim, qr/Java_com_jawnos_app_JawnWebEngine_nativeSetDisplay\b/, 'display metrics');
+like($shim, qr/Java_com_jawnos_app_JawnWebEngine_nativeContentAttach\b/, 'the A8.2 content-process attach');
+like($shim, qr/Java_com_jawnos_app_JawnWebEngine_nativeContentLoad\b/, 'content load');
+like($shim, qr/Java_com_jawnos_app_JawnWebEngine_nativeContentStep\b/, 'the content step poll');
+like($shim, qr/jawn_web_android_content_load/, 'the shim dlsym()s the content-process ABI');
+like($shim, qr/jawn_web_android_content_json/, 'and the content facts');
 
 my $facade = slurp("$root/app/src/main/java/com/jawnos/app/JawnWebEngine.java");
 like($facade, qr/loadLibrary\("jawnaudio"\)/, 'JawnWebEngine loads the shim');
@@ -45,6 +50,9 @@ like($facade, qr/nativeAttach/, 'and wraps attach');
 like($facade, qr/nativeLoadHtml/, 'and loadHtml');
 like($facade, qr/nativeSetNotify/, 'and the notification host');
 like($facade, qr/public static int/, 'with public entry points');
+like($facade, qr/public static boolean contentAvailable\(/, 'and reports the content-process surface');
+like($facade, qr/public static int contentLoad\(/, 'wraps content load');
+like($facade, qr/nativeContentStep/, 'and the step native');
 
 my $activity = slurp("$root/app/src/main/java/com/jawnos/app/JawnNativeWebActivity.java");
 like($activity, qr/SurfaceView/, 'the activity owns a SurfaceView');
@@ -54,6 +62,10 @@ like($activity, qr/JawnWebEngine\.touch/, 'forwards touches');
 like($activity, qr/JawnWebEngine\.lifecycle/, 'follows the Activity lifecycle');
 like($activity, qr/JawnWebEngine\.back/, 'and handles hardware Back');
 like($activity, qr/JawnWebBridges\.build/, 'builds the app bridges for the page');
+like($activity, qr/JawnWebEngine\.contentAttach/, 'it can attach the A8.2 content process');
+like($activity, qr/JawnWebEngine\.contentLoad/, 'and load the page through it');
+like($activity, qr/libjawn_web_host\.so/, 'spawning the staged guest binary');
+like($activity, qr/JawnWebEngine\.contentStep/, 'and poll it for crashes');
 
 like(slurp("$root/app/src/main/java/com/jawnos/app/JawnWebBridgeHost.java"),
 	qr/com\/jawnos\/app\/JawnSms/, 'the bridge host maps the engine classes');

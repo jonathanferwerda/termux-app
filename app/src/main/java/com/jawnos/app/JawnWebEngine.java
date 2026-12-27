@@ -127,6 +127,79 @@ public final class JawnWebEngine {
         try { return nativeLifecycle(event); } catch (Throwable t) { return 0; }
     }
 
+    // --- A8.2 content-process host ---------------------------------------------
+
+    /** True when the loaded engine exports the A8.2 content-process symbols. */
+    public static boolean contentAvailable() {
+        if (!LOADED) return false;
+        try { return nativeContentAvailable() == 1; } catch (Throwable t) { return false; }
+    }
+
+    /** Stash the SurfaceView for the next content load; the guest gets it there. */
+    public static int contentAttach(Surface surface, int width, int height) {
+        if (!LOADED || surface == null || width <= 0 || height <= 0) return 0;
+        try { return nativeContentAttach(surface, width, height); } catch (Throwable t) { return 0; }
+    }
+
+    /** Spawn the content-process guest `program` for the page at `url` (the URL's
+     *  origin keys the sandbox) and load `html`. Returns 1 when the guest opened. */
+    public static int contentLoad(String program, String url, String html, boolean firstParty) {
+        if (!LOADED || program == null || program.isEmpty() || url == null || html == null) return 0;
+        try {
+            return nativeContentLoad(program, url, html, firstParty);
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    public static int contentResize(int width, int height) {
+        if (!LOADED || width <= 0 || height <= 0) return 0;
+        try { return nativeContentResize(width, height); } catch (Throwable t) { return 0; }
+    }
+
+    /** Present the guest's captured frame: 1 presented, 0 idle, -1 error. */
+    public static int contentPresent() {
+        if (!LOADED) return 0;
+        try { return nativeContentPresent(); } catch (Throwable t) { return 0; }
+    }
+
+    public static int contentInput(String kind, String detail) {
+        if (!LOADED || kind == null) return 0;
+        try {
+            return nativeContentInput(kind, detail == null ? "" : detail);
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** Run due timers/async work in the guest: 1 changed, 0 idle, -1 error. */
+    public static int contentPump() {
+        if (!LOADED) return 0;
+        try { return nativeContentPump(); } catch (Throwable t) { return 0; }
+    }
+
+    /** Poll the guest: 0 healthy, 1 crashed (error() names it), 2 restarted. */
+    public static int contentStep(long nowMs) {
+        if (!LOADED) return 0;
+        try { return nativeContentStep(nowMs); } catch (Throwable t) { return 0; }
+    }
+
+    public static int contentDetach() {
+        if (!LOADED) return 0;
+        try { return nativeContentDetach(); } catch (Throwable t) { return 0; }
+    }
+
+    /** The content host's facts as JSON (frames, restarts, crash, processId). */
+    public static String contentJson() {
+        if (!LOADED) return "null";
+        try {
+            String value = nativeContentJson();
+            return value == null ? "null" : value;
+        } catch (Throwable t) {
+            return "null";
+        }
+    }
+
     // --- A8 parity surface ----------------------------------------------------
 
     /** Install the host whose call(class, method, args) forwards a validated
@@ -262,5 +335,15 @@ public final class JawnWebEngine {
     private static native int nativeBack(boolean keyboardShown);
     private static native int nativeSetDisplay(int widthPx, int heightPx, int densityE4, int rotation,
                                                int insetTop, int insetRight, int insetBottom, int insetLeft);
+    private static native int nativeContentAvailable();
+    private static native int nativeContentAttach(Surface surface, int width, int height);
+    private static native int nativeContentLoad(String program, String url, String html, boolean firstParty);
+    private static native int nativeContentResize(int width, int height);
+    private static native int nativeContentPresent();
+    private static native int nativeContentInput(String kind, String detail);
+    private static native int nativeContentPump();
+    private static native int nativeContentStep(long nowMs);
+    private static native int nativeContentDetach();
+    private static native String nativeContentJson();
     private static native String nativeError();
 }

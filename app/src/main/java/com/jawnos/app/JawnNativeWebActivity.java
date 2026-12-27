@@ -17,6 +17,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -43,6 +44,7 @@ public class JawnNativeWebActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService fetchPool = Executors.newSingleThreadExecutor();
     private boolean attached;
+    private boolean contentMode;
     private boolean resumed;
     private boolean fetching;
     private String origin = "";
@@ -50,7 +52,19 @@ public class JawnNativeWebActivity extends Activity {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!attached || !resumed) return;
-            JawnWebEngine.present();
+            if (contentMode) {
+                JawnWebEngine.contentPump();
+                int step = JawnWebEngine.contentStep(System.currentTimeMillis());
+                if (step == 1) {
+                    JawnLog.append("native web: content crash: " + JawnWebEngine.error());
+                    Log.w(TAG, "content crash: " + JawnWebEngine.error());
+                } else if (step == 2) {
+                    JawnLog.append("native web: content restarted " + JawnWebEngine.contentJson());
+                }
+                JawnWebEngine.contentPresent();
+            } else {
+                JawnWebEngine.present();
+            }
             ui.postDelayed(this, 250L);
         }
     };
@@ -85,19 +99,28 @@ public class JawnNativeWebActivity extends Activity {
                                                  int width, int height) {
                 if (!holder.getSurface().isValid()) return;
                 if (!attached) {
-                    int ok = JawnWebEngine.attach(holder.getSurface(), width, height);
+                    contentMode = useContentProcess();
+                    int ok = contentMode
+                        ? JawnWebEngine.contentAttach(holder.getSurface(), width, height)
+                        : JawnWebEngine.attach(holder.getSurface(), width, height);
                     attached = ok == 1;
                     if (attached) {
-                        JawnLog.append("native web: attached " + width + "x" + height);
-                        Log.i(TAG, "attached " + width + "x" + height);
-                        installHosts();
-                        applyDisplay();
+                        String mode = contentMode ? " content" : "";
+                        JawnLog.append("native web: attached" + mode + " " + width + "x" + height);
+                        Log.i(TAG, "attached" + mode + " " + width + "x" + height);
+                        if (!contentMode) {
+                            installHosts();
+                            applyDisplay();
+                        }
                         loadPage();
                         scheduleLoops();
                     } else {
                         JawnLog.append("native web: attach failed: " + JawnWebEngine.error());
                         Log.w(TAG, "attach failed: " + JawnWebEngine.error());
                     }
+                } else if (contentMode) {
+                    JawnWebEngine.contentResize(width, height);
+                    JawnWebEngine.contentPresent();
                 } else {
                     JawnWebEngine.resize(width, height);
                     applyDisplay();
@@ -109,7 +132,11 @@ public class JawnNativeWebActivity extends Activity {
                 ui.removeCallbacks(tick);
                 ui.removeCallbacks(refresh);
                 if (attached) {
-                    JawnWebEngine.detach();
+                    if (contentMode) {
+                        JawnWebEngine.contentDetach();
+                    } else {
+                        JawnWebEngine.detach();
+                    }
                     attached = false;
                 }
             }
@@ -118,6 +145,19 @@ public class JawnNativeWebActivity extends Activity {
         surfaceView.setOnTouchListener(new View.OnTouchListener() {
             @Override public boolean onTouch(View v, MotionEvent event) {
                 if (!attached) return false;
+                if (contentMode) {
+                    int x = (int) event.getX();
+                    int y = (int) event.getY();
+                    int action = event.getActionMasked();
+                    if (action == MotionEvent.ACTION_MOVE) {
+                        JawnWebEngine.contentInput("pointer-move", x + "," + y);
+                    } else if (action == MotionEvent.ACTION_DOWN) {
+                        JawnWebEngine.contentInput("pointer-button", x + "," + y + ",left,true");
+                    } else if (action == MotionEvent.ACTION_UP) {
+                        JawnWebEngine.contentInput("pointer-button", x + "," + y + ",left,false");
+                    }
+                    return true;
+                }
                 int bits = JawnWebEngine.touch(event.getPointerId(event.getActionIndex()),
                     (int) event.getX(), (int) event.getY(), event.getActionMasked());
                 if ((bits & 4) != 0) showSoftKeyboard();
@@ -150,6 +190,21 @@ public class JawnNativeWebActivity extends Activity {
                     @Override public void run() {
                         fetching = false;
                         if (!attached || html == null) return;
+                        if (contentMode) {
+                            int loaded = JawnWebEngine.contentLoad(contentGuestProgram(),
+                                origin + "/manager/", html, true);
+                            JawnLog.append("native web: content load=" + loaded
+                                + " " + JawnWebEngine.contentJson());
+                            String engineError = JawnWebEngine.error();
+                            if (engineError != null && !engineError.isEmpty()) {
+                                JawnLog.append("native web: engine: " + engineError);
+                            }
+                            if (loaded == 0) {
+                                JawnLog.append("native web: engine rejected page: " + engineError);
+                            }
+                            JawnWebEngine.contentPresent();
+                            return;
+                        }
                         int loaded = JawnWebEngine.loadHtml(html, origin, true);
                         JawnLog.append("native web: loadHtml=" + loaded);
                         String engineError = JawnWebEngine.error();
@@ -216,6 +271,25 @@ public class JawnNativeWebActivity extends Activity {
         } catch (Throwable ignored) { }
     }
 
+    /** Use the separate content process when the engine exports the A8.2 ABI
+     *  and its staged guest binary sits beside this library; the launch
+     *  intent's boolean `content_process` extra can force the choice. */
+    private boolean useContentProcess() {
+        if (!JawnWebEngine.contentAvailable()) return false;
+        File guest = new File(contentGuestProgram());
+        if (!guest.isFile()) {
+            JawnLog.append("native web: content guest missing at " + guest);
+            return false;
+        }
+        return getIntent() == null || !getIntent().hasExtra("content_process")
+            || getIntent().getBooleanExtra("content_process", true);
+    }
+
+    private String contentGuestProgram() {
+        return new File(getApplicationInfo().nativeLibraryDir, "libjawn_web_host.so")
+            .getAbsolutePath();
+    }
+
     private void scheduleLoops() {
         ui.removeCallbacks(tick);
         ui.removeCallbacks(refresh);
@@ -269,7 +343,11 @@ public class JawnNativeWebActivity extends Activity {
         fetchPool.shutdownNow();
         JawnWebEngine.lifecycle(3);
         if (attached) {
-            JawnWebEngine.detach();
+            if (contentMode) {
+                JawnWebEngine.contentDetach();
+            } else {
+                JawnWebEngine.detach();
+            }
             attached = false;
         }
         super.onDestroy();
@@ -294,7 +372,10 @@ public class JawnNativeWebActivity extends Activity {
     private void handlePresentation() {
         ui.post(new Runnable() {
             @Override public void run() {
-                if (attached) JawnWebEngine.present();
+                if (attached) {
+                    if (contentMode) JawnWebEngine.contentPresent();
+                    else JawnWebEngine.present();
+                }
             }
         });
     }

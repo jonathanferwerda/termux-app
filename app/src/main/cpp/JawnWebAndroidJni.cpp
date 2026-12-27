@@ -50,6 +50,15 @@ using AccessibilityJsonFn = const char *(*)();
 using AccessibilityActionFn = int (*)(int, int, const char *);
 using BackFn = int (*)(int);
 using SetDisplayFn = int (*)(int, int, int, int, int, int, int, int);
+using ContentAttachFn = int (*)(void *, void *, int, int);
+using ContentLoadFn = int (*)(const char *, const char *, const char *, int);
+using ContentResizeFn = int (*)(int, int);
+using ContentPresentFn = int (*)();
+using ContentInputFn = int (*)(const char *, const char *);
+using ContentPumpFn = int (*)();
+using ContentStepFn = int (*)(unsigned long long);
+using ContentDetachFn = int (*)();
+using ContentJsonFn = const char *(*)();
 
 struct WebEngine {
     AttachFn attach = nullptr;
@@ -78,8 +87,18 @@ struct WebEngine {
     AccessibilityActionFn accessibility_action = nullptr;
     BackFn back = nullptr;
     SetDisplayFn set_display = nullptr;
+    ContentAttachFn content_attach = nullptr;
+    ContentLoadFn content_load = nullptr;
+    ContentResizeFn content_resize = nullptr;
+    ContentPresentFn content_present = nullptr;
+    ContentInputFn content_input = nullptr;
+    ContentPumpFn content_pump = nullptr;
+    ContentStepFn content_step = nullptr;
+    ContentDetachFn content_detach = nullptr;
+    ContentJsonFn content_json = nullptr;
     std::string error;
     bool parity = false;
+    bool content = false;
 };
 
 WebEngine &engine() {
@@ -140,6 +159,29 @@ WebEngine &engine() {
         e.back = reinterpret_cast<BackFn>(dlsym(lib, "jawn_web_android_back"));
         e.set_display =
             reinterpret_cast<SetDisplayFn>(dlsym(lib, "jawn_web_android_set_display"));
+        e.content_attach = reinterpret_cast<ContentAttachFn>(
+            dlsym(lib, "jawn_web_android_content_attach"));
+        e.content_load = reinterpret_cast<ContentLoadFn>(
+            dlsym(lib, "jawn_web_android_content_load"));
+        e.content_resize = reinterpret_cast<ContentResizeFn>(
+            dlsym(lib, "jawn_web_android_content_resize"));
+        e.content_present = reinterpret_cast<ContentPresentFn>(
+            dlsym(lib, "jawn_web_android_content_present"));
+        e.content_input = reinterpret_cast<ContentInputFn>(
+            dlsym(lib, "jawn_web_android_content_input"));
+        e.content_pump = reinterpret_cast<ContentPumpFn>(
+            dlsym(lib, "jawn_web_android_content_pump"));
+        e.content_step = reinterpret_cast<ContentStepFn>(
+            dlsym(lib, "jawn_web_android_content_step"));
+        e.content_detach = reinterpret_cast<ContentDetachFn>(
+            dlsym(lib, "jawn_web_android_content_detach"));
+        e.content_json = reinterpret_cast<ContentJsonFn>(
+            dlsym(lib, "jawn_web_android_content_json"));
+        e.content = e.content_attach != nullptr && e.content_load != nullptr
+                && e.content_resize != nullptr && e.content_present != nullptr
+                && e.content_input != nullptr && e.content_pump != nullptr
+                && e.content_step != nullptr && e.content_detach != nullptr
+                && e.content_json != nullptr;
         e.parity = e.set_notify != nullptr && e.permission_request != nullptr
                 && e.permission_ask != nullptr && e.permission_result != nullptr
                 && e.chooser_open != nullptr && e.chooser_result != nullptr
@@ -491,4 +533,86 @@ Java_com_jawnos_app_JawnWebEngine_nativeSetDisplay(
                         static_cast<int>(insetTop), static_cast<int>(insetRight),
                         static_cast<int>(insetBottom), static_cast<int>(insetLeft))
         : 0;
+}
+
+
+// --- A8.2 content-process host -------------------------------------------------
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_jawnos_app_JawnWebEngine_nativeContentAvailable(JNIEnv *, jclass) {
+    WebEngine &e = ::engine();
+    return e.error.empty() && e.content ? 1 : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_jawnos_app_JawnWebEngine_nativeContentAttach(
+        JNIEnv *env, jclass, jobject surface, jint width, jint height) {
+    WebEngine &e = ::engine();
+    if (!e.error.empty() || !e.content_attach) return 0;
+    return e.content_attach(env, surface, static_cast<int>(width), static_cast<int>(height));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_jawnos_app_JawnWebEngine_nativeContentLoad(
+        JNIEnv *env, jclass, jstring program, jstring url, jstring html, jboolean firstParty) {
+    WebEngine &e = ::engine();
+    if (!e.error.empty() || !e.content_load || program == nullptr || url == nullptr
+            || html == nullptr) {
+        return 0;
+    }
+    std::string programText = toStd(env, program);
+    std::string urlText = toStd(env, url);
+    std::string htmlText = toStd(env, html);
+    return e.content_load(programText.c_str(), urlText.c_str(), htmlText.c_str(),
+                          firstParty ? 1 : 0);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_jawnos_app_JawnWebEngine_nativeContentResize(JNIEnv *, jclass, jint width, jint height) {
+    WebEngine &e = ::engine();
+    return e.error.empty() && e.content_resize != nullptr
+        ? e.content_resize(static_cast<int>(width), static_cast<int>(height)) : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_jawnos_app_JawnWebEngine_nativeContentPresent(JNIEnv *, jclass) {
+    WebEngine &e = ::engine();
+    return e.error.empty() && e.content_present != nullptr ? e.content_present() : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_jawnos_app_JawnWebEngine_nativeContentInput(
+        JNIEnv *env, jclass, jstring kind, jstring detail) {
+    WebEngine &e = ::engine();
+    if (!e.error.empty() || !e.content_input) return 0;
+    std::string kindText = toStd(env, kind);
+    std::string detailText = toStd(env, detail);
+    return e.content_input(kindText.c_str(), detailText.c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_jawnos_app_JawnWebEngine_nativeContentPump(JNIEnv *, jclass) {
+    WebEngine &e = ::engine();
+    return e.error.empty() && e.content_pump != nullptr ? e.content_pump() : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_jawnos_app_JawnWebEngine_nativeContentStep(JNIEnv *, jclass, jlong nowMs) {
+    WebEngine &e = ::engine();
+    return e.error.empty() && e.content_step != nullptr
+        ? e.content_step(static_cast<unsigned long long>(nowMs)) : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_jawnos_app_JawnWebEngine_nativeContentDetach(JNIEnv *, jclass) {
+    WebEngine &e = ::engine();
+    return e.error.empty() && e.content_detach != nullptr ? e.content_detach() : 0;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_jawnos_app_JawnWebEngine_nativeContentJson(JNIEnv *env, jclass) {
+    WebEngine &e = ::engine();
+    if (!e.error.empty() || e.content_json == nullptr) return env->NewStringUTF("null");
+    const char *json = e.content_json();
+    return env->NewStringUTF(json == nullptr ? "null" : json);
 }
