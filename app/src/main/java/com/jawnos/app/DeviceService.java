@@ -2415,7 +2415,7 @@ public class DeviceService extends Service {
                     out.put("error", "permission_denied");
                     return out;
                 }
-                boolean written = Settings.Global.putInt(getContentResolver(), Settings.Global.LOW_POWER, want ? 1 : 0);
+                boolean written = Settings.Global.putInt(getContentResolver(), "low_power", want ? 1 : 0);
                 boolean now = pm.isPowerSaveMode();
                 out.put("ok", written);
                 out.put("changed", now != current);
