@@ -753,6 +753,10 @@ public class DeviceService extends Service {
                 reply.put("ok", true);
                 reply.put("result", batterySaver(request.optJSONObject("args")));
             }
+            else if ("device.settings".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", deviceSettings(request.optJSONObject("args")));
+            }
             else if ("sms.send".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", smsSend(request.optJSONObject("args")));
@@ -2431,6 +2435,192 @@ public class DeviceService extends Service {
             } catch (Throwable ignored) { }
         }
         return out;
+    }
+
+    /**
+     * The whitelisted WRITE_SECURE_SETTINGS readings and writes (JawnSecureSettings).
+     * No argument reads every row into `settings`; `name` plus `value` writes one.
+     * Without the permission a read still answers from the settings provider, and
+     * a write refuses with permission_denied.
+     */
+    private JSONObject deviceSettings(JSONObject args) {
+        JSONObject out = new JSONObject();
+        try {
+            boolean granted = checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS)
+                == PackageManager.PERMISSION_GRANTED;
+            out.put("supported", true);
+            out.put("granted", granted);
+            String name = args == null ? "" : args.optString("name", "").trim();
+            if (name.isEmpty()) {
+                JSONObject all = new JSONObject();
+                for (String each : new String[] { "refresh_rate", "brightness", "dark_mode",
+                        "battery_saver", "private_dns_mode", "private_dns_hostname" }) {
+                    Object value = readSecureSetting(each);
+                    if (value != null) all.put(each, value);
+                }
+                out.put("settings", all);
+                out.put("ok", true);
+                return out;
+            }
+            if (JawnSecureSettings.entry(name) == null) {
+                out.put("ok", false);
+                out.put("error", "unsupported");
+                return out;
+            }
+            if (args == null || !args.has("value")) {
+                out.put("ok", true);
+                out.put("name", name);
+                out.put("value", readSecureSetting(name));
+                return out;
+            }
+            if (!granted) {
+                out.put("ok", false);
+                out.put("error", "permission_denied");
+                return out;
+            }
+            String error = writeSecureSetting(name, args.optString("value", ""));
+            if (error != null) {
+                out.put("ok", false);
+                out.put("error", error);
+                return out;
+            }
+            out.put("ok", true);
+            out.put("name", name);
+            out.put("value", readSecureSetting(name));
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("error", "failed: " + t.getClass().getSimpleName());
+            } catch (Throwable ignored) { }
+        }
+        return out;
+    }
+
+    /** The screen's largest supported refresh rate in Hz, or 0 when unknown. */
+    private float panelMaxRefreshRate() {
+        try {
+            android.view.Display display = getDisplay();
+            if (display == null) {
+                WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                display = wm == null ? null : wm.getDefaultDisplay();
+            }
+            if (display == null) return 0.0f;
+            Display.Mode[] modes = display.getSupportedModes();
+            float best = 0.0f;
+            if (modes != null) {
+                for (Display.Mode m : modes) {
+                    if (m != null && m.getRefreshRate() > best) best = m.getRefreshRate();
+                }
+            }
+            if (best <= 0.0f) best = display.getRefreshRate();
+            return best;
+        } catch (Throwable ignored) {
+            return 0.0f;
+        }
+    }
+
+    private String secureString(String namespace, String key) {
+        try {
+            ContentResolver resolver = getContentResolver();
+            if (JawnSecureSettings.NAMESPACE_SYSTEM.equals(namespace)) return Settings.System.getString(resolver, key);
+            if (JawnSecureSettings.NAMESPACE_SECURE.equals(namespace)) return Settings.Secure.getString(resolver, key);
+            return Settings.Global.getString(resolver, key);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private boolean secureWrite(String namespace, String key, String value) {
+        try {
+            ContentResolver resolver = getContentResolver();
+            if (JawnSecureSettings.NAMESPACE_SYSTEM.equals(namespace)) return Settings.System.putString(resolver, key, value);
+            if (JawnSecureSettings.NAMESPACE_SECURE.equals(namespace)) return Settings.Secure.putString(resolver, key, value);
+            return Settings.Global.putString(resolver, key, value);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** One whitelisted setting as the profile layer sees it, or null. */
+    private Object readSecureSetting(String name) {
+        JawnSecureSettings.Entry entry = JawnSecureSettings.entry(name);
+        if (entry == null) return null;
+        String raw = secureString(entry.namespace, entry.key);
+        if (name.equals("refresh_rate")) {
+            float peak = 0.0f;
+            try { peak = Float.parseFloat(raw == null ? "0" : raw.trim()); } catch (Throwable ignored) { }
+            return JawnSecureSettings.refreshRateModeFor(peak, panelMaxRefreshRate());
+        }
+        if (name.equals("brightness")) {
+            int rawInt = 0;
+            try { rawInt = Integer.parseInt(raw == null ? "0" : raw.trim()); } catch (Throwable ignored) { }
+            return JawnSecureSettings.brightnessPercent(rawInt);
+        }
+        if (name.equals("dark_mode")) return JawnSecureSettings.darkModeFrom(raw);
+        if (name.equals("battery_saver")) {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            return pm != null && pm.isPowerSaveMode();
+        }
+        if (name.equals("private_dns_mode")) return raw == null ? "opportunistic" : raw;
+        return raw == null ? "" : raw;
+    }
+
+    /** Write one whitelisted setting; null on success, an error word otherwise. */
+    private String writeSecureSetting(String name, String value) {
+        JawnSecureSettings.Entry entry = JawnSecureSettings.entry(name);
+        if (entry == null) return "unsupported";
+        String clean = value == null ? "" : value.trim();
+        boolean written;
+        if (name.equals("refresh_rate")) {
+            String mode = JawnSecureSettings.refreshRateMode(clean);
+            if (mode.isEmpty()) return "bad_value";
+            float peak = JawnSecureSettings.refreshRatePeak(mode, panelMaxRefreshRate());
+            written = secureWrite(entry.namespace, entry.key, String.valueOf((int) peak));
+            if (written) written = secureWrite(entry.namespace, "min_refresh_rate", String.valueOf((int) peak));
+            // A pinned rate also has to hold against the panel's own switching.
+            if (written) secureWrite(JawnSecureSettings.NAMESPACE_SYSTEM, "peak_refresh_rate", String.valueOf((int) peak));
+            return written ? null : "write_failed";
+        }
+        if (name.equals("min_refresh_rate")) {
+            int hz = -1;
+            try { hz = Integer.parseInt(clean); } catch (Throwable ignored) { }
+            if (hz < 0 || hz > 240) return "bad_value";
+            return secureWrite(entry.namespace, entry.key, String.valueOf(hz)) ? null : "write_failed";
+        }
+        if (name.equals("brightness")) {
+            int pct = -1;
+            try { pct = Integer.parseInt(clean); } catch (Throwable ignored) { }
+            if (pct < 0) return "bad_value";
+            int raw = JawnSecureSettings.brightnessRaw(pct);
+            written = secureWrite(entry.namespace, entry.key, String.valueOf(raw));
+            if (written) secureWrite(JawnSecureSettings.NAMESPACE_SYSTEM, "screen_brightness_mode", "0");
+            return written ? null : "write_failed";
+        }
+        if (name.equals("dark_mode")) {
+            String word = clean.toLowerCase(Locale.ROOT);
+            boolean on = word.equals("yes") || word.equals("true") || word.equals("1") || word.equals("on");
+            boolean off = word.equals("no") || word.equals("false") || word.equals("0") || word.equals("off");
+            if (!on && !off) return "bad_value";
+            return secureWrite(entry.namespace, entry.key, JawnSecureSettings.darkModeValue(on)) ? null : "write_failed";
+        }
+        if (name.equals("battery_saver")) {
+            JSONObject args = new JSONObject();
+            try { args.put("enabled", clean.equals("1") || clean.equals("true") || clean.equals("on")); }
+            catch (Throwable ignored) { }
+            JSONObject answer = batterySaver(args);
+            return answer.optBoolean("ok", false) ? null : answer.optString("error", "write_failed");
+        }
+        if (name.equals("private_dns_mode")) {
+            String mode = JawnSecureSettings.privateDnsMode(clean);
+            if (mode.isEmpty()) return "bad_value";
+            return secureWrite(entry.namespace, entry.key, mode) ? null : "write_failed";
+        }
+        if (name.equals("private_dns_hostname")) {
+            if (!JawnSecureSettings.privateDnsHostnameValid(clean)) return "bad_value";
+            return secureWrite(entry.namespace, entry.key, clean) ? null : "write_failed";
+        }
+        written = secureWrite(entry.namespace, entry.key, clean);
+        return written ? null : "write_failed";
     }
 
     private JSONObject deviceState() {

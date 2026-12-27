@@ -1,3 +1,31 @@
+## Phone settings bridge and phone power profiles (build 1563, 2026-12-27)
+
+- **`device.settings` reads and writes the whitelisted secure settings.**
+  `JawnSecureSettings` maps seven names to their Settings namespace and key:
+  `refresh_rate` (`secure/peak_refresh_rate`, plus `min_refresh_rate`),
+  `min_refresh_rate`, `brightness` (`system/screen_brightness`, scaled
+  0..255 from a percent, manual mode), `dark_mode` (`secure/ui_night_mode`,
+  yes/no), `battery_saver` (`global/low_power`, through the existing
+  `batterySaver` path), `private_dns_mode` (`global/private_dns_mode`, off |
+  opportunistic | hostname) and `private_dns_hostname`
+  (`global/private_dns_specifier`, a dotted hostname only). A name outside the
+  table is refused with `unsupported`; a value outside its shape with
+  `bad_value`. Each row is still a whitelist: no general settings writer.
+- **No argument reads every row.** `device.settings` with no `name` answers
+  `{supported, granted, settings:{refresh_rate, brightness, dark_mode,
+  battery_saver, private_dns_mode, private_dns_hostname}}`; `name` alone reads
+  one row into `value`; `name` plus `value` writes it and returns the readback.
+  The refresh mode is `auto` (peak 0), `standard` (60 Hz) or `high` (the
+  panel's largest `Display.Mode` rate). Without `WRITE_SECURE_SETTINGS` a read
+  still answers and a write refuses with `permission_denied`.
+- **The house's phone power profiles write them.** `lib/JawnOS/Domain/PhoneSettings.pm`
+  wraps the method (`refresh_rate_phone_set`, `brightness_phone_set`,
+  `dark_mode_phone_set`, `battery_saver_phone_set`, `private_dns_phone_set`)
+  and `phone_profile_apply` writes a profile: performance raises the rate and
+  brightness, balanced keeps the standard rate at 70%, power saver drops the
+  rate, dims to 40%, turns the night filter and Android Battery saver on. See
+  `t/2231-phone-profiles.t` and `JawnSecureSettingsTest`.
+
 ## Phone media state for the idle saver guard (build 1562, 2026-12-27)
 
 - **`device.state` reports media playing.** `DeviceService.deviceState()` adds
