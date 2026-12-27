@@ -1,3 +1,10 @@
+## Phone media state for the idle saver guard (build 1562, 2026-12-27)
+
+- **`device.state` reports media playing.** `DeviceService.deviceState()` adds
+  `media_playing` from `AudioManager.isMusicActive()`, so the house's idle
+  power saver stands down while audio or video plays and restarts the
+  screen-off clock when playback stops. Build 1562 / 0.118.564.
+
 ## Phone Battery saver bridge (build 1560, 2026-12-27)
 
 - **Power's idle saver can turn Android Battery saver on and off.** `DeviceService`

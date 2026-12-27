@@ -2449,6 +2449,7 @@ public class DeviceService extends Service {
             out.put("thermal_status", thermal);
 
             AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            out.put("media_playing", am != null && am.isMusicActive());
             String ringer = "normal";
             if (am != null) {
                 int mode = am.getRingerMode();
