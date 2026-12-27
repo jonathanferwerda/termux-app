@@ -749,6 +749,10 @@ public class DeviceService extends Service {
                 reply.put("ok", true);
                 reply.put("result", result);
             }
+            else if ("power.battery_saver".equals(method)) {
+                reply.put("ok", true);
+                reply.put("result", batterySaver(request.optJSONObject("args")));
+            }
             else if ("sms.send".equals(method)) {
                 reply.put("ok", true);
                 reply.put("result", smsSend(request.optJSONObject("args")));
@@ -2389,6 +2393,44 @@ public class DeviceService extends Service {
             case AudioDeviceInfo.TYPE_AUX_LINE: return "aux_line";
             default: return "type_" + type;
         }
+    }
+
+    /** Android's Battery saver (Settings.Global.LOW_POWER). Only with WRITE_SECURE_SETTINGS. */
+    private JSONObject batterySaver(JSONObject args) {
+        JSONObject out = new JSONObject();
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            boolean current = pm != null && pm.isPowerSaveMode();
+            out.put("supported", pm != null);
+            out.put("battery_saver", current);
+            if (args != null && args.has("enabled")) {
+                boolean want = args.optBoolean("enabled", current);
+                if (pm == null) {
+                    out.put("ok", false);
+                    out.put("error", "unavailable");
+                    return out;
+                }
+                if (checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) != PackageManager.PERMISSION_GRANTED) {
+                    out.put("ok", false);
+                    out.put("error", "permission_denied");
+                    return out;
+                }
+                boolean written = Settings.Global.putInt(getContentResolver(), Settings.Global.LOW_POWER, want ? 1 : 0);
+                boolean now = pm.isPowerSaveMode();
+                out.put("ok", written);
+                out.put("changed", now != current);
+                out.put("battery_saver", now);
+                if (!written) out.put("error", "write_failed");
+            } else {
+                out.put("ok", true);
+            }
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("error", "failed: " + t.getClass().getSimpleName());
+            } catch (Throwable ignored) { }
+        }
+        return out;
     }
 
     private JSONObject deviceState() {

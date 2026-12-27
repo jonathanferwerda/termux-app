@@ -1,3 +1,16 @@
+## Phone Battery saver bridge (build 1560, 2026-12-27)
+
+- **Power's idle saver can turn Android Battery saver on and off.** `DeviceService`
+  answers `power.battery_saver`: `{enabled: true|false}` writes
+  `Settings.Global.LOW_POWER` and no argument reads
+  `PowerManager.isPowerSaveMode()` into `battery_saver`. It needs
+  `WRITE_SECURE_SETTINGS` (declared in the manifest; grant it once with
+  `adb shell pm grant com.jawnos.app android.permission.WRITE_SECURE_SETTINGS`
+  when the install lacks it) and answers
+  `{ok:false, supported:true, error:"permission_denied"}` otherwise. The
+  house's Power idle saver calls it after the screen has been off for the
+  chosen minutes and restores the prior state when the screen wakes.
+
 ## The speech bubble anchors to the soft keyboard (build 1547, 2026-12-24)
 
 - **With the keys up, the bubble takes the search row's strip.** `placeBubble`
