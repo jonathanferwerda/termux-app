@@ -18,6 +18,8 @@ public class JawnSecureSettingsTest {
     @Test public void theTableNamesEveryProfileSetting() {
         assertEquals("system", JawnSecureSettings.entry("brightness").namespace);
         assertEquals("screen_brightness", JawnSecureSettings.entry("brightness").key);
+        assertEquals("system", JawnSecureSettings.entry("adaptive_brightness").namespace);
+        assertEquals("screen_brightness_mode", JawnSecureSettings.entry("adaptive_brightness").key);
         assertEquals("secure", JawnSecureSettings.entry("refresh_rate").namespace);
         assertEquals("peak_refresh_rate", JawnSecureSettings.entry("refresh_rate").key);
         assertEquals("ui_night_mode", JawnSecureSettings.entry("dark_mode").key);
@@ -58,6 +60,15 @@ public class JawnSecureSettingsTest {
         assertEquals(100, JawnSecureSettings.brightnessPercent(255));
         assertEquals(55, JawnSecureSettings.brightnessPercent(140));
         assertEquals(0, JawnSecureSettings.brightnessPercent(-1));
+    }
+
+    @Test public void adaptiveBrightnessUsesYesAndNo() {
+        assertEquals("yes", JawnSecureSettings.adaptiveBrightnessValue(true));
+        assertEquals("no", JawnSecureSettings.adaptiveBrightnessValue(false));
+        assertTrue(JawnSecureSettings.adaptiveBrightnessFrom("1"));
+        assertTrue(JawnSecureSettings.adaptiveBrightnessFrom("yes"));
+        assertFalse(JawnSecureSettings.adaptiveBrightnessFrom("0"));
+        assertFalse(JawnSecureSettings.adaptiveBrightnessFrom(null));
     }
 
     @Test public void darkModeUsesYesAndNo() {

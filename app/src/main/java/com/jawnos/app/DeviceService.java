@@ -2453,7 +2453,7 @@ public class DeviceService extends Service {
             String name = args == null ? "" : args.optString("name", "").trim();
             if (name.isEmpty()) {
                 JSONObject all = new JSONObject();
-                for (String each : new String[] { "refresh_rate", "brightness", "dark_mode",
+                for (String each : new String[] { "refresh_rate", "brightness", "adaptive_brightness", "dark_mode",
                         "battery_saver", "private_dns_mode", "private_dns_hostname" }) {
                     Object value = readSecureSetting(each);
                     if (value != null) all.put(each, value);
@@ -2556,6 +2556,7 @@ public class DeviceService extends Service {
             try { rawInt = Integer.parseInt(raw == null ? "0" : raw.trim()); } catch (Throwable ignored) { }
             return JawnSecureSettings.brightnessPercent(rawInt);
         }
+        if (name.equals("adaptive_brightness")) return JawnSecureSettings.adaptiveBrightnessValue(JawnSecureSettings.adaptiveBrightnessFrom(raw));
         if (name.equals("dark_mode")) return JawnSecureSettings.darkModeFrom(raw);
         if (name.equals("battery_saver")) {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -2595,6 +2596,13 @@ public class DeviceService extends Service {
             written = secureWrite(entry.namespace, entry.key, String.valueOf(raw));
             if (written) secureWrite(JawnSecureSettings.NAMESPACE_SYSTEM, "screen_brightness_mode", "0");
             return written ? null : "write_failed";
+        }
+        if (name.equals("adaptive_brightness")) {
+            String word = clean.toLowerCase(Locale.ROOT);
+            boolean on = word.equals("yes") || word.equals("true") || word.equals("1") || word.equals("on");
+            boolean off = word.equals("no") || word.equals("false") || word.equals("0") || word.equals("off");
+            if (!on && !off) return "bad_value";
+            return secureWrite(entry.namespace, entry.key, on ? "1" : "0") ? null : "write_failed";
         }
         if (name.equals("dark_mode")) {
             String word = clean.toLowerCase(Locale.ROOT);

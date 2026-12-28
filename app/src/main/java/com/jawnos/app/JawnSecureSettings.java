@@ -39,6 +39,7 @@ final class JawnSecureSettings {
         new Entry("refresh_rate", NAMESPACE_SECURE, "peak_refresh_rate"),
         new Entry("min_refresh_rate", NAMESPACE_SECURE, "min_refresh_rate"),
         new Entry("brightness", NAMESPACE_SYSTEM, "screen_brightness"),
+        new Entry("adaptive_brightness", NAMESPACE_SYSTEM, "screen_brightness_mode"),
         new Entry("dark_mode", NAMESPACE_SECURE, "ui_night_mode"),
         new Entry("battery_saver", NAMESPACE_GLOBAL, "low_power"),
         new Entry("private_dns_mode", NAMESPACE_GLOBAL, "private_dns_mode"),
@@ -101,6 +102,18 @@ final class JawnSecureSettings {
         if (raw <= 0) return 0;
         if (raw >= 255) return 100;
         return Math.round(raw * 100.0f / 255.0f);
+    }
+
+    /** Settings.System.screen_brightness_mode: "yes" for adaptive, "no" for manual. */
+    static String adaptiveBrightnessValue(boolean on) {
+        return on ? "yes" : "no";
+    }
+
+    /** Whether a stored screen_brightness_mode asks for adaptive brightness. */
+    static boolean adaptiveBrightnessFrom(String value) {
+        if (value == null) return false;
+        String clean = value.trim().toLowerCase(Locale.ROOT);
+        return clean.equals("yes") || clean.equals("1") || clean.equals("true") || clean.equals("on");
     }
 
     /** Settings.Secure.ui_night_mode: "yes" when the night filter is requested. */
