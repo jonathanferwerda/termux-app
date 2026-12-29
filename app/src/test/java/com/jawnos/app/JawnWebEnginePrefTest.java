@@ -29,6 +29,7 @@ public class JawnWebEnginePrefTest {
         assertEquals(JawnWebEnginePref.NATIVE, JawnWebEnginePref.normalize("jawn-web"));
         assertEquals(JawnWebEnginePref.NATIVE, JawnWebEnginePref.normalize(" Jawn-Web "));
         assertEquals(JawnWebEnginePref.NATIVE, JawnWebEnginePref.normalize("native"));
+        assertEquals(JawnWebEnginePref.NATIVE, JawnWebEnginePref.normalize("jawnternet"));
         assertTrue(JawnWebEnginePref.isNative("jawn-web"));
         assertEquals(1, JawnWebEnginePref.indexFor("jawn-web"));
         // A near miss is not a request: only the named values choose it.
@@ -43,11 +44,11 @@ public class JawnWebEnginePrefTest {
         assertEquals(JawnWebEnginePref.WEBVIEW, JawnWebEnginePref.valueAt(-3));
         assertEquals(JawnWebEnginePref.NATIVE, JawnWebEnginePref.valueAt(99));
         assertEquals("WebView/Chrome", JawnWebEnginePref.labelAt(0));
-        assertEquals("Jawn-web (own engine)", JawnWebEnginePref.labelAt(1));
+        assertEquals("Jawnternet", JawnWebEnginePref.labelAt(1));
         assertEquals("WebView/Chrome", JawnWebEnginePref.labelAt(-1));
-        assertEquals("Jawn-web (own engine)", JawnWebEnginePref.labelAt(42));
+        assertEquals("Jawnternet", JawnWebEnginePref.labelAt(42));
         assertEquals("WebView/Chrome", JawnWebEnginePref.labelFor(null));
-        assertEquals("Jawn-web (own engine)", JawnWebEnginePref.labelFor("jawn-web"));
+        assertEquals("Jawnternet", JawnWebEnginePref.labelFor("jawn-web"));
     }
 
     @Test public void onlyBareInstalledLaunchesForward() {

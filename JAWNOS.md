@@ -1,3 +1,14 @@
+## Jawnternet display name (build 1573, 2026-12-28)
+
+- **The own engine is presented as Jawnternet.** The `JawnNativeWebActivity`
+  label (`@string/jawn_native_web_label`) reads "Jawnternet" instead of
+  "JawnOS native web", and the dashboard engine dropdown's second label is
+  "Jawnternet" (was "Jawn-web (own engine)"). Stored values are unchanged
+  (`webview` / `jawn-web` in `JawnWebEnginePref`); `jawnternet` is now also
+  accepted by `normalize` as an alias and stored canonically as `jawn-web`.
+  This is the Android half of job 649's naming (job 653); the activity and
+  class names stay technical.
+
 ## Web engine choice in the dashboard (build 1571, 2026-12-28)
 
 - **The Open card chooses the engine that opens the JawnOS UI.** A dropdown

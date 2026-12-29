@@ -22,7 +22,7 @@ public final class JawnWebEnginePref {
     public static final String DEFAULT = WEBVIEW;
 
     private static final String[] VALUES = { WEBVIEW, NATIVE };
-    private static final String[] LABELS = { "WebView/Chrome", "Jawn-web (own engine)" };
+    private static final String[] LABELS = { "WebView/Chrome", "Jawnternet" };
 
     private JawnWebEnginePref() {
     }
@@ -32,7 +32,7 @@ public final class JawnWebEnginePref {
     public static String normalize(String value) {
         if (value == null) return DEFAULT;
         String v = value.trim().toLowerCase(java.util.Locale.US);
-        if (v.equals(NATIVE) || v.equals("native") || v.equals("jawn_web")) return NATIVE;
+        if (v.equals(NATIVE) || v.equals("native") || v.equals("jawn_web") || v.equals("jawnternet")) return NATIVE;
         return WEBVIEW;
     }
 
