@@ -44,10 +44,12 @@
 ## Phone settings bridge and phone power profiles (build 1563, 2026-12-27)
 
 - **`device.settings` reads and writes the whitelisted secure settings.**
-  `JawnSecureSettings` maps seven names to their Settings namespace and key:
+  `JawnSecureSettings` maps eight names to their Settings namespace and key:
   `refresh_rate` (`secure/peak_refresh_rate`, plus `min_refresh_rate`),
   `min_refresh_rate`, `brightness` (`system/screen_brightness`, scaled
-  0..255 from a percent, manual mode), `dark_mode` (`secure/ui_night_mode`,
+  0..255 from a percent; level only, it does not switch brightness mode),
+  `adaptive_brightness` (`system/screen_brightness_mode`, yes/no; this owns
+  automatic vs manual mode), `dark_mode` (`secure/ui_night_mode`,
   yes/no), `battery_saver` (`global/low_power`, through the existing
   `batterySaver` path), `private_dns_mode` (`global/private_dns_mode`, off |
   opportunistic | hostname) and `private_dns_hostname`

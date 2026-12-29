@@ -2594,7 +2594,12 @@ public class DeviceService extends Service {
             if (pct < 0) return "bad_value";
             int raw = JawnSecureSettings.brightnessRaw(pct);
             written = secureWrite(entry.namespace, entry.key, String.valueOf(raw));
-            if (written) secureWrite(JawnSecureSettings.NAMESPACE_SYSTEM, "screen_brightness_mode", "0");
+            // A brightness level write must not own screen_brightness_mode.
+            // Forcing manual here races the profile's final adaptive_brightness
+            // write on a mains/battery source switch and can leave automatic
+            // brightness stopped even though the profile selected On. The
+            // adaptive_brightness bridge owns mode; manual profiles still send
+            // "no" immediately after this level.
             return written ? null : "write_failed";
         }
         if (name.equals("adaptive_brightness")) {
