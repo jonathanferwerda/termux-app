@@ -1,3 +1,22 @@
+## Web engine choice in the dashboard (build 1571, 2026-12-28)
+
+- **The Open card chooses the engine that opens the JawnOS UI.** A dropdown
+  under the "JawnOS UI" button offers WebView/Chrome and the own jawn-web
+  engine; the choice persists immediately in the `web_engine` pref
+  (`JawnLauncher.getWebEngine`/`setWebEngine`) and defaults to the WebView -
+  every absent or unknown value reads as the WebView, so the pilot engine is
+  never entered by accident. The pure choice lives in `JawnWebEnginePref`
+  (labels included, so the display name can change in one place) with
+  `JawnWebEnginePrefTest` in `scripts/t/sensors.t`.
+- **The JawnOS UI button and the bare launcher entry honour it.** The button
+  opens the chosen activity; the home-screen icon targets
+  `JawnWebViewActivity`, which forwards a bare launch (no URL, no trusted or
+  show-when-locked extra) to `JawnNativeWebActivity` when the own engine is
+  chosen and the house is installed. A launch carrying a destination - a
+  notification tap, a deep link, a remote workspace - stays in the WebView,
+  because the native host loads the Manager root and would drop it; first-run
+  provisioning likewise stays in the WebView.
+
 ## Phone settings bridge and phone power profiles (build 1563, 2026-12-27)
 
 - **`device.settings` reads and writes the whitelisted secure settings.**

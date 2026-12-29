@@ -27,6 +27,7 @@ public class JawnLauncher {
     public static final String KEY_BLE_WITH_JAWN = "ble_with_jawn";
     public static final String KEY_RUNNING = "jawn_running";
     public static final String KEY_SYSTEM_BARS = "system_bars";
+    public static final String KEY_WEB_ENGINE = "web_engine";
     public static final String DEFAULT_DIR = "jawnos";
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -144,6 +145,24 @@ public class JawnLauncher {
         }
         JawnLog.append("self test: " + r);
         return r.toString();
+    }
+
+    /** The engine that opens the JawnOS UI, as stored (see
+     *  {@link JawnWebEnginePref}): the WebView unless the person chose the
+     *  own engine in the dashboard. Every absent or unknown value reads as
+     *  the WebView, so the pilot engine is never entered by accident. */
+    public static String getWebEngine(Context context) {
+        return JawnWebEnginePref.normalize(prefs(context).getString(KEY_WEB_ENGINE, JawnWebEnginePref.DEFAULT));
+    }
+
+    /** Persist the dashboard's engine choice (see {@link JawnWebEnginePref}). */
+    public static void setWebEngine(Context context, String value) {
+        prefs(context).edit().putString(KEY_WEB_ENGINE, JawnWebEnginePref.normalize(value)).apply();
+    }
+
+    /** Whether the JawnOS UI should open in the own (jawn-web) engine. */
+    public static boolean isNativeWebEngine(Context context) {
+        return JawnWebEnginePref.isNative(getWebEngine(context));
     }
 
     /** Whether the full screen view keeps the system bars (the clock/battery

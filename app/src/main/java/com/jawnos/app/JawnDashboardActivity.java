@@ -18,11 +18,14 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -66,6 +69,10 @@ public class JawnDashboardActivity extends Activity {
     private CheckBox bleWithJawn;
     private CheckBox systemBars;
     private CheckBox lockScreen;
+    private Spinner webEngine;
+    // The dropdown is written back from the pref on resume; that write must
+    // not read as a person choosing (it would toast on every open).
+    private boolean webEngineSyncing = false;
     private boolean resumed = false;
     private TextView tailnetStatus;
     private CheckBox tailnetAutoconnect;
@@ -133,6 +140,13 @@ public class JawnDashboardActivity extends Activity {
         // ---- open ----
         LinearLayout open = card(root, "Open");
         fullButton(open, "JawnOS UI", true, () -> openNativeUi());
+        TextView webEngineLabel = new TextView(this);
+        webEngineLabel.setText("Web engine for the JawnOS UI");
+        webEngineLabel.setTextColor(DIM);
+        webEngineLabel.setTextSize(12);
+        webEngineLabel.setPadding(dp(2), dp(10), 0, dp(2));
+        open.addView(webEngineLabel);
+        webEngine = webEngineSpinner(open);
         buttonRow(open, new String[] { "In browser", "Log", "Console" }, new Runnable[] {
             () -> openUi(),
             () -> startActivity(new Intent(self, JawnLogActivity.class)),
@@ -580,6 +594,7 @@ public class JawnDashboardActivity extends Activity {
     protected void onResume() {
         super.onResume();
         syncTailnetSwitch();
+        syncWebEngineSpinner();
         refreshTailnetStatus();
         refreshAssistantState();
         resumed = true;
@@ -715,10 +730,73 @@ public class JawnDashboardActivity extends Activity {
         JawnLockScreen.apply(this);
     }
 
-    /** The full screen view in the app's own WebView - the home screen icon's
-     *  target (see JawnWebViewActivity). */
+    /** The full screen JawnOS UI in the chosen engine (the Open card's
+     *  dropdown): the app's own WebView by default, or the own jawn-web
+     *  engine (JawnNativeWebActivity) when the person picked it. The
+     *  home-screen icon lands on the same choice through the WebView
+     *  activity's bare-launch forwarding; a launch carrying a destination
+     *  URL stays in the WebView, which can honour it. */
     private void openNativeUi() {
-        startActivity(new Intent(self, JawnWebViewActivity.class));
+        startActivity(new Intent(self, JawnLauncher.isNativeWebEngine(this)
+            ? JawnNativeWebActivity.class : JawnWebViewActivity.class));
+    }
+
+    /** The Open card's engine dropdown: the two engines, the stored choice
+     *  selected, persisted the moment it changes (like the tailnet switch,
+     *  not like Save settings - the next JawnOS UI tap must use it). */
+    private Spinner webEngineSpinner(LinearLayout card) {
+        String[] labels = new String[JawnWebEnginePref.count()];
+        for (int i = 0; i < labels.length; i++) labels[i] = JawnWebEnginePref.labelAt(i);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(this,
+            android.R.layout.simple_spinner_item, labels) {
+            @Override public View getView(int position, View convertView, android.view.ViewGroup parent) {
+                TextView t = (TextView) super.getView(position, convertView, parent);
+                t.setTextColor(TEXT);
+                t.setTextSize(15);
+                return t;
+            }
+
+            @Override public View getDropDownView(int position, View convertView, android.view.ViewGroup parent) {
+                TextView t = (TextView) super.getDropDownView(position, convertView, parent);
+                t.setTextColor(TEXT);
+                t.setTextSize(15);
+                t.setBackgroundColor(BUTTON);
+                return t;
+            }
+        };
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        Spinner spinner = new Spinner(this);
+        spinner.setAdapter(adapter);
+        spinner.setBackground(rounded(BUTTON, false));
+        spinner.setPadding(dp(12), dp(10), dp(12), dp(10));
+        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (webEngineSyncing) return;
+                String value = JawnWebEnginePref.valueAt(position);
+                JawnLauncher.setWebEngine(self, value);
+                toast("JawnOS UI opens in " + JawnWebEnginePref.labelFor(value));
+            }
+
+            @Override public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(2);
+        spinner.setLayoutParams(lp);
+        card.addView(spinner);
+        return spinner;
+    }
+
+    /** Mirror the stored choice into the dropdown without firing the
+     *  listener's toast (the pref may have changed behind this screen). */
+    private void syncWebEngineSpinner() {
+        if (webEngine == null) return;
+        int want = JawnWebEnginePref.indexFor(JawnLauncher.getWebEngine(this));
+        if (webEngine.getSelectedItemPosition() == want) return;
+        webEngineSyncing = true;
+        webEngine.setSelection(want);
+        webEngineSyncing = false;
     }
 
     /** The browser path: hand the ticket to the installed PWA. */

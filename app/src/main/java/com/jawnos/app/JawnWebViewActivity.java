@@ -144,6 +144,24 @@ public class JawnWebViewActivity extends Activity {
 
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // The dashboard's engine choice: a bare launch of this activity (the
+        // home-screen icon, the JawnOS UI button) hands over to the own
+        // jawn-web engine when the person chose it. A launch carrying a
+        // destination URL or a trusted token stays here - the native host
+        // loads the Manager root and would drop both - and so does a launch
+        // before the house is installed, which provisions in this view.
+        // See JawnWebEnginePref.shouldForwardToNative.
+        Intent launch = getIntent();
+        boolean barrier = launch != null && (launch.hasExtra(EXTRA_TRUSTED)
+            || launch.hasExtra(EXTRA_SHOW_WHEN_LOCKED));
+        if (JawnWebEnginePref.shouldForwardToNative(JawnLauncher.getWebEngine(this),
+                launch != null && launch.hasExtra(EXTRA_URL), barrier,
+                JawnLauncher.isJawnInstalled(this))) {
+            JawnLog.append("web engine: forwarding the JawnOS UI launch to jawn-web");
+            startActivity(new Intent(this, JawnNativeWebActivity.class));
+            finish();
+            return;
+        }
         // Android 15+ forces edge-to-edge. Opt in everywhere and pad the
         // WebView by the bars it would otherwise sit under (the insets
         // listener below), so the page's own taskbar and bottom row are not
