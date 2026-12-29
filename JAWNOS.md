@@ -1,3 +1,16 @@
+## Companion manual spot published to the overlay page (2026-12-29)
+
+- **`JawnCompanionOverlay.metrics()` now carries the manual spot**
+  (`manualX`/`manualY` in screen dp, `manualUntilMs`, `manualAtMs`) when a
+  drag-drop or the menu pin (`position:pin`) holds. `remember()` stamps
+  `manual_at` alongside `manual_until` and the stored origin; the pin does
+  the same. The overlay page (`companion_overlay.js` in the jawnos repo)
+  ranks that spot against the manager page's own manual spot by recency,
+  so the person's newest choice is #1 on the phone, and holds it while
+  clear. Before this the native manual hold was invisible to the page:
+  `metrics.manual` was published but nothing consumed it, and a phone
+  drag never reached the page's ranked spots.
+
 ## Jawnternet display name (build 1573, 2026-12-28)
 
 - **The own engine is presented as Jawnternet.** The `JawnNativeWebActivity`

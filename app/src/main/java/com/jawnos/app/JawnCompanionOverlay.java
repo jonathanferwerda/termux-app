@@ -104,6 +104,14 @@ public final class JawnCompanionOverlay {
     private static int managerOriginX;
     private static int managerOriginY;
     private static long manualUntil;
+    /** When the manual spot was chosen (epoch ms, 0 when none): the overlay
+        page ranks it against the manager page's own manual spot by recency,
+        so the person's newest choice is #1 on the phone. */
+    private static long manualAt;
+    /** The manual spot as a raw window origin in display pixels, or
+        Integer.MIN_VALUE when no manual spot was ever stored. */
+    private static int manualX = Integer.MIN_VALUE;
+    private static int manualY = Integer.MIN_VALUE;
     /** True from finger-down to finger-up while the native window owns the
      *  placement: no automatic move may fight a drag in flight. */
     private static volatile boolean draggingNow;
@@ -946,6 +954,11 @@ public final class JawnCompanionOverlay {
                     lp.y = savedY == Integer.MIN_VALUE
                         ? Math.max(0, whole[1] - height - dp(application, 80)) : savedY;
                     manualUntil = prefs.getLong("manual_until", 0L);
+                    manualAt = prefs.getLong("manual_at", 0L);
+                    if (savedX != Integer.MIN_VALUE) {
+                        manualX = savedX;
+                        manualY = savedY;
+                    }
                     clamp(lp, application);
                     params = lp;
 
@@ -1115,10 +1128,14 @@ public final class JawnCompanionOverlay {
             imeDodgeSuppressed = true;
         }
         manualUntil = manual;
+        manualAt = manual > 0 ? System.currentTimeMillis() : 0L;
+        manualX = lp.x;
+        manualY = lp.y;
         prefs(context).edit()
             .putInt("x", lp.x)
             .putInt("y", lp.y)
             .putLong("manual_until", manualUntil)
+            .putLong("manual_at", manualAt)
             .apply();
     }
 
@@ -1272,7 +1289,19 @@ public final class JawnCompanionOverlay {
                 out.put("screenHeight", screen[1] / density);
                 out.put("originX", managerOriginX / density);
                 out.put("originY", managerOriginY / density);
-                out.put("manual", System.currentTimeMillis() < manualUntil);
+                long nowMs = System.currentTimeMillis();
+                out.put("manual", nowMs < manualUntil);
+                /* The manual spot itself, for the overlay page's ranking:
+                   coordinates are screen CSS pixels (the window origin in
+                   dp), the timestamps let the page rank this choice
+                   against its own manual spot by recency. */
+                if (nowMs < manualUntil && manualAt > 0
+                        && manualX != Integer.MIN_VALUE) {
+                    out.put("manualX", manualX / density);
+                    out.put("manualY", manualY / density);
+                    out.put("manualUntilMs", manualUntil);
+                    out.put("manualAtMs", manualAt);
+                }
                 out.put("dragging", draggingNow);
                 return out.toString();
             } catch (Throwable t) {
@@ -5812,10 +5841,15 @@ public final class JawnCompanionOverlay {
             return;
         }
         if ("position:pin".equals(id)) {
-            manualUntil = System.currentTimeMillis() + MANUAL_HOLD_MS;
+            long pinNow = System.currentTimeMillis();
+            manualUntil = pinNow + MANUAL_HOLD_MS;
+            manualAt = pinNow;
             if (context != null && params != null) {
+                manualX = params.x;
+                manualY = params.y;
                 prefs(context).edit()
                     .putLong("manual_until", manualUntil)
+                    .putLong("manual_at", manualAt)
                     .putInt("x", params.x)
                     .putInt("y", params.y)
                     .apply();
